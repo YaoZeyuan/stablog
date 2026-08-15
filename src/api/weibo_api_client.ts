@@ -1,5 +1,5 @@
-import axios from 'axios'
 import Logger from '~/src/library/logger.js'
+import Http from '~/src/library/http/index.js'
 import { LogEventCode, LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
 import RequestConfig from '~/src/config/request.js'
 import {
@@ -96,14 +96,13 @@ export type WeiboArticleRequest = {
   cache?: WeiboApiCacheContext
 }
 
-class AxiosWeiboTransport implements WeiboTransport {
+class SharedHttpWeiboTransport implements WeiboTransport {
   async get(request: WeiboTransportRequest): Promise<unknown> {
-    const response = await axios.get(request.url, {
+    return Http.get(request.url, {
       params: request.params,
       headers: request.headers,
       timeout: request.timeoutMs,
     })
-    return response.data
   }
 }
 
@@ -114,7 +113,7 @@ export async function resolveWeiboLoginUid(options: {
   transport?: WeiboTransport
   limiter?: WeiboRequestLimiter
 }): Promise<string> {
-  const transport = options.transport ?? new AxiosWeiboTransport()
+  const transport = options.transport ?? new SharedHttpWeiboTransport()
   const limiter = options.limiter ?? globalWeiboRequestLimiter
   const response = await limiter.schedule(() => requestTransportSafely(transport, {
     url: LOGIN_CONFIG_ENDPOINT,
@@ -168,7 +167,7 @@ export default class WeiboApiClient {
     this.userAgent = options.userAgent ?? RequestConfig.ua
     this.timeoutMs = options.timeoutMs ?? RequestConfig.timeoutMs
     this.apiVersion = options.apiVersion ?? 'weibo-web-v1'
-    this.transport = options.transport ?? new AxiosWeiboTransport()
+    this.transport = options.transport ?? new SharedHttpWeiboTransport()
     this.limiter = options.limiter ?? globalWeiboRequestLimiter
     this.cache = options.cache ?? new WeiboResponseCache()
     this.now = options.now ?? Date.now

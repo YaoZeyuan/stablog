@@ -55,4 +55,21 @@ describe('客户端构建配置', () => {
     expect(legacyAdapters).not.toMatch(/import\(['\"]~\//)
     expect(legacyAdapters).toContain("import('../../command/init_env.js')")
   })
+
+  it('后端业务代码只能通过公共 HTTP 层使用 Axios', () => {
+    const sourceRoot = path.resolve(repositoryRoot, 'src')
+    const directAxiosUsers = collectTypeScriptFiles(sourceRoot)
+      .filter((filePath) => fs.readFileSync(filePath, 'utf8').match(/from\s+['\"]axios['\"]|require\(['\"]axios['\"]\)/))
+      .map((filePath) => path.relative(repositoryRoot, filePath).replaceAll('\\', '/'))
+
+    expect(directAxiosUsers).toEqual(['src/library/http/index.ts'])
+  })
 })
+
+function collectTypeScriptFiles(directoryPath: string): string[] {
+  return fs.readdirSync(directoryPath, { withFileTypes: true }).flatMap((entry) => {
+    const targetPath = path.resolve(directoryPath, entry.name)
+    if (entry.isDirectory()) return collectTypeScriptFiles(targetPath)
+    return /\.(?:ts|tsx)$/.test(entry.name) ? [targetPath] : []
+  })
+}

@@ -1,6 +1,5 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import axios from 'axios'
 import type {
   BrowserWindow,
   Dialog,
@@ -13,6 +12,7 @@ import DataTransferImport from '~/src/command/datatransfer/import.js'
 import PathConfig from '~/src/config/path.js'
 import DatabaseConfig from '~/src/config/database.js'
 import Logger from '~/src/library/logger.js'
+import Http from '~/src/library/http/index.js'
 import MBlog from '~/src/model/mblog.js'
 import MUser from '~/src/model/mblog_user.js'
 import MFetchErrorRecord from '~/src/model/fetch_error_record.js'
@@ -159,51 +159,6 @@ function directUidFromWeiboUrl(rawInputUrl: string): string {
   const parsed = new URL(rawInputUrl)
   const match = parsed.pathname.match(/^\/(?:u|profile)\/(\d+)/)
   return match?.[1] ?? ''
-}
-
-async function loggedAxiosGet(url: string, config: Parameters<typeof axios.get>[1] = {}) {
-  const startedAt = Date.now()
-  const endpoint = new URL(url).pathname
-  Logger.event({
-    eventCode: LogEventCode.HTTP_REQUEST_START,
-    stage: LogStage.HTTP,
-    status: LogStatus.START,
-    level: LogLevel.INFO,
-    message: `HTTP请求开始：GET ${endpoint}`,
-    details: { method: 'GET', endpoint, params: config.params },
-  })
-  try {
-    const response = await axios.get(url, config)
-    Logger.event({
-      eventCode: LogEventCode.HTTP_REQUEST_SUCCESS,
-      stage: LogStage.HTTP,
-      status: LogStatus.SUCCESS,
-      level: LogLevel.INFO,
-      durationMs: Date.now() - startedAt,
-      message: `HTTP请求完成：GET ${endpoint}`,
-      details: {
-        method: 'GET',
-        endpoint,
-        statusCode: response.status,
-        response: Array.isArray(response.data)
-          ? { type: 'array', count: response.data.length }
-          : { type: typeof response.data },
-      },
-    })
-    return response
-  } catch (error) {
-    Logger.event({
-      eventCode: LogEventCode.HTTP_REQUEST_FAILURE,
-      stage: LogStage.HTTP,
-      status: LogStatus.FAILURE,
-      level: LogLevel.ERROR,
-      durationMs: Date.now() - startedAt,
-      message: `HTTP请求失败：GET ${endpoint}`,
-      error: Logger.serializeError(error),
-      details: { method: 'GET', endpoint },
-    })
-    throw error
-  }
 }
 
 export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
@@ -424,7 +379,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
       return directUid
     }
     const cookie = await getWeiboCookie(session)
-    const response = await globalWeiboRequestLimiter.schedule(() => loggedAxiosGet(rawInputUrl, {
+    const response = await globalWeiboRequestLimiter.schedule(() => Http.getResponse(rawInputUrl, {
       timeout: 10_000,
       maxRedirects: 5,
       headers: { cookie },
@@ -456,7 +411,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     }
   })
   handle('check-upgrade', async () => {
-    const response = await loggedAxiosGet(CommonConfig.checkUpgradeUri, {
+    const response = await Http.getResponse(CommonConfig.checkUpgradeUri, {
       timeout: 10_000,
       params: { now: new Date().toISOString() },
     })

@@ -1,4 +1,4 @@
-import axios, { AxiosRequestConfig } from 'axios'
+import axios, { AxiosRequestConfig, AxiosResponse } from 'axios'
 import RequestConfig from '~/src/config/request.js'
 import logger from '~/src/library/logger.js'
 import request from 'request-promise'
@@ -24,6 +24,15 @@ class Http {
    * @param config
    */
   static async get(url: string, config: AxiosRequestConfig = {}) {
+    const response = await Http.getResponse(url, config)
+    return response?.data ?? {}
+  }
+
+  /**
+   * 统一 GET 边界；需要状态码或最终重定向地址的调用方使用本方法。
+   * Cookie 与 UA 仍由公共层在请求发起时统一注入。
+   */
+  static async getResponse(url: string, config: AxiosRequestConfig = {}): Promise<AxiosResponse> {
     const startedAt = Date.now()
     const endpoint = new URL(url).pathname
     logger.event({ eventCode: LogEventCode.HTTP_REQUEST_START, stage: LogStage.HTTP, status: LogStatus.START, level: LogLevel.INFO, message: `HTTP请求开始：GET ${endpoint}`, details: { method: 'GET', endpoint, params: config.params } })
@@ -44,9 +53,9 @@ class Http {
           },
         },
       )
-      const record = response?.['data'] ?? {}
+      const record = response?.data ?? {}
       logger.event({ eventCode: LogEventCode.HTTP_REQUEST_SUCCESS, stage: LogStage.HTTP, status: LogStatus.SUCCESS, level: LogLevel.INFO, durationMs: Date.now() - startedAt, message: `HTTP请求完成：GET ${endpoint}`, details: { method: 'GET', endpoint, statusCode: response.status, resultType: Array.isArray(record) ? 'array' : typeof record } })
-      return record
+      return response
     } catch (error) {
       logger.event({ eventCode: LogEventCode.HTTP_REQUEST_FAILURE, stage: LogStage.HTTP, status: LogStatus.FAILURE, level: LogLevel.ERROR, durationMs: Date.now() - startedAt, message: `HTTP请求失败：GET ${endpoint}`, error: logger.serializeError(error), details: { method: 'GET', endpoint } })
       throw error
