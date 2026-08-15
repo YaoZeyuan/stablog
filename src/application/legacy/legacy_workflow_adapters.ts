@@ -36,7 +36,9 @@ async function executeLegacyStage(
 export class LegacyInitAdapter implements WorkflowStageAdapter {
   async execute(input: WorkflowStageInput): Promise<ExecutionResult> {
     return executeLegacyStage(input, AppErrorCode.INITIALIZATION_FAILED, 'init', async () => {
-      const { default: InitEnvCommand } = await import('~/src/command/init_env.js')
+      // Babel cannot rewrite aliases hidden inside runtime import strings, so
+      // keep these imports directly resolvable from the emitted module.
+      const { default: InitEnvCommand } = await import('../../command/init_env.js')
       await new InitEnvCommand().handle({}, {
         rebase: input.rebase,
         skipUpgradeCheck: input.skipUpgradeCheck,
@@ -48,7 +50,7 @@ export class LegacyInitAdapter implements WorkflowStageAdapter {
 export class LegacyFetchAdapter implements WorkflowStageAdapter {
   async execute(input: WorkflowStageInput): Promise<ExecutionResult> {
     return executeLegacyStage(input, AppErrorCode.FETCH_FAILED, 'fetch', async () => {
-      const { default: FetchCustomerCommand } = await import('~/src/command/fetch/customer.js')
+      const { default: FetchCustomerCommand } = await import('../../command/fetch/customer.js')
       await new FetchCustomerCommand().handle({}, {})
     })
   }
@@ -66,7 +68,7 @@ export class LegacyGenerateAdapter implements WorkflowStageAdapter {
       })
     }
     return executeLegacyStage(input, AppErrorCode.GENERATE_FAILED, 'generate', async () => {
-      const { default: GenerateCustomerCommand } = await import('~/src/command/generate/customer.js')
+      const { default: GenerateCustomerCommand } = await import('../../command/generate/customer.js')
       await new GenerateCustomerCommand().handle({ subWindow: input.renderWindow }, {})
     })
   }

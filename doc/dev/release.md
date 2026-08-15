@@ -14,7 +14,8 @@ pnpm debug-build
 
 - `稳部落.exe` 存在；
 - 包内 `package.json` 有 `type: module`、`main: dist/index.js`；
-- `dist/index.js`、`dist/preload.cjs`、`dist/client/dist/index.html` 存在。
+- `dist/index.js`、`dist/preload.cjs`、`dist/command/init.sql`、`dist/client/dist/index.html` 存在；
+- `dist/application/legacy/legacy_workflow_adapters.js` 的动态导入中不存在 `~/` 运行时路径别名。
 
 `pnpm start` 永远只启动当前 `dist/index.js`；发布脚本不得把编译挂到 start/prestart。
 

@@ -7,6 +7,8 @@ const distPath = path.resolve(repositoryRoot, 'dist')
 const clientPath = path.resolve(repositoryRoot, 'client')
 const clientDistPath = path.resolve(clientPath, 'dist')
 const packagedClientPath = path.resolve(distPath, 'client', 'dist')
+const schemaSourcePath = path.resolve(repositoryRoot, 'src', 'command', 'init.sql')
+const schemaTargetPath = path.resolve(distPath, 'command', 'init.sql')
 
 function assertPathInside(rootPath, targetPath, label) {
   const relativePath = path.relative(path.resolve(rootPath), path.resolve(targetPath))
@@ -48,6 +50,10 @@ fs.rmSync(distPath, { recursive: true, force: true })
 
 console.log('Build Electron main process and CLI')
 runPnpmScript('build-server', repositoryRoot)
+
+console.log(`Copy database schema: ${schemaSourcePath} -> ${schemaTargetPath}`)
+fs.mkdirSync(path.dirname(schemaTargetPath), { recursive: true })
+fs.copyFileSync(schemaSourcePath, schemaTargetPath)
 
 console.log('Build client application')
 runPnpmScript('build', clientPath)

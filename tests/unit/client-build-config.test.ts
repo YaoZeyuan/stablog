@@ -42,4 +42,17 @@ describe('客户端构建配置', () => {
     expect(Object.keys(allDependencies).some((name) => name.startsWith('@umijs/'))).toBe(false)
     expect(fs.existsSync(path.resolve(repositoryRoot, 'client/.umirc.ts'))).toBe(false)
   })
+
+  it('桌面构建显式复制数据库结构文件且运行时动态导入不使用路径别名', () => {
+    const buildScript = fs.readFileSync(path.resolve(repositoryRoot, 'script/build.cjs'), 'utf8')
+    const legacyAdapters = fs.readFileSync(
+      path.resolve(repositoryRoot, 'src/application/legacy/legacy_workflow_adapters.ts'),
+      'utf8',
+    )
+
+    expect(buildScript).toContain("'src', 'command', 'init.sql'")
+    expect(buildScript).toContain('fs.copyFileSync(schemaSourcePath, schemaTargetPath)')
+    expect(legacyAdapters).not.toMatch(/import\(['\"]~\//)
+    expect(legacyAdapters).toContain("import('../../command/init_env.js')")
+  })
 })

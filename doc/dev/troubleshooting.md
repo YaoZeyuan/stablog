@@ -12,6 +12,10 @@
 
 在 `log/runtime-YYYY-MM-DD.log` 按 `runId` 或 `traceId` 聚合，再用同一 traceId 对照 `log/frontend-YYYY-MM-DD.log`，查看最后一个 failure 的 stage、errorCode、serviceLevel、cause。`CONFIG_SCHEMA_INVALID` 先检查任务配置；`INITIALIZATION_FAILED` 检查目录写权限/SQLite；`FETCH_FAILED` 检查登录状态、频率和网络；`GENERATE_FAILED` 检查缓存、图片、渲染窗口和磁盘空间。
 
+正式构建必须包含 `dist/command/init.sql`，且 `dist/application/legacy/legacy_workflow_adapters.js` 的动态导入不得保留 `~/` 别名。缺少结构文件会令任务面板查询失败，运行时别名则会令 workflow 在 init 阶段失败；两项均由 `pnpm build-dist` 和单元测试校验。
+
+default session 网络日志根据 `webContentsId` 标记为 `微博页面自身请求`、`应用前端请求` 或 `主进程或未知来源请求`，结构化详情同时保留 `requestSource` 和 `webContentsId`。微博页面会自行轮询 `/api/remind/unread` 获取未读状态；这不是备份抓取任务，不进入任务请求计数与限流估算。来源判定不能只看域名，因为应用受控抓取同样访问微博域名。
+
 GUI、CLI 通过业务数据库同目录的 `.stablog-execution-lock.sqlite` 同时只运行一个备份 workflow。冲突时会提示已有备份流程；同一 GUI 内重复点击返回当前活动 run。若持有进程异常退出，新进程会根据 owner PID 立即接管；无法识别 PID 的旧记录在 heartbeat 超过 5 分钟后可接管，不要手工删除协调库。
 
 ## 前端白屏或资源加载失败

@@ -8,6 +8,7 @@ import { bootstrapApplication } from '~/src/application/bootstrap/application_bo
 import { recoverInterruptedFetchTasks } from '~/src/application/fetch/customer_task_run_manager.js'
 import DatabaseConfig from '~/src/config/database.js'
 import { LogEventCode, LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
+import { classifyElectronRequestSource, electronRequestSourceLabel } from '~/src/shared/logging/electron_request_source.js'
 import fs from 'fs'
 import sharp from 'sharp'
 import path from 'path'
@@ -238,13 +239,20 @@ async function createWindow() {
   const rendererRequestStartedAt = new Map<number, number>()
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     rendererRequestStartedAt.set(details.id, Date.now())
+    const requestSource = classifyElectronRequestSource(
+      details.webContentsId,
+      details.url,
+      mainWindow?.webContents.id,
+      subWindow?.webContents.id,
+    )
+    const requestSourceLabel = electronRequestSourceLabel(requestSource)
     Logger.event({
       eventCode: LogEventCode.HTTP_REQUEST_START,
       stage: LogStage.HTTP,
       status: LogStatus.START,
       level: LogLevel.DEBUG,
-      message: `Renderer网络请求开始：${details.method} ${new URL(details.url).pathname}`,
-      details: { requestId: details.id, method: details.method, url: details.url, resourceType: details.resourceType },
+      message: `${requestSourceLabel}开始：${details.method} ${new URL(details.url).pathname}`,
+      details: { requestId: details.id, requestSource, webContentsId: details.webContentsId, method: details.method, url: details.url, resourceType: details.resourceType },
     })
     callback({})
   })
@@ -252,28 +260,32 @@ async function createWindow() {
   session.defaultSession.webRequest.onCompleted((details) => {
     const startedAt = rendererRequestStartedAt.get(details.id)
     rendererRequestStartedAt.delete(details.id)
+    const requestSource = classifyElectronRequestSource(details.webContentsId, details.url, mainWindow?.webContents.id, subWindow?.webContents.id)
+    const requestSourceLabel = electronRequestSourceLabel(requestSource)
     Logger.event({
       eventCode: LogEventCode.HTTP_REQUEST_SUCCESS,
       stage: LogStage.HTTP,
       status: LogStatus.SUCCESS,
       level: LogLevel.DEBUG,
       durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
-      message: `Renderer网络请求完成：${details.method} ${new URL(details.url).pathname}`,
-      details: { requestId: details.id, method: details.method, url: details.url, resourceType: details.resourceType, statusCode: details.statusCode, fromCache: details.fromCache },
+      message: `${requestSourceLabel}完成：${details.method} ${new URL(details.url).pathname}`,
+      details: { requestId: details.id, requestSource, webContentsId: details.webContentsId, method: details.method, url: details.url, resourceType: details.resourceType, statusCode: details.statusCode, fromCache: details.fromCache },
     })
   })
 
   session.defaultSession.webRequest.onErrorOccurred((details) => {
     const startedAt = rendererRequestStartedAt.get(details.id)
     rendererRequestStartedAt.delete(details.id)
+    const requestSource = classifyElectronRequestSource(details.webContentsId, details.url, mainWindow?.webContents.id, subWindow?.webContents.id)
+    const requestSourceLabel = electronRequestSourceLabel(requestSource)
     Logger.event({
       eventCode: LogEventCode.HTTP_REQUEST_FAILURE,
       stage: LogStage.HTTP,
       status: LogStatus.FAILURE,
       level: LogLevel.WARN,
       durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
-      message: `Renderer网络请求失败：${details.method} ${new URL(details.url).pathname}`,
-      details: { requestId: details.id, method: details.method, url: details.url, resourceType: details.resourceType, error: details.error },
+      message: `${requestSourceLabel}失败：${details.method} ${new URL(details.url).pathname}`,
+      details: { requestId: details.id, requestSource, webContentsId: details.webContentsId, method: details.method, url: details.url, resourceType: details.resourceType, error: details.error },
     })
   })
 
