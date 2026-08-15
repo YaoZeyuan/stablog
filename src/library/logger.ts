@@ -86,8 +86,7 @@ class Logger {
   }
 
   private static write(record: StructuredLogRecord, logPath: string): void {
-    const requestSource = record.details?.requestSource
-    const fileName = record.stage === 'ipc' || requestSource === 'weibo_page'
+    const fileName = record.stage === 'ipc'
       ? `ipc-${Logger.formatLocalDate(record.triggerAt)}.log`
       : record.source === 'frontend'
         ? `frontend-${Logger.formatLocalDate(record.triggerAt)}.log`

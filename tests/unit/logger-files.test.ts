@@ -76,24 +76,6 @@ describe('结构化日志文件', () => {
     })
   })
 
-  it('将微博 webview 自身网络请求写入 IPC 日志文件', async () => {
-    sandbox = createTestSandbox('webview-http-logger')
-    Logger.event({
-      source: 'backend',
-      stage: LogStage.HTTP,
-      status: LogStatus.SUCCESS,
-      level: LogLevel.DEBUG,
-      message: '微博页面自身请求完成',
-      details: { requestSource: 'weibo_page', webContentsId: 5 },
-    }, sandbox.logPath)
-
-    await vi.waitFor(() => {
-      const fileList = fs.readdirSync(sandbox!.logPath)
-      expect(fileList.some((name) => name.startsWith('ipc-'))).toBe(true)
-      expect(fileList.some((name) => name.startsWith('runtime-'))).toBe(false)
-    })
-  })
-
   it('日志目录不可写时安全降级且不抛出', () => {
     sandbox = createTestSandbox('logger-failure')
     const invalidDirectory = path.join(sandbox.rootPath, 'not-a-directory')

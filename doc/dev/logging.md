@@ -17,7 +17,7 @@
 
 renderer/主进程 IPC、HTTP、微博响应缓存和 Knex 数据库查询均记录开始及成功、跳过或失败结果。HTTP 记录 method、脱敏 endpoint/参数、状态码或业务状态、响应结构摘要和耗时；缓存记录命中、未命中、写入及失败；数据库只记录 SQL 模板和结果类型/数量，不记录 bindings 或业务行正文。高频 IPC、缓存和数据库成功事件可使用 debug，业务网络和 workflow 使用 info，异常按影响使用 warn/error。
 
-Electron webview/guest 的微博页面自身请求虽保持 `stage=http` 语义，但通过 `details.requestSource=weibo_page` 路由到 IPC 日志，避免 `/api/remind/unread` 等页面轮询干扰 runtime 业务排障。主窗口请求按 `webContentsId` 排除，非主窗口访问 `weibo.com` 或 `weibo.cn` 域名时标记为页面自身流量。
+Electron default session 的全局观察器只记录主窗口 `webContentsId` 发起的请求。隐藏渲染窗口、webview/guest 及其 Service Worker 发起的脚本、XHR、图片等页面资源全部忽略，不写入任何日志；主进程受控网络请求仍由公共 HTTP 层独立记录，因此不会损失业务请求诊断。
 
 日志递归脱敏 cookie、authorization、token、secret、请求/响应 header、正文/HTML/原始 JSON，并限制字符串、数组、对象键、堆栈和递归深度。旧 command 的 `Base.log/warn` 也把原始对象参数交给 Logger 后再脱敏，不得先 stringify；业务代码不得主动把 cookie 或完整响应放入 message。
 
