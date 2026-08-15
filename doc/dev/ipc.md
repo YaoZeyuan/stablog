@@ -26,6 +26,7 @@ metadata 可带非空 `traceId`。主进程对每个 payload 做运行时校验�
 | `retry-customer-task-items` | `{ batchId: string, taskIds?: string[] }` | `TaskCommandAck`；省略 `taskIds` 表示全部失败项，显式数组为 1~100 个唯一任务 ID |
 | `get-customer-task-dashboard` | `{ batchId?: string }`，也可省略 payload | `CustomerTaskDashboard`；未指定时优先活动批次，否则最新批次 |
 | `get-customer-task-failures` | `{ batchId: string, offset?: number, limit?: number }` | `{ items: CustomerTaskFailureSummary[], total: number }`；默认 offset 0、limit 50，limit 范围 1~100 |
+| `get-customer-task-tree` | `{ batchId: string, uid: string }` | 当前用户的持久化任务树节点、状态、调用/缓存统计和脱敏错误摘要 |
 | `clear-weibo-request-cache` | `{ targetUid: string }` | `true`；只清当前登录身份下该数字 UID 的微博 HTTP 缓存 |
 
 命令回执是：
@@ -63,6 +64,14 @@ type CustomerTaskDashboard = {
     startedAt?: number
     finishedAt?: number
     estimatedRemainingSeconds: number | null
+    estimatedMblogCount: number
+    simulatedRequestCount: number
+    knownNetworkTaskCount: number
+    actualNetworkRequestCount: number
+    remainingNetworkTaskCount: number
+    requestEstimatedSeconds: number
+    pdfRenderEstimatedSeconds: number
+    totalEstimatedSeconds: number
     current?: {
       uid: string
       screenName?: string
@@ -84,7 +93,7 @@ type CustomerTaskDashboard = {
 }
 ```
 
-失败项摘要包含 `taskId`、`taskType`、UID/昵称、日期段、可选页码、尝试次数、错误码/脱敏消息和更新时间；`taskType` 契约允许 `year_probe | month_probe | segment_probe | page | long_text | article`。renderer 用 task ID 发起单项重试，不提交或修改数据库行。
+失败项摘要包含 `taskId`、`taskType`、UID/昵称、日期段、可选页码、尝试次数、错误码/脱敏消息和更新时间；`taskType` 契约允许 `profile | year_probe | month_probe | segment_probe | page | long_text | article`。renderer 用 task ID 发起单项重试，不提交或修改数据库行。
 
 根页面启动一份共享轮询：`activeRun !== null` 时每 1 秒，否则每 5 秒调用 dashboard；配置页与日志页只消费该快照。失败列表按当前 batch 分页加载。任务进度完全来自主进程读取的 SQLite，renderer 不直接读数据库或推断日志内容。
 
@@ -95,7 +104,7 @@ type CustomerTaskDashboard = {
 | 微博会话 | `get-weibo-login-status`、`resolve-weibo-uid`、`get-weibo-user-info` |
 | 路径/日志 | `get-path-config`、`get-file-content`、`write-file-content`、`show-item-in-folder` |
 | 数据 | `get-user-list`、`get-weibo-distribution`、`get-mblog-list`、`get-fetch-error-distribution` |
-| 导入导出 | `show-save-dialog`、`show-open-dialog`、`data-transfer-export`、`data-transfer-import` |
+| 导入导出 | `show-save-dialog`、`show-open-dialog`、`data-transfer-export-preview`、`data-transfer-export`、`data-transfer-import` |
 | 系统能力 | `reset-session`、`open-output-dir`、`open-external`、`open-devtools`、`check-upgrade` |
 
 微博登录、UID 解析、用户信息与升级查询均由主进程受控网络请求完成，renderer 不直接跨域访问远程服务。文件读写只接受两个明确配置文件或缓存、输出、日志目录内目标，并在解析既有符号链接后执行路径策略；导入导出还必须与主进程最近一次文件对话框授权的 `.json` 路径完全相同。外部链接只允许 HTTP(S)。

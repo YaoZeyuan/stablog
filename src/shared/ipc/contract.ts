@@ -41,6 +41,14 @@ export type CustomerTaskDashboard = {
     startedAt?: number
     finishedAt?: number
     estimatedRemainingSeconds: number | null
+    estimatedMblogCount: number
+    simulatedRequestCount: number
+    knownNetworkTaskCount: number
+    actualNetworkRequestCount: number
+    remainingNetworkTaskCount: number
+    requestEstimatedSeconds: number
+    pdfRenderEstimatedSeconds: number
+    totalEstimatedSeconds: number
     current?: {
       uid: string
       screenName?: string
@@ -63,7 +71,7 @@ export type CustomerTaskDashboard = {
 
 export type CustomerTaskFailureSummary = {
   taskId: string
-  taskType: 'year_probe' | 'month_probe' | 'segment_probe' | 'page' | 'long_text' | 'article'
+  taskType: 'profile' | 'year_probe' | 'month_probe' | 'segment_probe' | 'page' | 'long_text' | 'article'
   uid: string
   screenName?: string
   segmentStartDate?: string
@@ -98,8 +106,24 @@ export type WeiboUserSummary = {
 export type DataTransferExportRequest = {
   exportUri: string
   uid: string
-  exportStartAt: number
-  exportEndAt: number
+}
+
+export type DataTransferExportPreviewRequest = { uid: string }
+
+export type DataTransferExportPreview = {
+  uid: string
+  screenName: string
+  firstMblogAt?: number
+  lastMblogAt?: number
+  totalCount: number
+  formatVersion: string
+  suggestedFileName: string
+}
+
+export type DataTransferImportResult = {
+  importedUserCount: number
+  insertedMblogCount: number
+  skippedMblogCount: number
 }
 
 export type DataTransferImportRequest = {
@@ -239,6 +263,14 @@ export function parseClearWeiboRequestCacheRequest(input: unknown): { targetUid:
   return { targetUid: record.targetUid }
 }
 
+export function parseCustomerTaskTreeRequest(input: unknown): { batchId: string; uid: string } {
+  const record = requireRecord(input, 'customerTaskTree请求')
+  if (typeof record.uid !== 'string' || /^\d{1,32}$/.test(record.uid) === false) {
+    throw invalidPayload('uid必须是数字字符串')
+  }
+  return { batchId: requireIdentifier(record.batchId, 'batchId'), uid: record.uid }
+}
+
 export function parseFileReadRequest(input: unknown): { uri: string } {
   const record = requireRecord(input, '文件读取请求')
   if (typeof record.uri !== 'string' || record.uri.trim() === '') {
@@ -305,19 +337,15 @@ export function parseDataTransferExportRequest(input: unknown): DataTransferExpo
   if (typeof record.uid !== 'string' || /^\d{1,32}$/.test(record.uid) === false) {
     throw invalidPayload('数据导出 uid 必须是数字字符串')
   }
-  if (
-    typeof record.exportStartAt !== 'number' || Number.isFinite(record.exportStartAt) === false ||
-    typeof record.exportEndAt !== 'number' || Number.isFinite(record.exportEndAt) === false ||
-    record.exportEndAt < record.exportStartAt
-  ) {
-    throw invalidPayload('数据导出时间范围无效')
+  return { exportUri, uid: record.uid }
+}
+
+export function parseDataTransferExportPreviewRequest(input: unknown): DataTransferExportPreviewRequest {
+  const record = requireRecord(input, '数据导出预检请求')
+  if (typeof record.uid !== 'string' || /^\d{1,32}$/.test(record.uid) === false) {
+    throw invalidPayload('数据导出 uid 必须是数字字符串')
   }
-  return {
-    exportUri,
-    uid: record.uid,
-    exportStartAt: record.exportStartAt,
-    exportEndAt: record.exportEndAt,
-  }
+  return { uid: record.uid }
 }
 
 export function parseDataTransferImportRequest(input: unknown): DataTransferImportRequest {

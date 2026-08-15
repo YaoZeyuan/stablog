@@ -1,105 +1,57 @@
-import Base from '~/src/command/base.js'
-import TypeTaskConfig from '~/src/type/namespace/task_config.js'
-import PathConfig from '~/src/config/path.js'
-import MMblog from '~/src/model/mblog.js'
-import * as TypeWeibo from '~/src/type/namespace/weibo.js'
-import MMblogUser from '~/src/model/mblog_user.js'
-import _ from 'lodash'
-import CommonUtil from '~/src/library/util/common.js'
 import fs from 'fs-extra'
-import dayjs from 'dayjs'
-import DATE_FORMAT from '~/src/constant/date_format.js'
+import { z } from 'zod'
+import Base from '~/src/command/base.js'
+import CommonConfig from '~/src/config/common.js'
+import Knex from '~/src/library/knex.js'
+import type { DataTransferImportResult } from '~/src/shared/ipc/contract.js'
 
-type Type_Export = {
-    /**
-     * 导出数据版本
-     */
-    version: string
-    /**
-     * 导出数据
-     */
-    export_data: {
-        [uid: string]: {
-            info: TypeWeibo.TypeWeiboUserInfo,
-            start_at: number,
-            end_at: number,
-            /**
-            * 字符串格式的时间, 仅用于提示, 方便查看导出范围
-            */
-            start_at_str: string,
-            /**
-             * 字符串格式的时间, 仅用于提示, 方便查看导出范围
-             */
-            end_at_str: string,
-            total_export_mblog_count: number,
-            record_list: TypeWeibo.TypeMblog[]
+const MblogSchema = z.object({
+  id: z.union([z.string(), z.number()]).transform(String),
+  created_timestamp_at: z.number().finite(),
+  user: z.object({ id: z.union([z.string(), z.number()]).transform(String) }).passthrough(),
+  retweeted_status: z.unknown().optional(),
+  article: z.unknown().optional(),
+}).passthrough()
+
+const ExportSchema = z.object({
+  formatVersion: z.literal(CommonConfig.exportFormatVersion),
+  users: z.array(z.object({
+    uid: z.string().regex(/^\d{1,32}$/),
+    info: z.record(z.string(), z.unknown()),
+    records: z.array(MblogSchema),
+  })).min(1),
+}).passthrough()
+
+export default class DataTransferImport extends Base {
+  static readonly exportFormatVersion = CommonConfig.exportFormatVersion
+
+  async execute(args: { importUri: string }): Promise<DataTransferImportResult> {
+    const content = ExportSchema.parse(await fs.readJson(args.importUri))
+    const result: DataTransferImportResult = { importedUserCount: 0, insertedMblogCount: 0, skippedMblogCount: 0 }
+    await Knex.transaction(async (transaction) => {
+      for (const user of content.users) {
+        await transaction('total_user').insert({ author_uid: user.uid, raw_json: JSON.stringify(user.info) })
+          .onConflict('author_uid').merge()
+        result.importedUserCount += 1
+        for (const record of user.records) {
+          const before = await transaction('total_mblog').where('id', record.id).first()
+          if (before !== undefined) {
+            result.skippedMblogCount += 1
+            continue
+          }
+          await transaction('total_mblog').insert({
+            id: record.id,
+            author_uid: user.uid,
+            is_retweet: record.retweeted_status === undefined ? 0 : 1,
+            is_article: record.article === undefined ? 0 : 1,
+            raw_json: JSON.stringify(record),
+            post_publish_at: record.created_timestamp_at,
+          })
+          result.insertedMblogCount += 1
         }
-    }
+      }
+    })
+    this.log('增量导入完成', result)
+    return result
+  }
 }
-
-
-/**
- * 数据导出
- */
-class DataTransferImport extends Base {
-
-    static export_format_version = "1.0.0"
-
-    static get signature() {
-        return `
-            DataTransfer:Export
-        `
-    }
-
-    static get description() {
-        return '导出数据库内容'
-    }
-
-    async execute(args: any, options: any): Promise<any> {
-        let { importUri } = args
-
-        let content: Type_Export = fs.readJsonSync(importUri);
-        if (content?.version !== DataTransferImport.export_format_version) {
-            throw new Error(`导入数据库版本不为${DataTransferImport.export_format_version}`)
-        }
-        for (let db of Object.values(content.export_data)) {
-            let userInfo = db.info
-            let record_list = db.record_list
-            let startStr = dayjs.unix(db.start_at).format(DATE_FORMAT.DISPLAY_BY_SECOND)
-            let endStr = dayjs.unix(db.end_at).format(DATE_FORMAT.DISPLAY_BY_SECOND)
-            this.log(`开始导入用户${userInfo.screen_name}从${startStr}到${endStr}的数据记录`)
-            // 导入用户信息
-            await MMblogUser.replaceInto({
-                author_uid: `${userInfo.id}`,
-                raw_json: JSON.stringify(userInfo),
-            })
-            let counter = 0
-            for (let record of record_list) {
-                counter++;
-                let id = record.id
-                let author_uid = `${record.user.id}`
-                let is_retweet = record.retweeted_status ? 1 : 0
-                let is_article = record.article ? 1 : 0
-                let raw_json = JSON.stringify(record)
-                // 导入记录
-                await MMblog.replaceInto({
-                    id,
-                    author_uid,
-                    is_retweet,
-                    is_article,
-                    raw_json,
-                    post_publish_at: record.created_timestamp_at,
-                })
-                if (counter % 100 === 0) {
-                    this.log(`已成功导入${counter}/${record_list.length}条记录`)
-                    await CommonUtil.asyncSleep(100)
-                }
-            }
-        }
-        this.log(`所有记录导入完毕`)
-
-    }
-
-
-}
-export default DataTransferImport

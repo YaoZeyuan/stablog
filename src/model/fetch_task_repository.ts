@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Knex } from 'knex'
 
-export const FETCH_TASK_TYPE_LIST = ['year_probe', 'month_probe', 'segment_probe', 'page'] as const
+export const FETCH_TASK_TYPE_LIST = ['profile', 'year_probe', 'month_probe', 'segment_probe', 'page', 'long_text', 'article'] as const
 
 export const FETCH_TASK_STATUS_LIST = ['pending', 'running', 'succeeded', 'failed'] as const
 export const FETCH_BATCH_STATUS_LIST = [...FETCH_TASK_STATUS_LIST, 'partial_success'] as const
@@ -57,6 +57,7 @@ export type FetchTaskDto = {
   targetId: string
   parentTaskId: string | null
   taskType: FetchTaskType
+  entityKey: string
   rangeStartAt: number
   rangeEndAt: number
   pageNo: number
@@ -129,6 +130,7 @@ export type CreateFetchTaskInput = {
   targetId: string
   parentTaskId?: string | null
   taskType: FetchTaskType
+  entityKey?: string
   rangeStartAt: number
   rangeEndAt: number
   pageNo?: number
@@ -196,6 +198,7 @@ type FetchTaskRow = {
   target_id: string
   parent_task_id: string | null
   task_type: FetchTaskType
+  entity_key: string
   range_start_at: number
   range_end_at: number
   page_no: number
@@ -361,13 +364,14 @@ export default class FetchTaskRepository {
         }
 
         const now = this.now()
-        const pageNo = input.taskType === 'page' ? input.pageNo! : 0
+        const pageNo = ['page', 'long_text', 'article'].includes(input.taskType) ? input.pageNo! : 0
         const row: FetchTaskRow = {
           id: input.id ?? this.createId('task'),
           batch_id: input.batchId,
           target_id: input.targetId,
           parent_task_id: input.parentTaskId ?? null,
           task_type: input.taskType,
+          entity_key: input.entityKey ?? '',
           range_start_at: input.rangeStartAt,
           range_end_at: input.rangeEndAt,
           page_no: pageNo,
@@ -385,7 +389,7 @@ export default class FetchTaskRepository {
         }
         const inserted = await transaction<FetchTaskRow>('fetch_task')
           .insert(row)
-          .onConflict(['target_id', 'task_type', 'range_start_at', 'range_end_at', 'page_no'])
+          .onConflict(['target_id', 'task_type', 'range_start_at', 'range_end_at', 'page_no', 'entity_key'])
           .ignore()
           .returning('*')
         const stored =
@@ -397,6 +401,7 @@ export default class FetchTaskRepository {
               range_start_at: row.range_start_at,
               range_end_at: row.range_end_at,
               page_no: row.page_no,
+              entity_key: row.entity_key,
             })
             .first())
         if (stored === undefined) {
@@ -539,7 +544,11 @@ export default class FetchTaskRepository {
         .where('task.batch_id', input.batchId)
         .where('task.status', 'pending')
         .where((builder) => {
-          builder.whereNull('task.parent_task_id').orWhere('parent.status', 'succeeded')
+          builder.whereNull('task.parent_task_id')
+            .orWhere('parent.status', 'succeeded')
+            .orWhere((childBuilder) => {
+              childBuilder.whereIn('task.task_type', ['long_text', 'article']).where('parent.status', 'running')
+            })
         })
         .orderBy([
           { column: 'target.sequence', order: 'asc' },
@@ -895,6 +904,24 @@ export default class FetchTaskRepository {
     })
   }
 
+  async failPendingTasksForTarget(input: { targetId: string; error: FetchTaskFailure }): Promise<string[]> {
+    validateFailure(input.error)
+    return this.database.transaction(async (transaction) => {
+      const now = this.now()
+      const rows = await transaction<FetchTaskRow>('fetch_task')
+        .where({ target_id: input.targetId, status: 'pending' })
+        .update({
+          status: 'failed',
+          last_error_json: serializeJson(input.error, 'error'),
+          finished_at: now,
+          updated_at: now,
+        })
+        .returning('*')
+      await this.refreshAffectedAggregates(transaction, rows, now)
+      return rows.map(({ id }) => id)
+    })
+  }
+
   private async completeTask(
     taskId: string,
     status: Extract<FetchTaskStatus, 'succeeded' | 'failed'>,
@@ -1068,6 +1095,7 @@ function mapTask(row: FetchTaskRow): FetchTaskDto {
     targetId: row.target_id,
     parentTaskId: row.parent_task_id,
     taskType: row.task_type,
+    entityKey: row.entity_key,
     rangeStartAt: Number(row.range_start_at),
     rangeEndAt: Number(row.range_end_at),
     pageNo: Number(row.page_no),
@@ -1176,7 +1204,7 @@ function validateCreateTaskInput(input: CreateFetchTaskInput): void {
     throw new FetchTaskRepositoryError('rangeEndAt不能小于rangeStartAt')
   }
   requireNonNegativeInteger(input.sequence ?? 0, 'sequence')
-  if (input.taskType === 'page') {
+  if (input.taskType === 'page' || input.taskType === 'long_text' || input.taskType === 'article') {
     requirePositiveInteger(input.pageNo, 'pageNo')
   } else if (input.pageNo !== undefined && input.pageNo !== 0) {
     throw new FetchTaskRepositoryError('探测任务的pageNo必须为0或省略')
@@ -1185,10 +1213,13 @@ function validateCreateTaskInput(input: CreateFetchTaskInput): void {
 
 function childTaskTypeFor(taskType: FetchTaskType): FetchTaskType | null {
   switch (taskType) {
+    case 'profile': return 'year_probe'
     case 'year_probe': return 'month_probe'
     case 'month_probe': return 'segment_probe'
     case 'segment_probe': return 'page'
     case 'page': return null
+    case 'long_text': return null
+    case 'article': return null
   }
 }
 

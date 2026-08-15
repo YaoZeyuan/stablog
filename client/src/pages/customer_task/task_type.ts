@@ -67,6 +67,14 @@ export type CustomerTaskBatch = {
   startedAt?: number
   finishedAt?: number
   estimatedRemainingSeconds: number | null
+  estimatedMblogCount: number
+  simulatedRequestCount: number
+  knownNetworkTaskCount: number
+  actualNetworkRequestCount: number
+  remainingNetworkTaskCount: number
+  requestEstimatedSeconds: number
+  pdfRenderEstimatedSeconds: number
+  totalEstimatedSeconds: number
   current?: TaskCurrentNode
   counts: TaskProgressCounts
   users: TaskUserProgress[]
@@ -82,7 +90,7 @@ export type CustomerTaskDashboard = {
 
 export type CustomerTaskFailure = {
   taskId: string
-  taskType: 'year_probe' | 'month_probe' | 'segment_probe' | 'page' | 'long_text' | 'article'
+  taskType: 'profile' | 'year_probe' | 'month_probe' | 'segment_probe' | 'page' | 'long_text' | 'article'
   uid: string
   screenName?: string
   segmentStartDate?: string

@@ -94,7 +94,7 @@ describe('offline skip-fetch and generate-only execution', () => {
       const batch = await repository.getBatch(input.runtimeState.batchId!)
       const dashboard = await repository.getDashboard(batch.id)
       expect(batch.loginUid).toBe(OFFLINE_WEIBO_LOGIN_UID)
-      expect(dashboard.taskCounts).toMatchObject({ pending: 0, running: 0, failed: 0, succeeded: 1 })
+      expect(dashboard.taskCounts).toMatchObject({ pending: 0, running: 0, failed: 0, succeeded: 2 })
     } finally {
       await database.destroy()
     }
@@ -208,11 +208,14 @@ async function createGenerationOnlyBatch(
       batchId: 'batch-generation-only',
       startedAtMs: Date.parse('2024-01-02T00:00:00+08:00'),
     })
-    const root = await repository.claimNextTask({
-      batchId: created.batch.id,
-      runId: 'run-create-generation-only',
-    })
-    await repository.markTaskSucceeded({ taskId: root!.id, totalCount: 0 })
+    while (true) {
+      const task = await repository.claimNextTask({
+        batchId: created.batch.id,
+        runId: 'run-create-generation-only',
+      })
+      if (task === null) break
+      await repository.markTaskSucceeded({ taskId: task.id, totalCount: 0 })
+    }
     await repository.finishBatch({ batchId: created.batch.id, status: 'failed' })
     return created.batch.id
   } finally {

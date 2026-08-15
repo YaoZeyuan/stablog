@@ -203,23 +203,19 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
 
   const roughEstimate = useMemo(() => {
     if (!watchedFetchRange || watchedConfigList.length === 0) {
-      return { requests: 0, seconds: 0, statuses: 0 }
+      return { requests: 0, requestSeconds: 0, renderSeconds: 0, seconds: 0, statuses: 0 }
     }
-    const [start, end] = watchedFetchRange
-    const userCount = watchedConfigList.length
-    const dayCount = Math.max(1, end.startOf('day').diff(start.startOf('day'), 'day') + 1)
-    const monthCount = Math.max(1, (end.year() - start.year()) * 12 + end.month() - start.month() + 1)
-    const yearCount = Math.max(1, end.year() - start.year() + 1)
     const statuses = Object.values(userInfoByIndex)
       .reduce((sum, userInfo) => sum + userInfo.statuses_count, 0)
-    const planningRequests = (yearCount + monthCount + Math.ceil(dayCount / 7)) * userCount
-    const pageRequests = Math.ceil(statuses / 50)
-    const requests = watchedSkipFetch ? 0 : planningRequests + pageRequests
-    const renderSeconds = watchedSkipPdf ? 0 : statuses * 2
+    const requests = watchedSkipFetch || statuses === 0 ? 0 : Math.ceil(statuses / 10)
+    const requestSeconds = requests * Math.max(10, watchedRequestInterval)
+    const renderSeconds = watchedSkipPdf ? 0 : statuses
     return {
       requests,
       statuses,
-      seconds: Math.ceil((requests * Math.max(10, watchedRequestInterval) + renderSeconds) * 1.5),
+      requestSeconds,
+      renderSeconds,
+      seconds: requestSeconds + renderSeconds,
     }
   }, [userInfoByIndex, watchedConfigList, watchedFetchRange, watchedRequestInterval, watchedSkipFetch, watchedSkipPdf])
 
@@ -632,9 +628,11 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
           <Descriptions bordered size="small" column={1}>
             <Descriptions.Item label="预计请求任务">{roughEstimate.requests} 个</Descriptions.Item>
             <Descriptions.Item label="已同步微博数">{roughEstimate.statuses} 条</Descriptions.Item>
+            <Descriptions.Item label="预计请求耗时">{formatDuration(roughEstimate.requestSeconds)}</Descriptions.Item>
+            <Descriptions.Item label="预计 PDF 渲染耗时">{formatDuration(roughEstimate.renderSeconds)}</Descriptions.Item>
             <Descriptions.Item label="预计总耗时">
               {formatDuration(roughEstimate.seconds)}
-              <Typography.Text type="secondary">（按当前间隔及 1.5 倍余量估算，运行后会动态修正）</Typography.Text>
+              <Typography.Text type="secondary">（按每 10 条一次模拟请求及每条 1 秒 PDF 渲染估算，运行后动态修正）</Typography.Text>
             </Descriptions.Item>
           </Descriptions>
         </Form.Item>

@@ -4,6 +4,7 @@ import { AppErrorCode, ApplicationError, ServiceLevel } from '../../src/shared/e
 import {
   assertAllowedIpcPath,
   parseDataTransferExportRequest,
+  parseDataTransferExportPreviewRequest,
   parseDataTransferImportRequest,
   parseFileReadRequest,
   parseFileWriteRequest,
@@ -92,20 +93,18 @@ describe('进程通信数据结构与结果封包', () => {
     expect(() => parseWeiboUserInfoRequest({ uid: '../123' })).toThrowError(ApplicationError)
   })
 
-  it('校验数据导入导出的结构化数据文件路径与范围', () => {
+  it('校验全量数据导入导出的结构化数据文件路径', () => {
     expect(parseDataTransferExportRequest({
       exportUri: 'D:/backup.json',
       uid: '12345',
-      exportStartAt: 1,
-      exportEndAt: 2,
     })).toMatchObject({ exportUri: 'D:/backup.json', uid: '12345' })
+    expect(parseDataTransferExportPreviewRequest({ uid: '12345' })).toEqual({ uid: '12345' })
     expect(parseDataTransferImportRequest({ importUri: 'D:/backup.json' }))
       .toEqual({ importUri: 'D:/backup.json' })
     expect(() => parseDataTransferImportRequest({ importUri: 'D:/backup.txt' }))
       .toThrowError(ApplicationError)
-    expect(() => parseDataTransferExportRequest({
-      exportUri: 'D:/backup.json', uid: '12345', exportStartAt: 2, exportEndAt: 1,
-    })).toThrowError(ApplicationError)
+    expect(() => parseDataTransferExportRequest({ exportUri: 'D:/backup.json', uid: '../12345' }))
+      .toThrowError(ApplicationError)
   })
 
   it('文件策略不因父目录授权而放开应用根', () => {

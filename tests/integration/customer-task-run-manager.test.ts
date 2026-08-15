@@ -79,7 +79,7 @@ describe('customer task run manager recovery', () => {
     expect(dashboard.batch).toMatchObject({
       status: 'failed',
       resumable: true,
-      counts: { pending: 0, running: 0, failed: 1 },
+      counts: { pending: 1, running: 0, failed: 1 },
     })
   })
 
@@ -98,12 +98,11 @@ describe('customer task run manager recovery', () => {
         startedAtMs: Date.parse('2024-01-02T00:00:00+08:00'),
       })
       batchId = created.batch.id
-      const root = await repository.claimNextTask({
-        batchId,
-        runId: 'run-create',
-      })
-      expect(root).not.toBeNull()
-      await repository.markTaskSucceeded({ taskId: root!.id, totalCount: 0 })
+      while (true) {
+        const task = await repository.claimNextTask({ batchId, runId: 'run-create' })
+        if (task === null) break
+        await repository.markTaskSucceeded({ taskId: task.id, totalCount: 0 })
+      }
       await repository.finishBatch({ batchId, status: 'failed' })
     } finally {
       await database.destroy()
@@ -114,7 +113,7 @@ describe('customer task run manager recovery', () => {
     expect(dashboard.batch).toMatchObject({
       status: 'failed',
       resumable: true,
-      counts: { pending: 0, running: 0, succeeded: 1, failed: 0 },
+      counts: { pending: 0, running: 0, succeeded: 2, failed: 0 },
     })
 
     const resumedDatabase = createFetchDatabaseClient(sandbox.databasePath)
@@ -335,7 +334,7 @@ describe('customer task run manager recovery', () => {
       batch: {
         status: 'failed',
         resumable: true,
-        counts: { pending: 0, running: 0, failed: 1 },
+        counts: { pending: 1, running: 0, failed: 1 },
       },
     })
     nowSpy.mockRestore()

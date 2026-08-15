@@ -24,6 +24,7 @@ import FetchTaskRepository, {
   FetchBatchDto,
   FetchTaskDto,
 } from '~/src/model/fetch_task_repository.js'
+import { calculateTaskEstimate } from '~/src/shared/runtime/task_estimate.js'
 import {
   AppErrorCode,
   ApplicationError,
@@ -196,25 +197,43 @@ export default class CustomerTaskRunManager {
         dashboard.targets.map(({ target }) => target.targetUid),
       )
       const runningTask = (await repository.listTasks(selectedBatchId, { statuses: ['running'] }))[0]
+      const allTasks = await repository.listTasks(selectedBatchId)
       const current = runningTask === undefined
         ? undefined
         : await mapCurrentTask(repository, runningTask, screenNameMap)
       const counts = mapCounts(dashboard.taskCounts)
-      const remainingRequestCount = counts.pending + counts.running
+      const estimatedMblogCount = allTasks
+        .filter((task) => task.taskType === 'year_probe')
+        .reduce((sum, task) => sum + (task.totalCount ?? 0), 0)
+      const estimate = calculateTaskEstimate({
+        estimatedMblogCount,
+        requestIntervalSeconds: dashboard.batch.requestIntervalSeconds,
+        isSkipGeneratePdf: Boolean((dashboard.batch.config as { isSkipGeneratePdf?: boolean }).isSkipGeneratePdf),
+        knownRequestCount: allTasks.length,
+        actualNetworkRequestCount: allTasks.reduce((sum, task) => sum + task.attemptCount, 0),
+        cacheHits: counts.cacheHits,
+      })
       return {
         activeRun: this.activeRun,
         batch: {
           batchId: dashboard.batch.id,
           status: dashboard.batch.status,
           resumable: this.activeRun?.batchId !== selectedBatchId &&
+            dashboard.batch.status !== 'running' &&
             (dashboard.batch.status === 'failed' || counts.failed > 0 || counts.pending > 0),
           phase: dashboard.batch.phase,
           createdAt: dashboard.batch.createdAt,
           startedAt: dashboard.batch.startedAt ?? undefined,
           finishedAt: dashboard.batch.finishedAt ?? undefined,
-          estimatedRemainingSeconds: Math.ceil(
-            remainingRequestCount * dashboard.batch.requestIntervalSeconds * 1.5,
-          ),
+          estimatedRemainingSeconds: estimate.estimatedTotalSeconds,
+          estimatedMblogCount,
+          simulatedRequestCount: estimate.simulatedRequestCount,
+          knownNetworkTaskCount: estimate.knownRequestCount,
+          actualNetworkRequestCount: estimate.actualNetworkRequestCount,
+          remainingNetworkTaskCount: Math.max(0, Math.max(estimate.simulatedRequestCount, estimate.knownRequestCount) - estimate.actualNetworkRequestCount - estimate.cacheHits),
+          requestEstimatedSeconds: estimate.estimatedRequestSeconds,
+          pdfRenderEstimatedSeconds: estimate.estimatedPdfRenderSeconds,
+          totalEstimatedSeconds: estimate.estimatedTotalSeconds,
           current,
           counts,
           users: dashboard.targets.map(({ target, taskCounts }) => ({
@@ -270,6 +289,31 @@ export default class CustomerTaskRunManager {
         loginUid,
       })
     }, '活动任务期间不能清理微博请求缓存')
+  }
+
+  async getTaskTree(batchId: string, uid: string) {
+    return this.withRepository(async (repository) => {
+      const dashboard = await repository.getDashboard(batchId)
+      const target = dashboard.targets.find(({ target: item }) => item.targetUid === uid)?.target
+      if (target === undefined) throw this.invalidOperation(`批次中不存在用户 ${uid}`)
+      const tasks = await repository.listTasks(batchId, { targetId: target.id })
+      return {
+        uid,
+        items: tasks.map((task) => ({
+          id: task.id,
+          parentId: task.parentTaskId,
+          taskType: task.taskType,
+          entityKey: task.entityKey,
+          status: task.status,
+          rangeStartAt: task.rangeStartAt,
+          rangeEndAt: task.rangeEndAt,
+          page: task.pageNo || undefined,
+          attempts: task.attemptCount,
+          cacheHits: task.cacheHits,
+          errorMessage: task.lastError?.message,
+        })),
+      }
+    })
   }
 
   async runMaintenance<T>(operation: () => Promise<T>, conflictMessage: string): Promise<T> {

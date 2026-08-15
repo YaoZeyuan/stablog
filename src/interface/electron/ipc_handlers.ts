@@ -31,6 +31,7 @@ import {
   parseFileWriteRequest,
   parseIpcTraceMetadata,
   parseDataTransferExportRequest,
+  parseDataTransferExportPreviewRequest,
   parseDataTransferImportRequest,
   parseResolveWeiboUidRequest,
   parseStartCustomerTaskRequest,
@@ -38,6 +39,7 @@ import {
   parseRetryCustomerTaskItemsRequest,
   parseCustomerTaskDashboardRequest,
   parseCustomerTaskFailuresRequest,
+  parseCustomerTaskTreeRequest,
   parseClearWeiboRequestCacheRequest,
   parseWeiboUserInfoRequest,
   assertAllowedIpcPath,
@@ -459,8 +461,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     exportRequest.exportUri = assertSamePath(exportRequest.exportUri, approvedExportPath, '导出')
     approvedExportPath = undefined
     const command = new DataTransferExport()
-    await command.handle(exportRequest, {})
-    return true
+    return command.handle(exportRequest, {})
+  })
+  handle('data-transfer-export-preview', async (payload) => {
+    const { uid } = parseDataTransferExportPreviewRequest(payload)
+    return DataTransferExport.preview(uid)
   })
   handle('data-transfer-import', async (payload) => {
     const importRequest = parseDataTransferImportRequest(payload)
@@ -470,8 +475,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     importRequest.importUri = assertSamePath(importRequest.importUri, approvedImportPath, '导入')
     approvedImportPath = undefined
     const command = new DataTransferImport()
-    await command.handle(importRequest, {})
-    return true
+    return command.handle(importRequest, {})
   })
   handle('start-customer-task', async (payload, metadata) => {
     const { config } = parseStartCustomerTaskRequest(payload)
@@ -498,6 +502,10 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
   handle('get-customer-task-failures', (payload) => {
     const { batchId, offset, limit } = parseCustomerTaskFailuresRequest(payload)
     return taskRunManager.listFailures(batchId, { offset, limit })
+  })
+  handle('get-customer-task-tree', (payload) => {
+    const { batchId, uid } = parseCustomerTaskTreeRequest(payload)
+    return taskRunManager.getTaskTree(batchId, uid)
   })
   handle('clear-weibo-request-cache', async (payload) => {
     const { targetUid } = parseClearWeiboRequestCacheRequest(payload)

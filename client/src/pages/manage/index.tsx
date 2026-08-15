@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import { enableMapSet } from 'immer'
 enableMapSet()
 import { produce } from 'immer'
-import { Table, Card, Select, Button } from 'antd'
+import { Table, Card, Select, Button, message } from 'antd'
 import { PlusCircleOutlined } from '@ant-design/icons'
 import Util from '@/library/util'
 import dayjs from 'dayjs'
@@ -173,19 +173,12 @@ export default function IndexPage() {
   /**
    * 导出数据
    */
-  async function asyncDataTransferExport(config: {
-    screen_name: string
-    exportUri: string
-    uid: string
-    exportStartAt: number
-    exportEndAt: number
-  }) {
-    let currentUserInfo = $$userDatabase.get(selectUserId)
-
-    let exportStartAtStr = dayjs.unix(exportStartAt).format('YYYY-MM')
-    let exportEndAtStr = dayjs.unix(exportEndAt).format('YYYY-MM')
-    let exportRangeStr = `从${exportStartAtStr}到${exportEndAtStr}`
-
+  async function asyncDataTransferExport(config: { uid: string }) {
+    if (!config.uid) return
+    const preview = await invokeDesktop<{ suggestedFileName: string; totalCount: number }>(
+      'data-transfer-export-preview',
+      { uid: config.uid },
+    )
     let saveUri = await invokeDesktop<string | undefined>('show-save-dialog', {
       title: '文件保存地址',
       filters: [
@@ -195,22 +188,20 @@ export default function IndexPage() {
           extensions: ['json'],
         },
       ],
-      defaultPath: `${currentUserInfo?.screen_name || ''}-${exportRangeStr}-v1.0.0-稳部落数据导出记录`,
+      defaultPath: preview.suggestedFileName,
     })
     if (!config.uid || !saveUri) {
       // 没有uid, 无法导出
       return
     }
-    let finalConfig = {
-      uid: config.uid,
-      exportStartAt: config.exportStartAt,
-      exportEndAt: config.exportEndAt,
-      exportUri: saveUri,
-    }
+    let finalConfig = { uid: config.uid, exportUri: saveUri }
     setIsLoading(true)
-    await Util.asyncSleepMs(500)
-    await invokeDesktop('data-transfer-export', finalConfig)
-    setIsLoading(false)
+    try {
+      await invokeDesktop('data-transfer-export', finalConfig)
+      message.success(`已全量导出 ${preview.totalCount} 条微博`)
+    } finally {
+      setIsLoading(false)
+    }
   }
 
   /**
@@ -239,9 +230,13 @@ export default function IndexPage() {
     }
     setIsLoading(true)
     await Util.asyncSleepMs(500)
-    await invokeDesktop('data-transfer-import', finalConfig)
-    await asyncRefreshData()
-    setIsLoading(false)
+    try {
+      const result = await invokeDesktop<{ importedUserCount: number; insertedMblogCount: number; skippedMblogCount: number }>('data-transfer-import', finalConfig)
+      await asyncRefreshData()
+      message.success(`导入完成：新增 ${result.insertedMblogCount} 条，跳过 ${result.skippedMblogCount} 条`)
+    } finally {
+      setIsLoading(false)
+    }
   }
 
   useEffect(() => {
@@ -435,55 +430,10 @@ export default function IndexPage() {
   }
 
   let uid = selectUserId
-  let exportUri = ''
-
-  // 用于临时计算当前用户微博列表的起止月份
-  const bufWeiboDateList = []
-  for (let yearItem of rawSummaryList) {
-    for (let monthKey of Object.keys(yearItem.childrenMap)) {
-      bufWeiboDateList.push({
-        dateStr: `${yearItem.date}-${monthKey}`,
-        value: yearItem.childrenMap[monthKey].startAt,
-      })
-    }
-  }
-  bufWeiboDateList.sort((a, b) => a.value - b.value)
-
-  // 以此作为导出时文件名
-  let exportStartAt = bufWeiboDateList[0]?.value ?? dayjs('2009-01-01 00:00:00').unix()
-  let exportEndAt = bufWeiboDateList[bufWeiboDateList.length - 1]?.value ?? dayjs().unix()
-  if ($$storageSelect.year) {
-    if ($$storageSelect.month) {
-      exportStartAt = dayjs(`${$$storageSelect.year}-${$$storageSelect.month}`, 'YYYY年-MM月').startOf('month').unix()
-      exportEndAt = dayjs(`${$$storageSelect.year}-${$$storageSelect.month}`, 'YYYY年-MM月').endOf('month').unix()
-    } else {
-      exportStartAt = dayjs($$storageSelect.year, 'YYYY年').startOf('year').unix()
-      exportEndAt = dayjs($$storageSelect.year, 'YYYY年').endOf('year').unix()
-    }
-  }
-
-  let exportTip = `导出微博记录`
-  if (currentUserInfo?.screen_name) {
-    if ($$storageSelect.year) {
-      if ($$storageSelect.month) {
-        exportTip = `导出${currentUserInfo?.screen_name}在${$$storageSelect.year}-${$$storageSelect.month}的所有微博记录`
-      } else {
-        exportTip = `导出${currentUserInfo?.screen_name}在${$$storageSelect.year}的所有微博记录`
-      }
-    } else {
-      exportTip = `导出${currentUserInfo?.screen_name}的所有微博记录`
-    }
-  }
-
-  // 生成导出配置
-  let exportConfig = {
-    screen_name: currentUserInfo?.screen_name || '',
-    exportUri,
-    uid,
-    exportStartAt: exportStartAt,
-    exportEndAt: exportEndAt,
-  }
-  console.log('exportConfig => ', exportConfig)
+  const exportTip = currentUserInfo?.screen_name
+    ? `导出${currentUserInfo.screen_name}的全部微博记录`
+    : '导出全部微博记录'
+  const exportConfig = { uid }
 
   return (
     <div className="manager-container">

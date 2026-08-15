@@ -14,8 +14,9 @@ import {
   Switch,
   Table,
   Tag,
+  Tree,
 } from 'antd'
-import type { TableProps } from 'antd'
+import type { TableProps, TreeDataNode } from 'antd'
 import util from '@/library/util'
 import { invokeDesktop } from '@/library/desktop'
 import type { TaskDashboardController } from '../customer_task/use_task_dashboard'
@@ -30,6 +31,11 @@ import * as TaskUtils from '../customer_task/utils'
 import './index.less'
 
 const FAILURE_PAGE_SIZE = 20
+
+type TaskTreeItem = {
+  id: string; parentId: string | null; taskType: string; entityKey: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'; page?: number; errorMessage?: string
+}
 
 type Props = {
   taskDashboard: TaskDashboardController
@@ -101,9 +107,36 @@ export default function LogPage({ taskDashboard }: Props) {
   const [failurePage, setFailurePage] = useState(1)
   const [failureError, setFailureError] = useState('')
   const [pendingCommand, setPendingCommand] = useState<string>()
+  const [taskTree, setTaskTree] = useState<TreeDataNode[]>([])
 
   const batch = taskDashboard.dashboard.batch
   const batchId = batch?.batchId
+
+  useEffect(() => {
+    const uid = batch?.current?.uid ?? batch?.users[0]?.uid
+    if (batchId === undefined || uid === undefined) { setTaskTree([]); return }
+    void invokeDesktop<{ items: TaskTreeItem[] }>('get-customer-task-tree', { batchId, uid })
+      .then(({ items }) => {
+        const nodeMap = new Map<string, TreeDataNode>()
+        const roots: TreeDataNode[] = []
+        const icon = { pending: '🕛', running: '🚧', succeeded: '✅', failed: '❌' }
+        for (const item of items) {
+          nodeMap.set(item.id, {
+            key: item.id,
+            title: `${icon[item.status]} ${item.taskType}${item.entityKey ? ` · ${item.entityKey}` : ''}${item.page ? ` · 第${item.page}页` : ''}${item.errorMessage ? ` · ${item.errorMessage}` : ''}`,
+            children: [],
+          })
+        }
+        for (const item of items) {
+          const node = nodeMap.get(item.id)!
+          const parent = item.parentId === null ? undefined : nodeMap.get(item.parentId)
+          if (parent === undefined) roots.push(node)
+          else (parent.children ??= []).push(node)
+        }
+        setTaskTree(roots)
+      })
+      .catch((error) => { console.error(error); setTaskTree([]) })
+  }, [batchId, batch?.current?.uid, batch?.counts.total, batch?.counts.running])
 
   useEffect(() => {
     setFailurePage(1)
@@ -297,6 +330,12 @@ export default function LogPage({ taskDashboard }: Props) {
               <Descriptions.Item label="当前节点" span={2}>{currentNodeText}</Descriptions.Item>
               <Descriptions.Item label="开始时间">{formatTime(batch.startedAt ?? batch.createdAt)}</Descriptions.Item>
               <Descriptions.Item label="预计剩余">{formatDuration(batch.estimatedRemainingSeconds)}</Descriptions.Item>
+              <Descriptions.Item label="微博预估数">{batch.estimatedMblogCount}</Descriptions.Item>
+              <Descriptions.Item label="模拟 / 已知接口数">{batch.simulatedRequestCount} / {batch.knownNetworkTaskCount}</Descriptions.Item>
+              <Descriptions.Item label="实际请求 / 剩余网络任务">{batch.actualNetworkRequestCount} / {batch.remainingNetworkTaskCount}</Descriptions.Item>
+              <Descriptions.Item label="请求预计耗时">{formatDuration(batch.requestEstimatedSeconds)}</Descriptions.Item>
+              <Descriptions.Item label="PDF 渲染预计耗时">{formatDuration(batch.pdfRenderEstimatedSeconds)}</Descriptions.Item>
+              <Descriptions.Item label="合计预计耗时">{formatDuration(batch.totalEstimatedSeconds)}</Descriptions.Item>
             </Descriptions>
 
             <div className="task-statistics">
@@ -315,6 +354,9 @@ export default function LogPage({ taskDashboard }: Props) {
               columns={userColumns}
               dataSource={batch.users}
             />
+
+            <Divider titlePlacement="start">任务树</Divider>
+            {taskTree.length === 0 ? <Empty description="暂无任务节点" /> : <Tree treeData={taskTree} />}
 
             <Divider titlePlacement="start">失败任务</Divider>
             <Space className="failure-actions">

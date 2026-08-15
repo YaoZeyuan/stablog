@@ -33,7 +33,7 @@ export default function IndexPage() {
               children: <CustomerTask changeTabKey={changeTabKey} taskDashboard={taskDashboard} />,
             },
             { key: 'manage', label: '管理数据', children: <DataManage /> },
-            { key: 'log', label: '运行日志', children: <Log taskDashboard={taskDashboard} /> },
+            { key: 'log', label: '任务状态', children: <Log taskDashboard={taskDashboard} /> },
             { key: 'login', label: '登录微博', children: <Login /> },
             { key: 'help', label: '使用说明', children: <Helper /> },
           ]}

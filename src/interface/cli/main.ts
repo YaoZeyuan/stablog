@@ -18,7 +18,7 @@ const program = defineProgram({
     name: 'stablog',
     version: '3.5.4',
     brief: message`稳部落命令行入口`,
-    description: message`抓取微博到本地 SQLite，并生成 HTML/PDF 电子书。`,
+    description: message`抓取微博到本地 SQLite，并生成 HTML、EPUB、Markdown 及可选 PDF 电子书。`,
   },
 })
 

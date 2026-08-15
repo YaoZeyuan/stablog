@@ -25,6 +25,8 @@ import TaskConfig from '~/src/type/namespace/task_config.js'
 import jsPdfModule from '~/src/library/pdf/jspdf.node.cjs'
 import { BrowserWindow } from 'electron'
 import CommonUtil from '~/src/library/util/common.js'
+import Epub from '~/src/library/epub/index.js'
+import PandocMarkdownConverter from '~/src/application/generate/pandoc_markdown_converter.js'
 
 /**
  * 单张页面渲染时间不能超过120秒(降低屏幕高度后, 渲染时间增加, 所以对应的最大等待时间也要增加)
@@ -94,6 +96,7 @@ let globalSubWindow: InstanceType<typeof BrowserWindow> | undefined
 const Const_Default_Webview_Width = 760 * Pixel_Zoom_Rate;
 const Const_Default_Webview_Height = 10;
 class GenerateCustomer extends Base {
+  private pandocConverter: PandocMarkdownConverter | undefined
   static get signature() {
     return `
         Generate:Customer
@@ -148,13 +151,6 @@ class GenerateCustomer extends Base {
 
   async execute(args: any, options: any): Promise<any> {
     let { subWindow } = args
-    if (subWindow === undefined || subWindow === null) {
-      throw new Error('缺少用于生成 PDF 的 Electron 渲染窗口')
-    }
-    globalSubWindow = subWindow
-
-    await this.detectIsNormalScreenRate()
-
     this.log(`从${PathConfig.customerTaskConfigUri}中读取配置文件`)
     let fetchConfigJSON = fs.readFileSync(PathConfig.customerTaskConfigUri).toString()
     this.log('content =>', fetchConfigJSON)
@@ -175,8 +171,18 @@ class GenerateCustomer extends Base {
     this.CUSTOMER_CONFIG_isOnlyArticle = customerTaskConfig.isOnlyArticle
     this.CUSTOMER_CONFIG_isOnlyOriginal = customerTaskConfig.isOnlyOriginal
 
+    if (this.CUSTOMER_CONFIG_isSkipGeneratePdf === false) {
+      if (subWindow === undefined || subWindow === null) {
+        throw new Error('缺少用于生成 PDF 的 Electron 渲染窗口')
+      }
+      globalSubWindow = subWindow
+      await this.detectIsNormalScreenRate()
+    }
+
     let configList = customerTaskConfig.configList
-    for (let config of configList) {
+    this.pandocConverter = new PandocMarkdownConverter()
+    try {
+      for (let config of configList) {
       let author_uid = config.uid
       // 配置当前生成的用户uid, 便于缓存
       this.currentAuthorUid = author_uid
@@ -251,6 +257,10 @@ class GenerateCustomer extends Base {
         await this.asyncGenerateEbook(bookCounter, booktitle, resourcePackage)
         this.log(`第${bookCounter}/${weiboEpubList.length}本电子书:${booktitle}输出完毕`)
       }
+      }
+    } finally {
+      await this.pandocConverter.close()
+      this.pandocConverter = undefined
     }
   }
 
@@ -489,6 +499,7 @@ class GenerateCustomer extends Base {
 
     // 处理静态资源
     await this.asyncProcessStaticResource()
+    await this.asyncGenerateEpubAndMarkdown(htmlUriList, weiboDayList)
     if (this.CUSTOMER_CONFIG_isSkipGeneratePdf) {
       this.log(`isSkipGeneratePdf为${this.CUSTOMER_CONFIG_isSkipGeneratePdf}, 自动跳过pdf输出阶段`)
     } else {
@@ -500,6 +511,52 @@ class GenerateCustomer extends Base {
     // 输出完毕后, 将结果复制到dist文件夹中
     await this.asyncCopyToDist()
     this.log(`第${bookCounter}本电子书${this.bookname}生成完毕`)
+  }
+
+  private async asyncGenerateEpubAndMarkdown(
+    htmlUriList: string[],
+    weiboDayList: TypeWeiboEpub['weiboDayList'],
+  ) {
+    const startedAt = Date.now()
+    this.log(`开始生成 EPUB 和 Markdown: ${this.bookname}`)
+    const epubCachePath = path.resolve(this.htmlCachePath, 'epub-package')
+    const epub = new Epub(this.bookname, epubCachePath)
+    epub.addIndexHtml(this.bookname, path.resolve(this.htmlCacheHtmlPath, 'index.html'))
+    for (const [index, htmlUri] of htmlUriList.entries()) {
+      epub.addHtml(weiboDayList[index]?.title ?? path.basename(htmlUri, '.html'), htmlUri)
+    }
+    for (const filename of fs.readdirSync(this.htmlCacheCssPath)) {
+      epub.addCss(path.resolve(this.htmlCacheCssPath, filename))
+    }
+    for (const filename of fs.readdirSync(this.htmlCacheImgPath)) {
+      const imageUri = path.resolve(this.htmlCacheImgPath, filename)
+      if (filename === 'cover.jpg') epub.addCoverImage(imageUri)
+      else epub.addImage(imageUri)
+    }
+    await epub.asyncGenerate()
+    fs.copyFileSync(
+      path.resolve(epubCachePath, `${this.bookname}.epub`),
+      path.resolve(this.htmlCachePath, `${this.bookname}.epub`),
+    )
+
+    const markdownPath = path.resolve(this.htmlCachePath, 'markdown')
+    fs.mkdirSync(markdownPath, { recursive: true })
+    for (const htmlUri of htmlUriList) {
+      const html = fs.readFileSync(htmlUri, 'utf8')
+      const outputUri = path.resolve(markdownPath, `${path.basename(htmlUri, '.html')}.md`)
+      try {
+        if (this.pandocConverter === undefined) throw new Error('Pandoc Worker 未启动')
+        const markdown = (await this.pandocConverter.convert(html))
+          .replaceAll('../html/', '../markdown/')
+          .replace(/\.html(?=[)#])/g, '.md')
+        fs.writeFileSync(outputUri, markdown, 'utf8')
+      } catch (error) {
+        const fallbackUri = outputUri.replace(/\.md$/, '.pandoc-failed.md')
+        fs.writeFileSync(fallbackUri, html, 'utf8')
+        this.log(`Markdown 转换回退: ${fallbackUri}`, error)
+      }
+    }
+    this.log(`EPUB 和 Markdown 生成成功, 耗时${Date.now() - startedAt}ms`)
   }
 
   async transWeiboDayList2Image(weiboDayList: TypeWeiboEpub['weiboDayList']) {

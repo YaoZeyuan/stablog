@@ -111,7 +111,7 @@ export default class DateRangeFetchService {
           batchId: this.options.batch.id,
           runId: this.options.runId,
           targetId: target.id,
-          taskTypes: ['year_probe'],
+          taskTypes: ['profile', 'year_probe'],
         })
         if (task === null) break
         await this.options.repository.markTaskSucceeded({
@@ -124,6 +124,19 @@ export default class DateRangeFetchService {
   }
 
   private async fetchAndPersistProfile(target: FetchTargetDto): Promise<boolean> {
+    const profileTask = await this.options.repository.claimNextTask({
+      batchId: this.options.batch.id,
+      runId: this.options.runId,
+      targetId: target.id,
+      taskTypes: ['profile'],
+    })
+    if (profileTask === null) {
+      const tasks = await this.options.repository.listTasks(this.options.batch.id, {
+        targetId: target.id,
+        taskTypes: ['profile'],
+      })
+      return tasks[0]?.status === 'succeeded'
+    }
     let user: ReturnType<typeof adaptProfileInfoUser>
     try {
       const response = await this.apiClient.getProfileInfo(target.targetUid)
@@ -133,7 +146,11 @@ export default class DateRangeFetchService {
         throw this.toFetchError(error, '微博登录会话已失效，请重新登录后继续批次', false)
       }
       const appError = this.toFetchError(error, `无法获取用户 ${target.targetUid} 的资料`, true)
-      await this.failAllClaimableTasks(target, appError)
+      await this.options.repository.markTaskFailed({ taskId: profileTask.id, error: this.taskFailure(appError) })
+      await this.options.repository.failPendingTasksForTarget({
+        targetId: target.id,
+        error: this.taskFailure(appError),
+      })
       this.failures.push({
         taskType: 'profile',
         entityType: 'fetch_target',
@@ -152,6 +169,7 @@ export default class DateRangeFetchService {
       })
       .onConflict('author_uid')
       .merge()
+    await this.options.repository.markTaskSucceeded({ taskId: profileTask.id, totalCount: Number(user.statuses_count) || 0 })
     return true
   }
 
@@ -164,7 +182,7 @@ export default class DateRangeFetchService {
         batchId: this.options.batch.id,
         runId: this.options.runId,
         targetId: target.id,
-        taskTypes: ['year_probe', 'month_probe', 'segment_probe', 'page'],
+        taskTypes: ['profile', 'year_probe', 'month_probe', 'segment_probe', 'page', 'long_text', 'article'],
       })
       if (task === null) return
       await this.options.repository.markTaskFailed({
@@ -317,22 +335,26 @@ export default class DateRangeFetchService {
     for (const mblog of adapted) {
       hydrated.push(await hydrateCanonicalMblog(mblog, {
         getLongText: async (mblogId) => {
-          const detail = await this.apiClient.getLongText({
-            targetUid: target.targetUid,
-            mblogId,
-            cache: this.cacheContext(task),
+          return this.executeDetailTask(target, task, 'long_text', mblogId, async () => {
+            const detail = await this.apiClient.getLongText({
+              targetUid: target.targetUid,
+              mblogId,
+              cache: this.cacheContext(task),
+            })
+            if (detail.source === 'cache') cacheHits += 1
+            return { data: detail.data, cacheHit: detail.source === 'cache' }
           })
-          if (detail.source === 'cache') cacheHits += 1
-          return detail.data
         },
         getArticle: async (articleId) => {
-          const detail = await this.apiClient.getArticle({
-            targetUid: target.targetUid,
-            articleId,
-            cache: this.cacheContext(task),
+          return this.executeDetailTask(target, task, 'article', articleId, async () => {
+            const detail = await this.apiClient.getArticle({
+              targetUid: target.targetUid,
+              articleId,
+              cache: this.cacheContext(task),
+            })
+            if (detail.source === 'cache') cacheHits += 1
+            return { data: detail.data, cacheHit: detail.source === 'cache' }
           })
-          if (detail.source === 'cache') cacheHits += 1
-          return detail.data
         },
       }))
     }
@@ -359,6 +381,48 @@ export default class DateRangeFetchService {
       })
     })
     return { savedMblogCount: hydrated.length, cacheHits }
+  }
+
+  private async executeDetailTask<T>(
+    target: FetchTargetDto,
+    pageTask: FetchTaskDto,
+    taskType: 'long_text' | 'article',
+    entityKey: string,
+    operation: () => Promise<{ data: T; cacheHit: boolean }>,
+  ): Promise<T> {
+    const [created] = await this.options.repository.createTasks([{
+      batchId: pageTask.batchId,
+      targetId: pageTask.targetId,
+      parentTaskId: pageTask.id,
+      taskType,
+      entityKey,
+      rangeStartAt: pageTask.rangeStartAt,
+      rangeEndAt: pageTask.rangeEndAt,
+      pageNo: pageTask.pageNo,
+      sequence: pageTask.sequence,
+    }])
+    const detailTask = await this.options.repository.claimNextTask({
+      batchId: pageTask.batchId,
+      runId: this.options.runId,
+      targetId: target.id,
+      taskTypes: [taskType],
+    })
+    if (detailTask === null || detailTask.id !== created.id) {
+      throw new FetchTaskRepositoryError(`明细任务 ${created.id} 当前不可认领`)
+    }
+    try {
+      const result = await operation()
+      await this.options.repository.markTaskSucceeded({
+        taskId: detailTask.id,
+        totalCount: 1,
+        cacheHits: result.cacheHit ? 1 : 0,
+      })
+      return result.data
+    } catch (error) {
+      const appError = this.toFetchError(error, `${taskType} 明细 ${entityKey} 获取失败`, true)
+      await this.options.repository.markTaskFailed({ taskId: detailTask.id, error: this.taskFailure(appError) })
+      throw error
+    }
   }
 
   private cacheContext(task: FetchTaskDto) {

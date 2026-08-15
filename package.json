@@ -17,7 +17,7 @@
     "pnpm": ">=11 <12"
   },
   "author": "姚泽源",
-  "license": "MIT",
+  "license": "MIT OR GPL-2.0-or-later",
   "scripts": {
     "start": "electron dist/index.js --stablog-debug",
     "start-client": "cd ./client && pnpm start",
@@ -30,6 +30,7 @@
     "debug-build": "pnpm build-dist && electron-builder --dir",
     "build-dist": "node script/build.cjs",
     "build-server": "pnpm clean:esm-stale && babel src --copy-files -d dist --verbose --extensions \".ts,.tsx,.js,.jsx\"",
+    "validate:gpl-staging": "node scripts/build/validate-gpl-staging.cjs",
     "tsc": "tsc --noEmit && tsc -p client/tsconfig.json --noEmit",
     "lint": "pnpm tsc && cross-env NODE_ENV=production eslint src",
     "test": "vitest run --coverage",
@@ -56,8 +57,11 @@
     },
     "files": [
       "dist/**/*",
-      "node_modules/**/*"
+      "node_modules/**/*",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md"
     ],
+    "extraResources": [{ "from": "third_party", "to": "third_party" }],
     "win": {
       "target": [
         {

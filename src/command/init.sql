@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS `fetch_task` (
   `target_id` varchar(80) NOT NULL,
   `parent_task_id` varchar(80),
   `task_type` varchar(20) NOT NULL
-    CHECK (`task_type` IN ('year_probe', 'month_probe', 'segment_probe', 'page')),
+    CHECK (`task_type` IN ('profile', 'year_probe', 'month_probe', 'segment_probe', 'page', 'long_text', 'article')),
+  `entity_key` varchar(160) NOT NULL DEFAULT '',
   `range_start_at` INTEGER NOT NULL,
   `range_end_at` INTEGER NOT NULL,
   `page_no` INTEGER NOT NULL DEFAULT 0,
@@ -107,11 +108,11 @@ CREATE TABLE IF NOT EXISTS `fetch_task` (
   `started_at` INTEGER,
   `finished_at` INTEGER,
   PRIMARY KEY (`id`),
-  UNIQUE (`target_id`, `task_type`, `range_start_at`, `range_end_at`, `page_no`),
+  UNIQUE (`target_id`, `task_type`, `range_start_at`, `range_end_at`, `page_no`, `entity_key`),
   CHECK (`range_end_at` >= `range_start_at`),
   CHECK (
-    (`task_type` = 'page' AND `page_no` >= 1) OR
-    (`task_type` <> 'page' AND `page_no` = 0)
+    (`task_type` IN ('page', 'long_text', 'article') AND `page_no` >= 1) OR
+    (`task_type` NOT IN ('page', 'long_text', 'article') AND `page_no` = 0)
   ),
   CHECK (`attempt_count` >= 0),
   CHECK (`total_count` IS NULL OR `total_count` >= 0),

@@ -66,13 +66,22 @@ async function createFetchBatchAtomically(options: {
       sequence: targetIndex,
     })
     targets.push(target)
+    const [profileTask] = await options.repository.createTasks([{
+      batchId: batch.id,
+      targetId: target.id,
+      taskType: 'profile' as const,
+      rangeStartAt: range.startAt,
+      rangeEndAt: range.endAt,
+      sequence: 0,
+    }])
     await options.repository.createTasks(yearRanges.map((yearRange, yearIndex) => ({
       batchId: batch.id,
       targetId: target.id,
+      parentTaskId: profileTask.id,
       taskType: 'year_probe' as const,
       rangeStartAt: yearRange.startAt,
       rangeEndAt: yearRange.endAt,
-      sequence: yearIndex,
+      sequence: yearIndex + 1,
     })))
   }
   return { batch, targets }

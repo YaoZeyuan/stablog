@@ -73,10 +73,10 @@ describe('date range fetch service persistence flow', () => {
 
     let dashboard = await repository.getDashboard(created.batch.id)
     expect(dashboard.taskCounts).toMatchObject({
-      total: 5,
+      total: 6,
       pending: 0,
       running: 0,
-      succeeded: 4,
+      succeeded: 5,
       failed: 1,
       cacheHits: 3,
     })
@@ -108,10 +108,10 @@ describe('date range fetch service persistence flow', () => {
     expect(succeededBatch).toMatchObject({ phase: 'done', status: 'succeeded' })
     dashboard = await repository.getDashboard(created.batch.id)
     expect(dashboard.taskCounts).toMatchObject({
-      total: 5,
+      total: 6,
       pending: 0,
       running: 0,
-      succeeded: 5,
+      succeeded: 6,
       failed: 0,
       cacheHits: 4,
     })
@@ -160,10 +160,10 @@ describe('date range fetch service persistence flow', () => {
     expect(apiCallCount).toBe(0)
     const dashboard = await repository.getDashboard(created.batch.id)
     expect(dashboard.taskCounts).toMatchObject({
-      total: 1,
+      total: 2,
       pending: 0,
       running: 0,
-      succeeded: 1,
+      succeeded: 2,
       failed: 0,
     })
     expect(dashboard.targets[0].target.status).toBe('succeeded')
@@ -223,11 +223,11 @@ describe('date range fetch service persistence flow', () => {
     })
     const dashboard = await repository.getDashboard(created.batch.id)
     expect(dashboard.taskCounts).toMatchObject({
-      total: 3,
+      total: 6,
       pending: 0,
       running: 0,
-      succeeded: 2,
-      failed: 1,
+      succeeded: 4,
+      failed: 2,
     })
     expect(dashboard.targets.map(({ target }) => target.status))
       .toEqual(['succeeded', 'failed', 'succeeded'])

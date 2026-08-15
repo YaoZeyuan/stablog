@@ -18,8 +18,37 @@ export async function ensureFetchDatabaseSchema(
   schemaPath = defaultSchemaPath,
 ): Promise<void> {
   await database.raw('PRAGMA busy_timeout = 60000')
-  await database.raw('PRAGMA foreign_keys = ON')
   const sqlContent = await fs.readFile(schemaPath, 'utf8')
+  const taskTable = await database('sqlite_master')
+    .select('sql')
+    .where({ type: 'table', name: 'fetch_task' })
+    .first() as { sql?: string } | undefined
+  if (taskTable?.sql !== undefined && (
+    taskTable.sql.includes("'profile'") === false || taskTable.sql.includes('entity_key') === false
+  )) {
+    await database.raw('PRAGMA foreign_keys = OFF')
+    await database.raw('ALTER TABLE fetch_task RENAME TO fetch_task_pre_task4')
+    await executeSchema(database, sqlContent)
+    await database.raw(`
+      INSERT INTO fetch_task (
+        id, batch_id, target_id, parent_task_id, task_type, entity_key, range_start_at, range_end_at,
+        page_no, sequence, status, attempt_count, total_count, cache_hits,
+        claimed_by_run_id, last_error_json, created_at, updated_at, started_at, finished_at
+      ) SELECT
+        id, batch_id, target_id, parent_task_id, task_type, '', range_start_at, range_end_at,
+        page_no, sequence, status, attempt_count, total_count, cache_hits,
+        claimed_by_run_id, last_error_json, created_at, updated_at, started_at, finished_at
+      FROM fetch_task_pre_task4
+    `)
+    await database.raw('DROP TABLE fetch_task_pre_task4')
+    await executeSchema(database, sqlContent)
+  } else {
+    await executeSchema(database, sqlContent)
+  }
+  await database.raw('PRAGMA foreign_keys = ON')
+}
+
+async function executeSchema(database: Knex, sqlContent: string): Promise<void> {
   for (const statement of sqlContent.split(';')) {
     const normalized = statement.trim()
     if (normalized !== '') {
