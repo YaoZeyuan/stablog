@@ -80,7 +80,11 @@ function getClient(): KnexType {
   return activeClient
 }
 
-const Knex = new Proxy({} as KnexType, {
+const callableTarget = (() => undefined) as unknown as KnexType
+const Knex = new Proxy(callableTarget, {
+  apply(_target, _thisArgument, argumentList) {
+    return Reflect.apply(getClient() as unknown as (...args: unknown[]) => unknown, getClient(), argumentList)
+  },
   get(_target, property) {
     if (property === 'destroy') {
       return async () => {

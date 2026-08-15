@@ -346,6 +346,18 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
       const config = await ensureAllUsersResolved(values)
       handleCommandAck(await TaskUtils.startBackupTask(config))
     } catch (startError) {
+      window.stablog?.log({
+        eventCode: 'frontend.operation.failure',
+        stage: 'workflow',
+        status: 'failure',
+        level: 'error',
+        message: '启动任务前端准备失败',
+        details: {
+          operation: 'start-customer-task',
+          errorType: startError instanceof Error ? startError.name : typeof startError,
+          errorMessage: errorMessage(startError),
+        },
+      })
       message.error(`启动任务失败：${errorMessage(startError)}`)
     } finally {
       setIsCommandPending(false)
@@ -641,6 +653,7 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
           items={[{
             key: 'output-config',
             label: '输出规则',
+            forceRender: true,
             children: (
               <>
             <Form.Item label="电子书书名" name="bookTitle"><Input /></Form.Item>

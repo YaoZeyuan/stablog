@@ -117,19 +117,20 @@ export default function LogPage({ taskDashboard }: Props) {
     if (batchId === undefined || uid === undefined) { setTaskTree([]); return }
     void invokeDesktop<{ items: TaskTreeItem[] }>('get-customer-task-tree', { batchId, uid })
       .then(({ items }) => {
+        const validItems = items.filter((item) => item.id.trim() !== '')
         const nodeMap = new Map<string, TreeDataNode>()
         const roots: TreeDataNode[] = []
         const icon = { pending: '🕛', running: '🚧', succeeded: '✅', failed: '❌' }
-        for (const item of items) {
+        for (const item of validItems) {
           nodeMap.set(item.id, {
             key: item.id,
             title: `${icon[item.status]} ${item.taskType}${item.entityKey ? ` · ${item.entityKey}` : ''}${item.page ? ` · 第${item.page}页` : ''}${item.errorMessage ? ` · ${item.errorMessage}` : ''}`,
             children: [],
           })
         }
-        for (const item of items) {
+        for (const item of validItems) {
           const node = nodeMap.get(item.id)!
-          const parent = item.parentId === null ? undefined : nodeMap.get(item.parentId)
+          const parent = item.parentId ? nodeMap.get(item.parentId) : undefined
           if (parent === undefined) roots.push(node)
           else (parent.children ??= []).push(node)
         }

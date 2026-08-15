@@ -175,30 +175,23 @@ export default function IndexPage() {
    */
   async function asyncDataTransferExport(config: { uid: string }) {
     if (!config.uid) return
-    const preview = await invokeDesktop<{ suggestedFileName: string; totalCount: number }>(
-      'data-transfer-export-preview',
-      { uid: config.uid },
-    )
-    let saveUri = await invokeDesktop<string | undefined>('show-save-dialog', {
-      title: '文件保存地址',
-      filters: [
-        {
-          // name: `稳部落导出的用户_${config.screen_name}_微博记录`,
-          name: `稳部落数据导出`,
-          extensions: ['json'],
-        },
-      ],
-      defaultPath: preview.suggestedFileName,
-    })
-    if (!config.uid || !saveUri) {
-      // 没有uid, 无法导出
-      return
-    }
-    let finalConfig = { uid: config.uid, exportUri: saveUri }
-    setIsLoading(true)
     try {
+      const preview = await invokeDesktop<{ suggestedFileName: string; totalCount: number }>(
+        'data-transfer-export-preview',
+        { uid: config.uid },
+      )
+      const saveUri = await invokeDesktop<string | undefined>('show-save-dialog', {
+        title: '文件保存地址',
+        filters: [{ name: '稳部落数据导出', extensions: ['json'] }],
+        defaultPath: preview.suggestedFileName,
+      })
+      if (!saveUri) return
+      setIsLoading(true)
+      const finalConfig = { uid: config.uid, exportUri: saveUri }
       await invokeDesktop('data-transfer-export', finalConfig)
       message.success(`已全量导出 ${preview.totalCount} 条微博`)
+    } catch (error) {
+      message.error(`导出失败：${error instanceof Error ? error.message : String(error)}`)
     } finally {
       setIsLoading(false)
     }
