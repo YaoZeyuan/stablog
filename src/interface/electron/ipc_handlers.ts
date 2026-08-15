@@ -62,6 +62,17 @@ type RegisterIpcHandlersOptions = {
 
 type PathPayload = { targetPath?: unknown }
 
+function summarizeIpcResult(value: unknown): unknown {
+  if (Array.isArray(value)) return { type: 'array', count: value.length }
+  if (value === null) return { type: 'null' }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return { type: 'object', keys: Object.keys(record).slice(0, 30) }
+  }
+  if (typeof value === 'string') return { type: 'string', length: value.length }
+  return { type: typeof value, value }
+}
+
 function requirePathPayload(payload: unknown): string {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new ApplicationError({
@@ -262,6 +273,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
           status: LogStatus.START,
           level: LogLevel.INFO,
           message: `IPC请求开始：${channel}`,
+          details: { channel, payload },
         })
         const value = await handler(payload, metadata)
         Logger.event({
@@ -272,6 +284,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
           level: LogLevel.INFO,
           durationMs: Date.now() - startedAt,
           message: `IPC请求完成：${channel}`,
+          details: { channel, result: summarizeIpcResult(value) },
         })
         return createIpcSuccess(value)
       } catch (error) {
@@ -291,6 +304,12 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
           error: Logger.serializeError(appError),
           durationMs: Date.now() - startedAt,
           message: `IPC请求失败：${channel}`,
+          details: {
+            channel,
+            request: payload,
+            errorMessage: appError.message,
+            retryable: appError.retryable,
+          },
         })
         return createIpcFailure(appError)
       }

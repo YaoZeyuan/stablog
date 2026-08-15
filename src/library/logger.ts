@@ -116,7 +116,14 @@ class Logger {
     })
     Logger.write(record, logPath)
     if (record.level === LogLevel.ERROR || record.level === LogLevel.WARN) {
-      console.warn(Logger.formatArgument(`[${record.stage ?? 'runtime'}/${record.status ?? record.level}] ${record.message}`))
+      console.warn(Logger.formatArgument(
+        `[${record.stage ?? 'runtime'}/${record.status ?? record.level}] ${record.message}`,
+        {
+          errorCode: record.errorCode,
+          errorMessage: record.error?.message,
+          details: record.details,
+        },
+      ))
     }
     return record
   }

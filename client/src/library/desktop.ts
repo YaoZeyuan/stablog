@@ -100,7 +100,13 @@ export async function invokeDesktop<T>(channel: string, payload?: unknown): Prom
     level: 'error',
     durationMs: Date.now() - startedAt,
     message: `前端IPC请求失败：${channel}`,
-    details: { channel, errorCode: result.error.code },
+    details: {
+      channel,
+      errorCode: result.error.code,
+      errorMessage: result.error.message,
+      errorStage: result.error.stage,
+      retryable: result.error.retryable,
+    },
   })
   const error = new Error(result.error.message) as Error & {
     code?: string

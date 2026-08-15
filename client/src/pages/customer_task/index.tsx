@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Dayjs } from 'dayjs'
 import dayjs from 'dayjs'
 import {
@@ -101,6 +101,7 @@ function toFormValues(config: CustomerTaskConfig): CustomerTaskFormValues {
 }
 
 function toTaskConfig(values: CustomerTaskFormValues): CustomerTaskConfig {
+  const defaults = createDefaultConfig()
   const [fetchStartDate, fetchEndDate] = values.fetchDateRange
   const [outputStartAt, outputEndAt] = values.outputTimeRange
   return {
@@ -119,13 +120,13 @@ function toTaskConfig(values: CustomerTaskFormValues): CustomerTaskConfig {
     cacheReadMode: values.cacheReadMode,
     outputStartAtMs: outputStartAt.startOf('day').valueOf(),
     outputEndAtMs: outputEndAt.endOf('day').valueOf(),
-    isSkipFetch: values.isSkipFetch,
-    isSkipGeneratePdf: values.isSkipGeneratePdf,
-    isRegenerateHtml2PdfImage: values.isRegenerateHtml2PdfImage,
-    isOnlyArticle: values.isOnlyArticle,
-    isOnlyOriginal: values.isOnlyOriginal,
-    volumeSplitBy: values.volumeSplitBy,
-    volumeSplitCount: values.volumeSplitCount,
+    isSkipFetch: values.isSkipFetch ?? defaults.isSkipFetch,
+    isSkipGeneratePdf: values.isSkipGeneratePdf ?? defaults.isSkipGeneratePdf,
+    isRegenerateHtml2PdfImage: values.isRegenerateHtml2PdfImage ?? defaults.isRegenerateHtml2PdfImage,
+    isOnlyArticle: values.isOnlyArticle ?? defaults.isOnlyArticle,
+    isOnlyOriginal: values.isOnlyOriginal ?? defaults.isOnlyOriginal,
+    volumeSplitBy: values.volumeSplitBy ?? defaults.volumeSplitBy,
+    volumeSplitCount: values.volumeSplitCount ?? defaults.volumeSplitCount,
   }
 }
 
@@ -161,7 +162,6 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
     releaseNote: '',
   })
   const [userInfoByIndex, setUserInfoByIndex] = useState<Record<number, WeiboUserSummary>>({})
-  const saveTimerRef = useRef<number | undefined>(undefined)
 
   const watchedConfigList = Form.useWatch('configList', form) ?? []
   const watchedFetchRange = Form.useWatch('fetchDateRange', form)
@@ -188,18 +188,8 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
       })
     return () => {
       alive = false
-      if (saveTimerRef.current !== undefined) {
-        window.clearTimeout(saveTimerRef.current)
-      }
     }
   }, [form])
-
-  useEffect(() => {
-    if ((taskDashboard.isActive || isCommandPending) && saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = undefined
-    }
-  }, [isCommandPending, taskDashboard.isActive])
 
   const roughEstimate = useMemo(() => {
     if (!watchedFetchRange || watchedConfigList.length === 0) {
@@ -229,24 +219,6 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
       return null
     }
   }, [watchedAllValues])
-
-  function scheduleSave(values: CustomerTaskFormValues) {
-    if (!isConfigLoaded || configLoadError !== '' || taskDashboard.isActive || isCommandPending) {
-      return
-    }
-    if (saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current)
-    }
-    saveTimerRef.current = window.setTimeout(() => {
-      try {
-        void TaskUtils.saveConfig(toTaskConfig(values)).catch((saveError) => {
-          message.error(`保存任务配置失败：${errorMessage(saveError)}`)
-        })
-      } catch {
-        // 表单填写到一半时暂不保存，正式启动仍会执行完整校验。
-      }
-    }, 500)
-  }
 
   async function ensureLoggedIn(): Promise<boolean> {
     try {
@@ -336,14 +308,11 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
   }
 
   async function startNewTask() {
-    if (saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = undefined
-    }
     setIsCommandPending(true)
     try {
       const values = await form.validateFields()
       const config = await ensureAllUsersResolved(values)
+      await TaskUtils.saveConfig(config)
       handleCommandAck(await TaskUtils.startBackupTask(config))
     } catch (startError) {
       window.stablog?.log({
@@ -359,6 +328,20 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
         },
       })
       message.error(`启动任务失败：${errorMessage(startError)}`)
+    } finally {
+      setIsCommandPending(false)
+    }
+  }
+
+  async function saveTaskConfig() {
+    setIsCommandPending(true)
+    try {
+      const values = await form.validateFields()
+      const config = await ensureAllUsersResolved(values)
+      await TaskUtils.saveConfig(config)
+      message.success('任务配置已保存')
+    } catch (saveError) {
+      message.error(`保存任务配置失败：${errorMessage(saveError)}`)
     } finally {
       setIsCommandPending(false)
     }
@@ -409,10 +392,6 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
   async function resetConfig() {
     setIsCommandPending(true)
     try {
-      if (saveTimerRef.current !== undefined) {
-        window.clearTimeout(saveTimerRef.current)
-        saveTimerRef.current = undefined
-      }
       const resetConfigValue = await TaskUtils.resetTaskConfig()
       form.setFieldsValue(toFormValues(resetConfigValue))
       setUserInfoByIndex({})
@@ -508,7 +487,7 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
         labelCol={{ span: 5 }}
         wrapperCol={{ span: 17 }}
         initialValues={toFormValues(createDefaultConfig())}
-        onValuesChange={(_, values) => scheduleSave(values)}
+        scrollToFirstError
       >
         <Divider>备份用户</Divider>
         <Form.List name="configList">
@@ -635,8 +614,51 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
             <Radio.Button value="refresh">忽略缓存并刷新</Radio.Button>
           </Radio.Group>
         </Form.Item>
+        <Form.Item label="跳过网络抓取" name="isSkipFetch" valuePropName="checked" tooltip="只使用本地数据库生成电子书，不访问微博接口。">
+          <Switch />
+        </Form.Item>
 
-        <Form.Item label="启动前粗略估算">
+        <Divider>输出格式与筛选</Divider>
+        <Alert type="info" showIcon title="始终生成 HTML、EPUB 和 Markdown；PDF 可单独关闭。" />
+        <Form.Item label="电子书书名" name="bookTitle"><Input /></Form.Item>
+        <Form.Item label="任务备注" name="comment"><Input /></Form.Item>
+        <Form.Item label="输出时间范围" name="outputTimeRange" rules={[{ required: true, message: '请选择输出时间范围' }]}>
+          <RangePicker allowClear={false} />
+        </Form.Item>
+        <Form.Item label="跳过输出 PDF" name="isSkipGeneratePdf" valuePropName="checked"><Switch /></Form.Item>
+        <Form.Item label="重新生成 PDF 图片" name="isRegenerateHtml2PdfImage" valuePropName="checked"><Switch /></Form.Item>
+        <Form.Item label="只导出原创微博" name="isOnlyOriginal" valuePropName="checked"><Switch /></Form.Item>
+        <Form.Item label="只导出微博文章" name="isOnlyArticle" valuePropName="checked"><Switch /></Form.Item>
+        <Form.Item label="微博排序" name="postAtOrderBy">
+          <Radio.Group optionType="button" buttonStyle="solid">
+            <Radio.Button value="asc">由旧到新</Radio.Button>
+            <Radio.Button value="desc">由新到旧</Radio.Button>
+          </Radio.Group>
+        </Form.Item>
+        <Form.Item label="图片配置" name="imageQuilty">
+          <Radio.Group optionType="button" buttonStyle="solid">
+            <Radio.Button value={IMAGE_QUALITY.NONE}>无图</Radio.Button>
+            <Radio.Button value={IMAGE_QUALITY.DEFAULT}>有图</Radio.Button>
+          </Radio.Group>
+        </Form.Item>
+
+        <Divider>拆分规则</Divider>
+        <Form.Item label="电子书拆分规则" name="volumeSplitBy">
+          <Select options={[
+            { value: VOLUME_SPLIT_BY.SINGLE, label: '不拆分' },
+            { value: VOLUME_SPLIT_BY.YEAR, label: '按年拆分' },
+            { value: VOLUME_SPLIT_BY.MONTH, label: '按月拆分' },
+            { value: VOLUME_SPLIT_BY.COUNT, label: '按微博条数拆分' },
+          ]} />
+        </Form.Item>
+        {watchedVolumeSplitBy === VOLUME_SPLIT_BY.COUNT && (
+          <Form.Item label="单卷微博数" name="volumeSplitCount" rules={[{ required: true, type: 'number', min: 1, message: '请输入单卷微博数' }]}>
+            <InputNumber min={1} max={10000} step={1000} />
+          </Form.Item>
+        )}
+
+        <Divider>执行前预估</Divider>
+        <Form.Item label="耗时估算">
           <Descriptions bordered size="small" column={1}>
             <Descriptions.Item label="预计请求任务">{roughEstimate.requests} 个</Descriptions.Item>
             <Descriptions.Item label="已同步微博数">{roughEstimate.statuses} 条</Descriptions.Item>
@@ -649,79 +671,21 @@ export default function CustomerTaskPage({ changeTabKey, taskDashboard }: Props)
           </Descriptions>
         </Form.Item>
 
-        <Collapse
-          items={[{
-            key: 'output-config',
-            label: '输出规则',
-            forceRender: true,
-            children: (
-              <>
-            <Form.Item label="电子书书名" name="bookTitle"><Input /></Form.Item>
-            <Form.Item label="任务备注" name="comment"><Input /></Form.Item>
-            <Form.Item label="只导出原创微博" name="isOnlyOriginal" valuePropName="checked"><Switch /></Form.Item>
-            <Form.Item label="只导出微博文章" name="isOnlyArticle" valuePropName="checked"><Switch /></Form.Item>
-            <Form.Item label="微博排序" name="postAtOrderBy">
-              <Radio.Group optionType="button" buttonStyle="solid">
-                <Radio.Button value="asc">由旧到新</Radio.Button>
-                <Radio.Button value="desc">由新到旧</Radio.Button>
-              </Radio.Group>
-            </Form.Item>
-            <Form.Item label="图片配置" name="imageQuilty">
-              <Radio.Group optionType="button" buttonStyle="solid">
-                <Radio.Button value={IMAGE_QUALITY.NONE}>无图</Radio.Button>
-                <Radio.Button value={IMAGE_QUALITY.DEFAULT}>有图</Radio.Button>
-              </Radio.Group>
-            </Form.Item>
-            <Form.Item
-              label="输出时间范围"
-              name="outputTimeRange"
-              rules={[{ required: true, message: '请选择输出时间范围' }]}
-            >
-              <RangePicker allowClear={false} />
-            </Form.Item>
-            <Form.Item label="电子书拆分规则" name="volumeSplitBy">
-              <Select
-                options={[
-                  { value: VOLUME_SPLIT_BY.SINGLE, label: '不拆分' },
-                  { value: VOLUME_SPLIT_BY.YEAR, label: '按年拆分' },
-                  { value: VOLUME_SPLIT_BY.MONTH, label: '按月拆分' },
-                  { value: VOLUME_SPLIT_BY.COUNT, label: '按微博条数拆分' },
-                ]}
-              />
-            </Form.Item>
-            {watchedVolumeSplitBy === VOLUME_SPLIT_BY.COUNT && (
-              <Form.Item label="单卷微博数" name="volumeSplitCount">
-                <InputNumber min={1000} max={10000} step={1000} />
-              </Form.Item>
-            )}
-              </>
-            ),
-          }]}
-        />
-
-        <Collapse
-          items={[{
-            key: 'develop-config',
-            label: '[高级选项]开发调试',
-            children: (
-              <>
-                <Form.Item label="跳过抓取" name="isSkipFetch" valuePropName="checked"><Switch /></Form.Item>
-                <Form.Item label="跳过输出 PDF" name="isSkipGeneratePdf" valuePropName="checked"><Switch /></Form.Item>
-                <Form.Item label="重新生成 PDF 图片" name="isRegenerateHtml2PdfImage" valuePropName="checked"><Switch /></Form.Item>
-                <Collapse
-                  items={[{
-                    key: 'config-content',
-                    label: '最终任务配置',
-                    children: <pre>{JSON.stringify(previewConfig, null, 2)}</pre>,
-                  }]}
-                />
-              </>
-            ),
-          }]}
-        />
+        <Collapse items={[{
+          key: 'config-content',
+          label: '诊断：查看最终任务配置',
+          children: <pre>{JSON.stringify(previewConfig, null, 2)}</pre>,
+        }]} />
       </Form>
 
       <div className="task-actions">
+        <Button
+          disabled={taskDashboard.isActive || isCommandPending || !isConfigLoaded || configLoadError !== ''}
+          loading={isCommandPending}
+          onClick={() => void saveTaskConfig()}
+        >
+          保存配置
+        </Button>
         {taskDashboard.isActive ? (
           <Button type="primary" onClick={() => changeTabKey('log')}>查看任务进度</Button>
         ) : currentBatch?.resumable ? (

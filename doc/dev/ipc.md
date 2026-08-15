@@ -12,7 +12,7 @@ type IpcResult<T> =
 
 metadata 可带非空 `traceId`。主进程对每个 payload 做运行时校验；失败也返回上述信封，不向 renderer 抛出未结构化的远程异常。
 
-每次 renderer 调用生成 traceId，并在前端与后端分别记录请求开始、响应摘要/失败和耗时。前端日志 payload 到达主进程后再次经过统一递归脱敏，写入 `frontend-YYYY-MM-DD.log`。`get-path-config` 同时返回 `runtimeLogUri` 与 `frontendLogUri`。
+每次 renderer 调用生成 traceId，并在前端与后端分别记录请求开始、脱敏 payload、响应摘要/失败原因和耗时。前端失败事件包含错误码、消息、阶段和可重试标记；后端失败事件同时保留脱敏请求摘要与结构化错误。终端错误摘要显示错误码、错误消息和 details，完整事件分别写入日志文件。前端日志 payload 到达主进程后再次经过统一递归脱敏，写入 `frontend-YYYY-MM-DD.log`。`get-path-config` 同时返回 `runtimeLogUri` 与 `frontendLogUri`。
 
 ## 日期任务 channel
 
