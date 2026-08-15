@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS `fetch_task` (
   `total_count` INTEGER,
   `cache_hits` INTEGER NOT NULL DEFAULT 0 CHECK (`cache_hits` >= 0),
   `claimed_by_run_id` varchar(120),
+  `result_json` text,
   `last_error_json` text,
   `created_at` INTEGER NOT NULL,
   `updated_at` INTEGER NOT NULL,

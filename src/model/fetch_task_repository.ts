@@ -67,6 +67,7 @@ export type FetchTaskDto = {
   totalCount: number | null
   cacheHits: number
   claimedByRunId: string | null
+  result: unknown | null
   lastError: FetchTaskFailure | null
   createdAt: number
   updatedAt: number
@@ -209,6 +210,7 @@ type FetchTaskRow = {
   total_count: number | null
   cache_hits: number
   claimed_by_run_id: string | null
+  result_json: string | null
   last_error_json: string | null
   created_at: number
   updated_at: number
@@ -382,6 +384,7 @@ export default class FetchTaskRepository {
           total_count: null,
           cache_hits: 0,
           claimed_by_run_id: null,
+          result_json: null,
           last_error_json: null,
           created_at: now,
           updated_at: now,
@@ -614,6 +617,7 @@ export default class FetchTaskRepository {
     taskId: string
     totalCount?: number | null
     cacheHits?: number
+    result?: unknown
   }): Promise<FetchTaskDto> {
     if (input.totalCount !== undefined && input.totalCount !== null) {
       requireNonNegativeInteger(input.totalCount, 'totalCount')
@@ -624,8 +628,30 @@ export default class FetchTaskRepository {
     return this.completeTask(input.taskId, 'succeeded', {
       total_count: input.totalCount ?? null,
       cache_hits: input.cacheHits ?? 0,
+      ...(input.result === undefined ? {} : { result_json: serializeJson(input.result, 'result') }),
       last_error_json: null,
     })
+  }
+
+  /** Repair historical task-4 rows that were marked successful before detail results were persisted. */
+  async resetSucceededDetailWithoutResult(taskId: string): Promise<FetchTaskDto> {
+    requireNonEmpty(taskId, 'taskId')
+    const now = this.now()
+    const rows = await this.database<FetchTaskRow>('fetch_task')
+      .where({ id: taskId, status: 'succeeded' })
+      .whereIn('task_type', ['long_text', 'article'])
+      .whereNull('result_json')
+      .update({
+        status: 'pending',
+        claimed_by_run_id: null,
+        finished_at: null,
+        updated_at: now,
+      })
+      .returning('*')
+    if (rows[0] !== undefined) return mapTask(rows[0])
+    const current = await this.requireTask(this.database, taskId)
+    if (current.status === 'pending' && current.result_json === null) return mapTask(current)
+    throw new FetchTaskRepositoryError(`明细任务 ${taskId} 不符合缺失结果修复条件`)
   }
 
   async markTaskFailed(input: { taskId: string; error: FetchTaskFailure }): Promise<FetchTaskDto> {
@@ -1110,6 +1136,7 @@ function mapTask(row: FetchTaskRow): FetchTaskDto {
     totalCount: nullableNumber(row.total_count),
     cacheHits: Number(row.cache_hits),
     claimedByRunId: row.claimed_by_run_id,
+    result: row.result_json === null ? null : parseJson(row.result_json),
     lastError: row.last_error_json === null ? null : (parseJson(row.last_error_json) as FetchTaskFailure),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),

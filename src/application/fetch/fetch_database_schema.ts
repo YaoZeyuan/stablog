@@ -45,6 +45,10 @@ export async function ensureFetchDatabaseSchema(
   } else {
     await executeSchema(database, sqlContent)
   }
+  const taskColumns = await database.raw('PRAGMA table_info(fetch_task)') as Array<{ name: string }>
+  if (taskColumns.some(({ name }) => name === 'result_json') === false) {
+    await database.raw('ALTER TABLE fetch_task ADD COLUMN result_json text')
+  }
   await database.raw('PRAGMA foreign_keys = ON')
 }
 

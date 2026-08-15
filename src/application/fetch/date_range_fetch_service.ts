@@ -418,6 +418,28 @@ export default class DateRangeFetchService {
         status: created.status,
       },
     })
+    if (created.status === 'succeeded' && created.result !== null) {
+      Logger.event({
+        eventCode: LogEventCode.RUNTIME_GENERIC,
+        stage: LogStage.FETCH,
+        status: LogStatus.SKIP,
+        level: LogLevel.DEBUG,
+        message: `复用已完成明细任务：${taskType}`,
+        details: { taskId: created.id, parentTaskId: pageTask.id, taskType, entityKey, source: 'persisted_result' },
+      })
+      return created.result as T
+    }
+    if (created.status === 'succeeded' && created.result === null) {
+      await this.options.repository.resetSucceededDetailWithoutResult(created.id)
+      Logger.event({
+        eventCode: LogEventCode.RUNTIME_GENERIC,
+        stage: LogStage.PERSIST,
+        status: LogStatus.PROGRESS,
+        level: LogLevel.WARN,
+        message: `修复缺少持久化结果的历史明细任务：${taskType}`,
+        details: { taskId: created.id, parentTaskId: pageTask.id, taskType, entityKey },
+      })
+    }
     const detailTask = await this.options.repository.claimNextTask({
       batchId: pageTask.batchId,
       runId: this.options.runId,
@@ -463,6 +485,7 @@ export default class DateRangeFetchService {
         taskId: detailTask.id,
         totalCount: 1,
         cacheHits: result.cacheHit ? 1 : 0,
+        result: result.data,
       })
       Logger.event({
         eventCode: LogEventCode.RUNTIME_GENERIC,

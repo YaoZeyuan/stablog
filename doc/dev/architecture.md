@@ -6,7 +6,7 @@
 
 日期抓取能力位于 `src/application/fetch`：planner 只负责北京时间范围拆分，API schema/client 和 canonical adapter 隔离微博供应商 DTO，response cache 与全局 limiter 负责网络边界，repository/service 负责 SQLite 任务树与执行，`CustomerTaskRunManager` 负责 GUI 后台运行、并发锁和进度快照。`total_mblog`、`total_user` 及旧 HTML/PDF 生成器仍是最终数据与输出链路。
 
-page 解析出长微博或文章后，先持久化带稳定业务键的明细任务，再按该 `taskId` 精确认领；不得用“同用户 + 同类型的下一项”代替，否则恢复批次中残留的兄弟任务可能被误领。明细任务的创建、认领、完成和失败日志包含 taskId、parentTaskId、taskType、entityKey、尝试次数或缓存状态；认领失败还记录任务与父任务的实际状态和占用 runId。
+page 解析出长微博或文章后，先持久化带稳定业务键的明细任务，再按该 `taskId` 精确认领；不得用“同用户 + 同类型的下一项”代替，否则恢复批次中残留的兄弟任务可能被误领。明细成功时在同一状态更新中保存 `result_json`，page 重试直接复用，不重跑成功兄弟任务。升级前已经 succeeded 但没有结果的明细无法复用，系统会将这一类记录一次性恢复为 pending 后重新请求并补齐结果。明细任务的创建、认领、复用、修复、完成和失败日志包含 taskId、parentTaskId、taskType、entityKey、尝试次数或缓存状态；认领失败还记录任务与父任务的实际状态和占用 runId。
 
 Electron 渲染进程按纯 Web 环境运行，启用 `contextIsolation` 并禁用 Node 集成。前端使用 React + Ant Design + Vite 构建；页面只能通过 preload 暴露的有限 `window.stablog` 能力访问主进程，不依赖 Node 的 `global`、`process` 或 `require`。Vite 的 `base` 固定为 `./`，使生产产物可由 Electron `loadFile` 加载；开发服务器启用严格文件访问，只允许读取当前仓库。现有功能页由根页面的 Tabs 管理，不引入额外前端路由状态。
 

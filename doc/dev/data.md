@@ -42,7 +42,7 @@ Knex 按当前 database URI 延迟创建，不会因为 import model 就打开�
 | --- | --- | --- |
 | `fetch_batch` | `id`、`created_run_id`、`active_run_id`、`phase`、`status`、`config_json`、`login_uid`、`cache_read_mode`、`request_interval_seconds`、`fetch_start_at`、`fetch_end_at`、时间戳 | phase 为 `planning | fetching | generating | done`；status 为 `pending | running | succeeded | partial_success | failed` |
 | `fetch_target` | `id`、`batch_id`、`target_uid`、`sequence`、`status`、时间戳 | 同一批次 UID 唯一；status 与批次状态集合相同，按子任务聚合 |
-| `fetch_task` | `id`、`batch_id`、`target_id`、`parent_task_id`、`task_type`、`range_start_at`、`range_end_at`、`page_no`、`sequence`、`status`、`attempt_count`、`total_count`、`cache_hits`、`claimed_by_run_id`、`last_error_json`、时间戳 | task type 为 `year_probe | month_probe | segment_probe | page`；status 为 `pending | running | succeeded | failed` |
+| `fetch_task` | `id`、`batch_id`、`target_id`、`parent_task_id`、`task_type`、`entity_key`、区间/页码、状态/尝试次数、`result_json`、缓存/错误及时间戳 | task type 覆盖 probe、page、long_text、article；成功明细把解析前响应写入 `result_json`，供 page 重试复用 |
 | `workflow_execution_lease` | `lease_name`、`run_id`、`owner_kind`、`owner_pid`、`acquired_at`、`heartbeat_at` | 固定主键的跨进程执行租约；同 runId 可重入，不同 runId 只能在 owner PID 已死亡或无 PID 的 heartbeat 已过期时用条件 CAS 接管 |
 
 `fetch_start_at`、`fetch_end_at`、`range_start_at` 和 `range_end_at` 是北京时间闭区间对应的 Unix 秒；`created_at`、`updated_at`、`started_at`、`finished_at` 是 Unix 毫秒。非页任务 `page_no = 0`，页任务 `page_no >= 1`。逻辑任务由 `(target_id, task_type, range_start_at, range_end_at, page_no)` 唯一确定，重复展开不会创建第二项；任务、目标与批次使用稳定 ID，batch ID 与每次执行的 run ID 分离。

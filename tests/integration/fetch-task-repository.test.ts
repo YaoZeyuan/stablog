@@ -179,6 +179,34 @@ describe('可恢复抓取任务仓储', () => {
     expect(await repository.getTask('detail-first')).toMatchObject({ status: 'pending' })
   })
 
+  it('持久化成功明细结果并只修复缺少结果的历史成功任务', async () => {
+    await createBatch()
+    await createTarget()
+    await repository.createTasks([task({ id: 'page-result-parent', taskType: 'page' })])
+    await repository.claimNextTask({ batchId: 'batch-1', runId: 'run-1', taskId: 'page-result-parent' })
+    await repository.createTasks([
+      { ...task({ id: 'detail-with-result', parentTaskId: 'page-result-parent', taskType: 'long_text' }), entityKey: 'mid-result' },
+      { ...task({ id: 'detail-without-result', parentTaskId: 'page-result-parent', taskType: 'long_text' }), entityKey: 'mid-legacy' },
+    ])
+    await repository.claimNextTask({ batchId: 'batch-1', runId: 'run-1', taskId: 'detail-with-result' })
+    await repository.markTaskSucceeded({
+      taskId: 'detail-with-result',
+      totalCount: 1,
+      result: { ok: 1, data: { longTextContent: '<p>完整内容</p>' } },
+    })
+    await repository.claimNextTask({ batchId: 'batch-1', runId: 'run-1', taskId: 'detail-without-result' })
+    await repository.markTaskSucceeded({ taskId: 'detail-without-result', totalCount: 1 })
+
+    expect(await repository.getTask('detail-with-result')).toMatchObject({
+      status: 'succeeded',
+      result: { ok: 1, data: { longTextContent: '<p>完整内容</p>' } },
+    })
+    await expect(repository.resetSucceededDetailWithoutResult('detail-with-result'))
+      .rejects.toThrow('不符合缺失结果修复条件')
+    expect(await repository.resetSucceededDetailWithoutResult('detail-without-result'))
+      .toMatchObject({ status: 'pending', result: null })
+  })
+
   it('原子提交 probe 子任务与父任务，并在最终更新失败时回滚全部子任务', async () => {
     await createBatch()
     await createTarget()
