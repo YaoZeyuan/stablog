@@ -3,6 +3,7 @@ import RequestConfig from '~/src/config/request.js'
 import logger from '~/src/library/logger.js'
 import request from 'request-promise'
 import _ from 'lodash'
+import { LogEventCode, LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
 
 // 创建axios实例
 const http = axios.create({
@@ -23,8 +24,12 @@ class Http {
    * @param config
    */
   static async get(url: string, config: AxiosRequestConfig = {}) {
+    const startedAt = Date.now()
+    const endpoint = new URL(url).pathname
+    logger.event({ eventCode: LogEventCode.HTTP_REQUEST_START, stage: LogStage.HTTP, status: LogStatus.START, level: LogLevel.INFO, message: `HTTP请求开始：GET ${endpoint}`, details: { method: 'GET', endpoint, params: config.params } })
     // 请求失败自动抛出异常
-    const response = await http
+    try {
+      const response = await http
       .get(
         url,
         // @ts-ignore
@@ -39,8 +44,13 @@ class Http {
           },
         },
       )
-    const record = response?.['data'] ?? {}
-    return record
+      const record = response?.['data'] ?? {}
+      logger.event({ eventCode: LogEventCode.HTTP_REQUEST_SUCCESS, stage: LogStage.HTTP, status: LogStatus.SUCCESS, level: LogLevel.INFO, durationMs: Date.now() - startedAt, message: `HTTP请求完成：GET ${endpoint}`, details: { method: 'GET', endpoint, statusCode: response.status, resultType: Array.isArray(record) ? 'array' : typeof record } })
+      return record
+    } catch (error) {
+      logger.event({ eventCode: LogEventCode.HTTP_REQUEST_FAILURE, stage: LogStage.HTTP, status: LogStatus.FAILURE, level: LogLevel.ERROR, durationMs: Date.now() - startedAt, message: `HTTP请求失败：GET ${endpoint}`, error: logger.serializeError(error), details: { method: 'GET', endpoint } })
+      throw error
+    }
   }
 
   /**
@@ -49,13 +59,17 @@ class Http {
    * @param url
    */
   static async downloadImg(url: string): Promise<request.RequestPromise> {
-    return await request({
-      url,
-      method: 'get',
-      // 数据以二进制形式返回
-      encoding: null,
-      timeout: RequestConfig.timeoutMs,
-    })
+    const startedAt = Date.now()
+    const endpoint = new URL(url).pathname
+    logger.event({ eventCode: LogEventCode.HTTP_REQUEST_START, stage: LogStage.HTTP, status: LogStatus.START, level: LogLevel.DEBUG, message: `图片请求开始：GET ${endpoint}`, details: { method: 'GET', endpoint } })
+    try {
+      const response = await request({ url, method: 'get', encoding: null, timeout: RequestConfig.timeoutMs })
+      logger.event({ eventCode: LogEventCode.HTTP_REQUEST_SUCCESS, stage: LogStage.HTTP, status: LogStatus.SUCCESS, level: LogLevel.DEBUG, durationMs: Date.now() - startedAt, message: `图片请求完成：GET ${endpoint}`, details: { method: 'GET', endpoint, byteLength: Buffer.isBuffer(response) ? response.length : undefined } })
+      return response
+    } catch (error) {
+      logger.event({ eventCode: LogEventCode.HTTP_REQUEST_FAILURE, stage: LogStage.HTTP, status: LogStatus.FAILURE, level: LogLevel.WARN, durationMs: Date.now() - startedAt, message: `图片请求失败：GET ${endpoint}`, error: logger.serializeError(error), details: { method: 'GET', endpoint } })
+      throw error
+    }
   }
 
   static rawClient = http

@@ -80,6 +80,7 @@ export type PathConfigResponse = {
   customerTaskConfigUri: string
   outputPath: string
   runtimeLogUri: string
+  frontendLogUri: string
 }
 
 export type WeiboLoginStatus = {

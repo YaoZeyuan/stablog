@@ -15,7 +15,7 @@ describe('隔离运行上下文', () => {
     sandbox = undefined
   })
 
-  it('使用注入路径且不修改业务全局路径', () => {
+  it('使用注入路径且不修改业务全局路径', async () => {
     sandbox = createTestSandbox('run-context')
     const original = {
       configPath: PathConfig.configUri,
@@ -50,7 +50,9 @@ describe('隔离运行上下文', () => {
     expect(PathConfig.cachePath).toBe(original.cachePath)
     expect(PathConfig.logPath).toBe(original.logPath)
     expect(PathConfig.outputPath).toBe(original.outputPath)
-    expect(fs.readdirSync(sandbox.logPath).some((name) => name.endsWith('.jsonl'))).toBe(true)
+    await vi.waitFor(() => {
+      expect(fs.readdirSync(sandbox!.logPath).some((name) => name.startsWith('runtime-'))).toBe(true)
+    })
     expect(Logger.event).toHaveBeenCalledOnce()
   })
 })

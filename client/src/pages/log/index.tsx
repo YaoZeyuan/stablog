@@ -29,7 +29,6 @@ import type {
 import * as TaskUtils from '../customer_task/utils'
 import './index.less'
 
-const MAX_LOG_LINE = 100000
 const FAILURE_PAGE_SIZE = 20
 
 type Props = {
@@ -37,25 +36,24 @@ type Props = {
 }
 
 async function getPathConfig() {
-  return invokeDesktop<{ runtimeLogUri: string }>('get-path-config')
+  return invokeDesktop<{ runtimeLogUri: string; frontendLogUri: string }>('get-path-config')
 }
 
 async function clearLog() {
   const pathConfig = await getPathConfig()
   await util.writeFileContent(pathConfig.runtimeLogUri, '')
+  await util.writeFileContent(pathConfig.frontendLogUri, '')
 }
 
 async function getLogContent() {
   const pathConfig = await getPathConfig()
-  const logContent = await util.getFileContent(pathConfig.runtimeLogUri)
+  const [runtimeContent, frontendContent] = await Promise.all([
+    util.getFileContent(pathConfig.runtimeLogUri),
+    util.getFileContent(pathConfig.frontendLogUri),
+  ])
+  const logContent = `【后端日志】\n${runtimeContent}\n【前端日志】\n${frontendContent}`
   const logList = logContent.split('\n')
   const showLogList = logList.slice(Math.max(0, logList.length - 500))
-  if (logList.length > MAX_LOG_LINE) {
-    await util.writeFileContent(
-      pathConfig.runtimeLogUri,
-      `日志数超过10w, 自动清空\n--------------\n${showLogList.join('\n')}`,
-    )
-  }
   return showLogList
 }
 

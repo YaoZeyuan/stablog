@@ -39,4 +39,7 @@ contextBridge.exposeInMainWorld('stablog', {
     }
     return ipcRenderer.invoke(channel, payload, metadata)
   },
+  log(entry) {
+    ipcRenderer.send('frontend-log', entry)
+  },
 })

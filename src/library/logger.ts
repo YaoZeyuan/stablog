@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import winston from 'winston'
 import PathConfig from '~/src/config/path.js'
 import {
   createStructuredLogRecord,
@@ -21,6 +22,7 @@ export type { StructuredLogEntry, StructuredLogRecord }
 class Logger {
   private static lastWriteFailure = ''
   private static lastWriteError: ApplicationError | undefined
+  private static loggerMap = new Map<string, winston.Logger>()
 
   private static formatLocalDate(triggerAt: string): string {
     const date = new Date(triggerAt)
@@ -44,37 +46,64 @@ class Logger {
     return `${triggerAt}: ${content}`
   }
 
-  private static appendFile(filePath: string, content: string): boolean {
+  private static getLogger(filePath: string): winston.Logger | undefined {
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true })
-      fs.appendFileSync(filePath, content, 'utf8')
-      return true
-    } catch (error) {
-      Logger.lastWriteError = classifyApplicationError(error, ApplicationFailureKind.LOG_WRITE, {
-        message: `无法写入日志：${filePath}`,
-        details: { diagnosticPath: filePath },
+      const resolvedPath = path.resolve(filePath)
+      const cached = Logger.loggerMap.get(resolvedPath)
+      if (cached !== undefined) return cached
+      const fileTransport = new winston.transports.File({
+        filename: resolvedPath,
+        level: 'debug',
+        maxsize: 20 * 1024 * 1024,
+        maxFiles: 5,
+        tailable: true,
+        options: { flags: 'a' },
       })
-      Logger.lastWriteFailure = Logger.lastWriteError.message
-      // 日志失败不能递归记录，也不能覆盖原始业务错误。
-      console.error(`[Logger] 写入日志失败: ${Logger.lastWriteFailure}`)
-      return false
+      fileTransport.on('error', (error) => Logger.captureWriteFailure(error, resolvedPath))
+      const logger = winston.createLogger({
+        level: 'debug',
+        format: winston.format.json(),
+        transports: [fileTransport],
+        exitOnError: false,
+      })
+      Logger.loggerMap.set(resolvedPath, logger)
+      return logger
+    } catch (error) {
+      Logger.captureWriteFailure(error, filePath)
+      return undefined
     }
   }
 
+  private static captureWriteFailure(error: unknown, filePath: string): void {
+    Logger.lastWriteError = classifyApplicationError(error, ApplicationFailureKind.LOG_WRITE, {
+      message: `无法写入日志：${filePath}`,
+      details: { diagnosticPath: filePath },
+    })
+    Logger.lastWriteFailure = Logger.lastWriteError.message
+    // 日志失败不能递归记录，也不能覆盖原始业务错误。
+    console.error(`[Logger] 写入日志失败: ${Logger.lastWriteFailure}`)
+  }
+
+  private static write(record: StructuredLogRecord, logPath: string): void {
+    const fileName = record.source === 'frontend'
+      ? `frontend-${Logger.formatLocalDate(record.triggerAt)}.log`
+      : `runtime-${Logger.formatLocalDate(record.triggerAt)}.log`
+    const logger = Logger.getLogger(path.resolve(logPath, fileName))
+    if (logger === undefined) return
+    logger.log(record.level, record.message, record)
+    Logger.clearLastWriteError()
+  }
+
   static log(...argumentList: unknown[]): void {
-    const content = Logger.formatArgument(...argumentList)
-    if (Logger.appendFile(PathConfig.runtimeLogUri, `${content}\n`)) {
-      Logger.clearLastWriteError()
-    }
+    const content = argumentList.map((item) => Logger.formatArgument(item)).join(' ')
+    Logger.event({ level: LogLevel.INFO, message: content })
     console.log(content)
   }
 
   static warn(...argumentList: unknown[]): void {
-    const content = Logger.formatArgument(...argumentList)
-    if (Logger.appendFile(PathConfig.runtimeLogUri, `${content}\n`)) {
-      Logger.clearLastWriteError()
-    }
-    console.warn(content)
+    const content = argumentList.map((item) => Logger.formatArgument(item)).join(' ')
+    Logger.event({ level: LogLevel.WARN, message: content })
   }
 
   static event(entry: StructuredLogEntry, logPath = PathConfig.logPath): StructuredLogRecord {
@@ -85,19 +114,9 @@ class Logger {
       runId: entry.runId ?? correlation.runId,
       jobId: entry.jobId ?? correlation.jobId,
     })
-    const localDate = Logger.formatLocalDate(record.triggerAt)
-    const jsonlPath = path.resolve(logPath, `runtime.${localDate}.jsonl`)
-    const textPath = path.resolve(logPath, `runtime.${localDate}.log`)
-    const isJsonlWritten = Logger.appendFile(jsonlPath, `${JSON.stringify(record)}\n`)
-    const status = record.status ? `/${record.status}` : ''
-    const duration = record.durationMs === undefined ? '' : ` 耗时${record.durationMs}ms`
-    const text = Logger.formatArgument(`[${record.stage ?? 'runtime'}${status}] ${record.message}${duration}`)
-    const isTextWritten = Logger.appendFile(textPath, `${text}\n`)
-    if (isJsonlWritten && isTextWritten) {
-      Logger.clearLastWriteError()
-    }
+    Logger.write(record, logPath)
     if (record.level === LogLevel.ERROR || record.level === LogLevel.WARN) {
-      console.warn(text)
+      console.warn(Logger.formatArgument(`[${record.stage ?? 'runtime'}/${record.status ?? record.level}] ${record.message}`))
     }
     return record
   }

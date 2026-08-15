@@ -34,9 +34,14 @@ describe('旧命令日志脱敏边界', () => {
       safeCount: 2,
     })
 
+    await vi.waitFor(() => {
+      expect(fs.readdirSync(sandbox!.logPath).some((name) => name.endsWith('.log'))).toBe(true)
+    })
     const fileName = fs.readdirSync(sandbox.logPath).find((name) => name.endsWith('.log'))
     expect(fileName).toBeDefined()
-    const content = fs.readFileSync(path.join(sandbox.logPath, fileName!), 'utf8')
+    const filePath = path.join(sandbox.logPath, fileName!)
+    await vi.waitFor(() => expect(fs.readFileSync(filePath, 'utf8')).toContain('safeCount'))
+    const content = fs.readFileSync(filePath, 'utf8')
     expect(content).toContain('[REDACTED]')
     expect(content).toContain('safeCount')
     expect(content).not.toContain('private-cookie')

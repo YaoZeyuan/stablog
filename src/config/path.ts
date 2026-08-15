@@ -23,11 +23,11 @@ class Path {
   static customerTaskConfigUri = path.resolve(Path.rootPath, 'customer_task_config.json')
   static readonly readListUri = path.resolve(Path.rootPath, 'read_list.txt')
   static get runtimeLogUri() {
-    return path.resolve(Path.logPath, `runtime.${Path.formatLocalDate(new Date())}.log`)
+    return path.resolve(Path.logPath, `runtime-${Path.formatLocalDate(new Date())}.log`)
   }
 
-  static get runtimeJsonlUri() {
-    return path.resolve(Path.logPath, `runtime.${Path.formatLocalDate(new Date())}.jsonl`)
+  static get frontendLogUri() {
+    return path.resolve(Path.logPath, `frontend-${Path.formatLocalDate(new Date())}.log`)
   }
 
   static get allPathList() {

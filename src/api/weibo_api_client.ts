@@ -1,4 +1,6 @@
 import axios from 'axios'
+import Logger from '~/src/library/logger.js'
+import { LogEventCode, LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
 import RequestConfig from '~/src/config/request.js'
 import {
   ArticleInfoResponse,
@@ -363,15 +365,40 @@ async function requestTransportSafely(
   transport: WeiboTransport,
   request: WeiboTransportRequest,
 ): Promise<unknown> {
+  const startedAt = Date.now()
+  const endpoint = new URL(request.url).pathname
+  const details = {
+    method: 'GET',
+    endpoint,
+    params: request.params,
+  }
+  Logger.event({
+    eventCode: LogEventCode.HTTP_REQUEST_START,
+    stage: LogStage.HTTP,
+    status: LogStatus.START,
+    level: LogLevel.INFO,
+    message: `HTTP请求开始：GET ${endpoint}`,
+    details,
+  })
   try {
-    return await transport.get(request)
+    const response = await transport.get(request)
+    Logger.event({
+      eventCode: LogEventCode.HTTP_REQUEST_SUCCESS,
+      stage: LogStage.HTTP,
+      status: LogStatus.SUCCESS,
+      level: LogLevel.INFO,
+      durationMs: Date.now() - startedAt,
+      message: `HTTP请求完成：GET ${endpoint}`,
+      details: { ...details, response: summarizeResponse(response) },
+    })
+    return response
   } catch (error) {
     if (error instanceof WeiboApiClientError) throw error
     const statusCode = readHttpStatus(error)
     const authenticationFailure = statusCode === 401 || statusCode === 403
-    throw new WeiboApiClientError({
+    const safeError = new WeiboApiClientError({
       kind: authenticationFailure ? 'authentication' : 'network',
-      endpoint: new URL(request.url).pathname,
+      endpoint,
       statusCode,
       message: authenticationFailure
         ? '微博登录会话已失效或无权访问接口'
@@ -379,6 +406,35 @@ async function requestTransportSafely(
           ? '微博接口网络请求失败'
           : `微博接口网络请求失败（HTTP ${statusCode}）`,
     })
+    Logger.event({
+      eventCode: LogEventCode.HTTP_REQUEST_FAILURE,
+      stage: LogStage.HTTP,
+      status: LogStatus.FAILURE,
+      level: LogLevel.ERROR,
+      durationMs: Date.now() - startedAt,
+      message: `HTTP请求失败：GET ${endpoint}`,
+      error: Logger.serializeError(safeError),
+      details: { ...details, statusCode },
+    })
+    throw safeError
+  }
+}
+
+function summarizeResponse(value: unknown): Record<string, unknown> {
+  if (Array.isArray(value)) return { type: 'array', count: value.length }
+  if (value === null) return { type: 'null' }
+  if (typeof value !== 'object') return { type: typeof value }
+  const record = value as Record<string, unknown>
+  const data = record.data
+  return {
+    type: 'object',
+    keys: Object.keys(record).slice(0, 20),
+    businessStatus: record.ok ?? record.status ?? record.code,
+    itemCount: Array.isArray(data)
+      ? data.length
+      : data !== null && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).list)
+        ? ((data as Record<string, unknown>).list as unknown[]).length
+        : undefined,
   }
 }
 

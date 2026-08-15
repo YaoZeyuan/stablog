@@ -1,11 +1,13 @@
 import createKnex, { Knex as KnexType } from 'knex'
 import Database from '~/src/config/database.js'
+import Logger from '~/src/library/logger.js'
+import { LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
 
 let activeClient: KnexType | undefined
 let activeDatabaseUri = ''
 
 function createClient(databaseUri: string): KnexType {
-  return createKnex({
+  const client = createKnex({
     client: 'better-sqlite3',
     connection: {
       filename: databaseUri,
@@ -19,6 +21,52 @@ function createClient(databaseUri: string): KnexType {
     },
     acquireConnectionTimeout: 60000,
   })
+  const startedAtByQuery = new Map<string, number>()
+  client.on('query', (query) => {
+    startedAtByQuery.set(query.__knexQueryUid, Date.now())
+    Logger.event({
+      eventCode: 'database.query.start',
+      stage: LogStage.DATABASE,
+      status: LogStatus.START,
+      level: LogLevel.DEBUG,
+      message: '数据库请求开始',
+      details: { method: query.method, sql: query.sql },
+    })
+  })
+  client.on('query-response', (response, query) => {
+    const startedAt = startedAtByQuery.get(query.__knexQueryUid)
+    startedAtByQuery.delete(query.__knexQueryUid)
+    Logger.event({
+      eventCode: 'database.query.success',
+      stage: LogStage.DATABASE,
+      status: LogStatus.SUCCESS,
+      level: LogLevel.DEBUG,
+      durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
+      message: '数据库请求完成',
+      details: { method: query.method, result: summarizeDatabaseResult(response) },
+    })
+  })
+  client.on('query-error', (error, query) => {
+    const startedAt = startedAtByQuery.get(query.__knexQueryUid)
+    startedAtByQuery.delete(query.__knexQueryUid)
+    Logger.event({
+      eventCode: 'database.query.failure',
+      stage: LogStage.DATABASE,
+      status: LogStatus.FAILURE,
+      level: LogLevel.ERROR,
+      durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
+      message: '数据库请求失败',
+      error: Logger.serializeError(error),
+      details: { method: query.method },
+    })
+  })
+  return client
+}
+
+function summarizeDatabaseResult(value: unknown): Record<string, unknown> {
+  if (Array.isArray(value)) return { type: 'array', count: value.length }
+  if (value !== null && typeof value === 'object') return { type: 'object', keys: Object.keys(value).slice(0, 20) }
+  return { type: typeof value }
 }
 
 function getClient(): KnexType {

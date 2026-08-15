@@ -46,7 +46,7 @@ import {
 } from '~/src/shared/ipc/contract.js'
 import { createIpcFailure, createIpcSuccess, IpcResult } from '~/src/shared/ipc/result.js'
 import { ApplicationError, AppErrorCode, ServiceLevel } from '~/src/shared/error/application_error.js'
-import { LogEventCode, LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
+import { LogEventCode, LogLevel, LogStage, LogStatus, type StructuredLogEntry } from '~/src/shared/logging/log_contract.js'
 import CommonConfig from '~/src/config/common.js'
 
 type RegisterIpcHandlersOptions = {
@@ -148,6 +148,51 @@ function directUidFromWeiboUrl(rawInputUrl: string): string {
   return match?.[1] ?? ''
 }
 
+async function loggedAxiosGet(url: string, config: Parameters<typeof axios.get>[1] = {}) {
+  const startedAt = Date.now()
+  const endpoint = new URL(url).pathname
+  Logger.event({
+    eventCode: LogEventCode.HTTP_REQUEST_START,
+    stage: LogStage.HTTP,
+    status: LogStatus.START,
+    level: LogLevel.INFO,
+    message: `HTTP请求开始：GET ${endpoint}`,
+    details: { method: 'GET', endpoint, params: config.params },
+  })
+  try {
+    const response = await axios.get(url, config)
+    Logger.event({
+      eventCode: LogEventCode.HTTP_REQUEST_SUCCESS,
+      stage: LogStage.HTTP,
+      status: LogStatus.SUCCESS,
+      level: LogLevel.INFO,
+      durationMs: Date.now() - startedAt,
+      message: `HTTP请求完成：GET ${endpoint}`,
+      details: {
+        method: 'GET',
+        endpoint,
+        statusCode: response.status,
+        response: Array.isArray(response.data)
+          ? { type: 'array', count: response.data.length }
+          : { type: typeof response.data },
+      },
+    })
+    return response
+  } catch (error) {
+    Logger.event({
+      eventCode: LogEventCode.HTTP_REQUEST_FAILURE,
+      stage: LogStage.HTTP,
+      status: LogStatus.FAILURE,
+      level: LogLevel.ERROR,
+      durationMs: Date.now() - startedAt,
+      message: `HTTP请求失败：GET ${endpoint}`,
+      error: Logger.serializeError(error),
+      details: { method: 'GET', endpoint },
+    })
+    throw error
+  }
+}
+
 export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
   const { ipcMain, session, shell, dialog, mainWindow } = options
   const taskRunManager = new CustomerTaskRunManager({
@@ -166,6 +211,21 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
   let approvedExportPath: string | undefined
   let approvedImportPath: string | undefined
   let cachedLoginIdentity: { cookie: string; uid: string; expiresAt: number } | undefined
+
+  ipcMain.removeAllListeners('frontend-log')
+  ipcMain.on('frontend-log', (_event, entry: unknown) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return
+    const candidate = entry as Partial<StructuredLogEntry>
+    if (typeof candidate.message !== 'string' || typeof candidate.level !== 'string') return
+    Logger.event({
+      ...candidate,
+      source: 'frontend',
+      level: candidate.level === 'error' || candidate.level === 'warn' || candidate.level === 'debug'
+        ? candidate.level
+        : 'info',
+      message: candidate.message,
+    })
+  })
 
   const getCachedLoginUid = (cookie: string): string | undefined => (
     cachedLoginIdentity !== undefined &&
@@ -240,6 +300,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     customerTaskConfigUri: PathConfig.customerTaskConfigUri,
     outputPath: PathConfig.outputPath,
     runtimeLogUri: PathConfig.runtimeLogUri,
+    frontendLogUri: PathConfig.frontendLogUri,
   }))
   handle('get-task-config', async () => {
     if (fs.existsSync(PathConfig.customerTaskConfigUri) === false) {
@@ -342,7 +403,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
       return directUid
     }
     const cookie = await getWeiboCookie(session)
-    const response = await globalWeiboRequestLimiter.schedule(() => axios.get(rawInputUrl, {
+    const response = await globalWeiboRequestLimiter.schedule(() => loggedAxiosGet(rawInputUrl, {
       timeout: 10_000,
       maxRedirects: 5,
       headers: { cookie },
@@ -374,7 +435,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     }
   })
   handle('check-upgrade', async () => {
-    const response = await axios.get(CommonConfig.checkUpgradeUri, {
+    const response = await loggedAxiosGet(CommonConfig.checkUpgradeUri, {
       timeout: 10_000,
       params: { now: new Date().toISOString() },
     })

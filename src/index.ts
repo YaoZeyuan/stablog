@@ -235,6 +235,48 @@ async function createWindow() {
     subWindow = null
   })
 
+  const rendererRequestStartedAt = new Map<number, number>()
+  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+    rendererRequestStartedAt.set(details.id, Date.now())
+    Logger.event({
+      eventCode: LogEventCode.HTTP_REQUEST_START,
+      stage: LogStage.HTTP,
+      status: LogStatus.START,
+      level: LogLevel.DEBUG,
+      message: `Renderer网络请求开始：${details.method} ${new URL(details.url).pathname}`,
+      details: { requestId: details.id, method: details.method, url: details.url, resourceType: details.resourceType },
+    })
+    callback({})
+  })
+
+  session.defaultSession.webRequest.onCompleted((details) => {
+    const startedAt = rendererRequestStartedAt.get(details.id)
+    rendererRequestStartedAt.delete(details.id)
+    Logger.event({
+      eventCode: LogEventCode.HTTP_REQUEST_SUCCESS,
+      stage: LogStage.HTTP,
+      status: LogStatus.SUCCESS,
+      level: LogLevel.DEBUG,
+      durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
+      message: `Renderer网络请求完成：${details.method} ${new URL(details.url).pathname}`,
+      details: { requestId: details.id, method: details.method, url: details.url, resourceType: details.resourceType, statusCode: details.statusCode, fromCache: details.fromCache },
+    })
+  })
+
+  session.defaultSession.webRequest.onErrorOccurred((details) => {
+    const startedAt = rendererRequestStartedAt.get(details.id)
+    rendererRequestStartedAt.delete(details.id)
+    Logger.event({
+      eventCode: LogEventCode.HTTP_REQUEST_FAILURE,
+      stage: LogStage.HTTP,
+      status: LogStatus.FAILURE,
+      level: LogLevel.WARN,
+      durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
+      message: `Renderer网络请求失败：${details.method} ${new URL(details.url).pathname}`,
+      details: { requestId: details.id, method: details.method, url: details.url, resourceType: details.resourceType, error: details.error },
+    })
+  })
+
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     // 设置ua
     details.requestHeaders['User-Agent'] =

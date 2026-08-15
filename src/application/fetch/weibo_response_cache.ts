@@ -1,6 +1,8 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import Logger from '~/src/library/logger.js'
+import { LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
 import dayjs from 'dayjs'
 import timezone from 'dayjs/plugin/timezone.js'
 import utc from 'dayjs/plugin/utc.js'
@@ -150,6 +152,7 @@ export class WeiboResponseCache {
   }
 
   async read<T>(request: WeiboResponseCacheRequest, parser: CacheParser<T>): Promise<T | undefined> {
+    const startedAt = Date.now()
     const canonical = canonicalRequest(request)
     const cachePath = this.getCachePath(canonical)
     const expectedHash = path.basename(cachePath, '.json')
@@ -163,10 +166,14 @@ export class WeiboResponseCache {
         stableStringify(envelope.request) !== stableStringify(canonical) ||
         envelope.response === undefined
       ) {
+        Logger.event({ eventCode: 'cache.read.miss', stage: LogStage.CACHE, status: LogStatus.SKIP, level: LogLevel.DEBUG, durationMs: Date.now() - startedAt, message: '微博响应缓存未命中', details: cacheLogDetails(canonical) })
         return undefined
       }
-      return parser(envelope.response)
-    } catch {
+      const parsed = parser(envelope.response)
+      Logger.event({ eventCode: 'cache.read.success', stage: LogStage.CACHE, status: LogStatus.SUCCESS, level: LogLevel.DEBUG, durationMs: Date.now() - startedAt, message: '微博响应缓存命中', details: cacheLogDetails(canonical) })
+      return parsed
+    } catch (error) {
+      Logger.event({ eventCode: 'cache.read.miss', stage: LogStage.CACHE, status: LogStatus.SKIP, level: LogLevel.DEBUG, durationMs: Date.now() - startedAt, message: '微博响应缓存未命中', details: { ...cacheLogDetails(canonical), reason: error instanceof Error ? error.name : typeof error } })
       return undefined
     }
   }
@@ -222,6 +229,7 @@ export class WeiboResponseCache {
   }
 
   private async writeValidated(request: WeiboResponseCacheRequest, response: unknown): Promise<void> {
+    const startedAt = Date.now()
     const canonical = canonicalRequest(request)
     const cachePath = this.getCachePath(canonical)
     const keyHash = path.basename(cachePath, '.json')
@@ -240,9 +248,15 @@ export class WeiboResponseCache {
         flag: 'wx',
       })
       await fs.rename(temporaryPath, cachePath)
+      Logger.event({ eventCode: 'cache.write.success', stage: LogStage.CACHE, status: LogStatus.SUCCESS, level: LogLevel.DEBUG, durationMs: Date.now() - startedAt, message: '微博响应缓存写入完成', details: cacheLogDetails(canonical) })
     } catch (error) {
       await fs.rm(temporaryPath, { force: true }).catch(() => undefined)
+      Logger.event({ eventCode: 'cache.write.failure', stage: LogStage.CACHE, status: LogStatus.FAILURE, level: LogLevel.WARN, durationMs: Date.now() - startedAt, message: '微博响应缓存写入失败', error: Logger.serializeError(error), details: cacheLogDetails(canonical) })
       throw error
     }
   }
+}
+
+function cacheLogDetails(request: WeiboResponseCacheRequest): Record<string, unknown> {
+  return { endpoint: request.endpoint, targetUid: request.targetUid, apiVersion: request.apiVersion }
 }

@@ -1,6 +1,6 @@
 # IPC 契约
 
-渲染进程启用 `contextIsolation` 并关闭 `nodeIntegration`。`src/preload.cjs` 只暴露 `window.stablog.invoke(channel, payload, metadata)`，且 channel 必须命中白名单；主进程统一用 `ipcMain.handle`，不使用同步 IPC。
+渲染进程启用 `contextIsolation` 并关闭 `nodeIntegration`。`src/preload.cjs` 暴露白名单限制的 `window.stablog.invoke(channel, payload, metadata)`，并提供只发送结构化前端日志的 `window.stablog.log(entry)`；业务请求使用 `ipcMain.handle`，前端日志使用单向 `frontend-log` IPC，不使用同步 IPC。
 
 所有响应使用信封：
 
@@ -11,6 +11,8 @@ type IpcResult<T> =
 ```
 
 metadata 可带非空 `traceId`。主进程对每个 payload 做运行时校验；失败也返回上述信封，不向 renderer 抛出未结构化的远程异常。
+
+每次 renderer 调用生成 traceId，并在前端与后端分别记录请求开始、响应摘要/失败和耗时。前端日志 payload 到达主进程后再次经过统一递归脱敏，写入 `frontend-YYYY-MM-DD.log`。`get-path-config` 同时返回 `runtimeLogUri` 与 `frontendLogUri`。
 
 ## 日期任务 channel
 

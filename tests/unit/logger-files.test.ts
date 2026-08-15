@@ -14,7 +14,7 @@ describe('结构化日志文件', () => {
     sandbox = undefined
   })
 
-  it('只写入注入的临时日志目录', () => {
+  it('通过 Winston 只写入注入的临时后端日志目录', async () => {
     sandbox = createTestSandbox('logger')
     Logger.event({
       runId: 'run-log',
@@ -24,12 +24,30 @@ describe('结构化日志文件', () => {
       message: '初始化完成',
     }, sandbox.logPath)
 
+    await vi.waitFor(() => {
+      expect(fs.readdirSync(sandbox!.logPath).some((name) => /^runtime-\d{4}-\d{2}-\d{2}\.log$/.test(name))).toBe(true)
+    })
     const fileList = fs.readdirSync(sandbox.logPath)
-    expect(fileList.some((name) => name.endsWith('.jsonl'))).toBe(true)
-    const jsonlPath = path.join(sandbox.logPath, fileList.find((name) => name.endsWith('.jsonl'))!)
-    expect(JSON.parse(fs.readFileSync(jsonlPath, 'utf8').trim())).toMatchObject({
+    const logPath = path.join(sandbox.logPath, fileList.find((name) => name.startsWith('runtime-'))!)
+    await vi.waitFor(() => expect(fs.readFileSync(logPath, 'utf8').trim()).not.toBe(''))
+    expect(JSON.parse(fs.readFileSync(logPath, 'utf8').trim())).toMatchObject({
       runId: 'run-log',
       eventCode: 'init.success',
+    })
+  })
+
+  it('将前端事件写入独立的前端日志文件', async () => {
+    sandbox = createTestSandbox('frontend-logger')
+    Logger.event({
+      source: 'frontend',
+      stage: LogStage.IPC,
+      status: LogStatus.SUCCESS,
+      level: LogLevel.DEBUG,
+      message: '前端请求完成',
+    }, sandbox.logPath)
+
+    await vi.waitFor(() => {
+      expect(fs.readdirSync(sandbox!.logPath).some((name) => /^frontend-\d{4}-\d{2}-\d{2}\.log$/.test(name))).toBe(true)
     })
   })
 
