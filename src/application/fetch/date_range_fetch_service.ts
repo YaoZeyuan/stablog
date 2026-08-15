@@ -31,6 +31,8 @@ import {
 } from '~/src/shared/error/application_error.js'
 import type { CustomerTaskConfig } from '~/src/shared/config/task_config.js'
 import type { ExecutionFailure } from '~/src/shared/runtime/execution_result.js'
+import Logger from '~/src/library/logger.js'
+import { LogEventCode, LogLevel, LogStage, LogStatus } from '~/src/shared/logging/log_contract.js'
 
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -401,15 +403,60 @@ export default class DateRangeFetchService {
       pageNo: pageTask.pageNo,
       sequence: pageTask.sequence,
     }])
+    Logger.event({
+      eventCode: LogEventCode.RUNTIME_GENERIC,
+      stage: LogStage.FETCH,
+      status: LogStatus.PROGRESS,
+      level: LogLevel.DEBUG,
+      message: `明细任务已持久化：${taskType}`,
+      details: {
+        taskId: created.id,
+        parentTaskId: pageTask.id,
+        targetId: target.id,
+        taskType,
+        entityKey,
+        status: created.status,
+      },
+    })
     const detailTask = await this.options.repository.claimNextTask({
       batchId: pageTask.batchId,
       runId: this.options.runId,
+      taskId: created.id,
       targetId: target.id,
       taskTypes: [taskType],
     })
     if (detailTask === null || detailTask.id !== created.id) {
-      throw new FetchTaskRepositoryError(`明细任务 ${created.id} 当前不可认领`)
+      const [storedTask, storedParent] = await Promise.all([
+        this.options.repository.getTask(created.id),
+        this.options.repository.getTask(pageTask.id),
+      ])
+      throw new ApplicationError({
+        code: AppErrorCode.DATABASE_FAILED,
+        message: `明细任务 ${created.id} 当前不可认领`,
+        serviceLevel: ServiceLevel.S0,
+        stage: 'persist',
+        retryable: false,
+        details: {
+          taskId: created.id,
+          taskType,
+          entityKey,
+          taskStatus: storedTask.status,
+          taskClaimedByRunId: storedTask.claimedByRunId,
+          parentTaskId: pageTask.id,
+          parentTaskStatus: storedParent.status,
+          expectedRunId: this.options.runId,
+          claimedTaskId: detailTask?.id,
+        },
+      })
     }
+    Logger.event({
+      eventCode: LogEventCode.RUNTIME_GENERIC,
+      stage: LogStage.FETCH,
+      status: LogStatus.START,
+      level: LogLevel.DEBUG,
+      message: `明细任务开始：${taskType}`,
+      details: { taskId: detailTask.id, parentTaskId: pageTask.id, taskType, entityKey, attemptCount: detailTask.attemptCount },
+    })
     try {
       const result = await operation()
       await this.options.repository.markTaskSucceeded({
@@ -417,10 +464,28 @@ export default class DateRangeFetchService {
         totalCount: 1,
         cacheHits: result.cacheHit ? 1 : 0,
       })
+      Logger.event({
+        eventCode: LogEventCode.RUNTIME_GENERIC,
+        stage: LogStage.FETCH,
+        status: LogStatus.SUCCESS,
+        level: LogLevel.DEBUG,
+        message: `明细任务完成：${taskType}`,
+        details: { taskId: detailTask.id, parentTaskId: pageTask.id, taskType, entityKey, cacheHit: result.cacheHit },
+      })
       return result.data
     } catch (error) {
       const appError = this.toFetchError(error, `${taskType} 明细 ${entityKey} 获取失败`, true)
       await this.options.repository.markTaskFailed({ taskId: detailTask.id, error: this.taskFailure(appError) })
+      Logger.event({
+        eventCode: LogEventCode.FETCH_FAILURE,
+        stage: LogStage.FETCH,
+        status: LogStatus.FAILURE,
+        level: LogLevel.ERROR,
+        errorCode: appError.code,
+        error: Logger.serializeError(appError),
+        message: `明细任务失败：${taskType}`,
+        details: { taskId: detailTask.id, parentTaskId: pageTask.id, taskType, entityKey, retryable: appError.retryable },
+      })
       throw error
     }
   }

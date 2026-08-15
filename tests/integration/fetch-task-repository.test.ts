@@ -156,6 +156,29 @@ describe('可恢复抓取任务仓储', () => {
     expect(new Set(pageClaims.map((item) => item?.id))).toEqual(new Set(['page-1', 'page-2']))
   })
 
+  it('按任务编号精确认领明细任务而不误领同类型兄弟任务', async () => {
+    await createBatch()
+    await createTarget()
+    await repository.createTasks([task({ id: 'page-parent', taskType: 'page' })])
+    expect(await repository.claimNextTask({ batchId: 'batch-1', runId: 'run-1' }))
+      .toMatchObject({ id: 'page-parent', status: 'running' })
+    await repository.createTasks([
+      { ...task({ id: 'detail-first', parentTaskId: 'page-parent', taskType: 'long_text' }), entityKey: 'mid-first' },
+      { ...task({ id: 'detail-second', parentTaskId: 'page-parent', taskType: 'long_text' }), entityKey: 'mid-second' },
+    ])
+
+    const claimed = await repository.claimNextTask({
+      batchId: 'batch-1',
+      runId: 'run-1',
+      taskId: 'detail-second',
+      targetId: 'target-1',
+      taskTypes: ['long_text'],
+    })
+
+    expect(claimed).toMatchObject({ id: 'detail-second', entityKey: 'mid-second', status: 'running' })
+    expect(await repository.getTask('detail-first')).toMatchObject({ status: 'pending' })
+  })
+
   it('原子提交 probe 子任务与父任务，并在最终更新失败时回滚全部子任务', async () => {
     await createBatch()
     await createTarget()

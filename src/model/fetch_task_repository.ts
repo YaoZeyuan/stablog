@@ -147,6 +147,7 @@ export type CompleteFetchProbeTaskInput = {
 export type ClaimFetchTaskInput = {
   batchId: string
   runId: string
+  taskId?: string
   targetId?: string
   taskTypes?: FetchTaskType[]
 }
@@ -532,6 +533,7 @@ export default class FetchTaskRepository {
   async claimNextTask(input: ClaimFetchTaskInput): Promise<FetchTaskDto | null> {
     requireNonEmpty(input.batchId, 'batchId')
     requireNonEmpty(input.runId, 'runId')
+    if (input.taskId !== undefined) requireNonEmpty(input.taskId, 'taskId')
     input.taskTypes?.forEach((taskType) => requireOneOf(taskType, FETCH_TASK_TYPE_LIST, 'taskType'))
 
     return this.database.transaction(async (transaction) => {
@@ -560,6 +562,9 @@ export default class FetchTaskRepository {
         .limit(1)
       if (input.targetId !== undefined) {
         candidate.where('task.target_id', input.targetId)
+      }
+      if (input.taskId !== undefined) {
+        candidate.where('task.id', input.taskId)
       }
       if (input.taskTypes !== undefined && input.taskTypes.length > 0) {
         candidate.whereIn('task.task_type', input.taskTypes)
