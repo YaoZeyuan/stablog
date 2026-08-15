@@ -12,7 +12,9 @@ type IpcResult<T> =
 
 metadata 可带非空 `traceId`。主进程对每个 payload 做运行时校验；失败也返回上述信封，不向 renderer 抛出未结构化的远程异常。
 
-每次 renderer 调用生成 traceId，并在前端与后端分别记录请求开始、脱敏 payload、响应摘要/失败原因和耗时。前端失败事件包含错误码、消息、阶段和可重试标记；后端失败事件同时保留脱敏请求摘要与结构化错误。终端错误摘要显示错误码、错误消息和 details，完整事件分别写入日志文件。前端日志 payload 到达主进程后再次经过统一递归脱敏，写入 `frontend-YYYY-MM-DD.log`。`get-path-config` 同时返回 `runtimeLogUri` 与 `frontendLogUri`。
+每次 renderer 调用生成 traceId，并在前端与后端分别记录请求开始、脱敏 payload、响应摘要/失败原因和耗时。前端失败事件包含错误码、消息、阶段和可重试标记；后端失败事件同时保留脱敏请求摘要与结构化错误。终端错误摘要显示错误码、错误消息和 details。所有 `stage=ipc` 事件统一写入 `ipc-YYYY-MM-DD.log`；renderer 非 IPC 日志仍写入 frontend 文件。`get-path-config` 返回 `runtimeLogUri`、`frontendLogUri` 与 `ipcLogUri`。
+
+前端桌面桥对相同参数的 `get-path-config` 和 `get-file-content` 成功结果复用 1 秒；并发相同请求共用同一 Promise。文件写入会立即失效对应读取缓存，保证手工清空后可立即刷新。该限制避免日志自动刷新产生高频 IPC，同时不改变其他业务命令的实时语义。
 
 ## 日期任务 channel
 

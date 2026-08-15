@@ -8,7 +8,7 @@
 
 Electron 渲染进程按纯 Web 环境运行，启用 `contextIsolation` 并禁用 Node 集成。前端使用 React + Ant Design + Vite 构建；页面只能通过 preload 暴露的有限 `window.stablog` 能力访问主进程，不依赖 Node 的 `global`、`process` 或 `require`。Vite 的 `base` 固定为 `./`，使生产产物可由 Electron `loadFile` 加载；开发服务器启用严格文件访问，只允许读取当前仓库。现有功能页由根页面的 Tabs 管理，不引入额外前端路由状态。
 
-日志基础设施使用 Winston。后端事件写入按日 `runtime-YYYY-MM-DD.log`，renderer 在 IPC 调用边界产生的事件经 preload 单向发送并写入独立的 `frontend-YYYY-MM-DD.log`。HTTP、缓存和 Knex 数据库适配层在系统边界记录请求与响应摘要及耗时，统一经过日志契约脱敏，不保存凭证、headers、正文、HTML 或原始 JSON。
+日志基础设施使用 Winston。后端业务事件写入按日 `runtime-YYYY-MM-DD.log`，所有前后端 IPC 边界事件写入 `ipc-YYYY-MM-DD.log`，renderer 的非 IPC 事件写入 `frontend-YYYY-MM-DD.log`。HTTP、缓存和 Knex 数据库适配层在系统边界记录请求与响应摘要及耗时，统一经过日志契约脱敏，不保存凭证、headers、正文、HTML 或原始 JSON。GUI 运行日志面板只展示 runtime 文件。
 
 `RunTaskWorkflow` 提供 `init`、`fetch`、`generate`、`run`。完整 `run` 按 `init → fetch → generate` 执行；阶段返回 failure 后不再执行后续阶段，抓取返回 partial success 时会使用已成功数据继续生成。每次执行生成不可变 `traceId`、`runId` 和路径快照，返回 `success | partial_success | failure` 结果。
 

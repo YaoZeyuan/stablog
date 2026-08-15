@@ -86,12 +86,14 @@ class Logger {
   }
 
   private static write(record: StructuredLogRecord, logPath: string): void {
-    const fileName = record.source === 'frontend'
-      ? `frontend-${Logger.formatLocalDate(record.triggerAt)}.log`
-      : `runtime-${Logger.formatLocalDate(record.triggerAt)}.log`
+    const fileName = record.stage === 'ipc'
+      ? `ipc-${Logger.formatLocalDate(record.triggerAt)}.log`
+      : record.source === 'frontend'
+        ? `frontend-${Logger.formatLocalDate(record.triggerAt)}.log`
+        : `runtime-${Logger.formatLocalDate(record.triggerAt)}.log`
     const logger = Logger.getLogger(path.resolve(logPath, fileName))
     if (logger === undefined) return
-    logger.log(record.level, record.message, record)
+    logger.log({ ...record, level: record.level, message: record.message })
     Logger.clearLastWriteError()
   }
 

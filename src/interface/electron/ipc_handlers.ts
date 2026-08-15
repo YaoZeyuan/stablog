@@ -277,6 +277,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     outputPath: PathConfig.outputPath,
     runtimeLogUri: PathConfig.runtimeLogUri,
     frontendLogUri: PathConfig.frontendLogUri,
+    ipcLogUri: PathConfig.ipcLogUri,
   }))
   handle('get-task-config', async () => {
     if (fs.existsSync(PathConfig.customerTaskConfigUri) === false) {

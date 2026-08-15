@@ -30,6 +30,10 @@ class Path {
     return path.resolve(Path.logPath, `frontend-${Path.formatLocalDate(new Date())}.log`)
   }
 
+  static get ipcLogUri() {
+    return path.resolve(Path.logPath, `ipc-${Path.formatLocalDate(new Date())}.log`)
+  }
+
   static get allPathList() {
     return [Path.rootPath, Path.cachePath, Path.imgCachePath, Path.htmlCachePath, Path.logPath, Path.outputPath]
   }

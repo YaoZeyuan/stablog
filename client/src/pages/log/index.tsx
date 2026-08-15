@@ -42,23 +42,18 @@ type Props = {
 }
 
 async function getPathConfig() {
-  return invokeDesktop<{ runtimeLogUri: string; frontendLogUri: string }>('get-path-config')
+  return invokeDesktop<{ runtimeLogUri: string }>('get-path-config')
 }
 
 async function clearLog() {
   const pathConfig = await getPathConfig()
   await util.writeFileContent(pathConfig.runtimeLogUri, '')
-  await util.writeFileContent(pathConfig.frontendLogUri, '')
 }
 
 async function getLogContent() {
   const pathConfig = await getPathConfig()
-  const [runtimeContent, frontendContent] = await Promise.all([
-    util.getFileContent(pathConfig.runtimeLogUri),
-    util.getFileContent(pathConfig.frontendLogUri),
-  ])
-  const logContent = `【后端日志】\n${runtimeContent}\n【前端日志】\n${frontendContent}`
-  const logList = logContent.split('\n')
+  const runtimeContent = await util.getFileContent(pathConfig.runtimeLogUri)
+  const logList = runtimeContent.split('\n')
   const showLogList = logList.slice(Math.max(0, logList.length - 500))
   return showLogList
 }

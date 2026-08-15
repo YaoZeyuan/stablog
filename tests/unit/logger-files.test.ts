@@ -40,7 +40,7 @@ describe('结构化日志文件', () => {
     sandbox = createTestSandbox('frontend-logger')
     Logger.event({
       source: 'frontend',
-      stage: LogStage.IPC,
+      stage: LogStage.RUNTIME,
       status: LogStatus.SUCCESS,
       level: LogLevel.DEBUG,
       message: '前端请求完成',
@@ -48,6 +48,31 @@ describe('结构化日志文件', () => {
 
     await vi.waitFor(() => {
       expect(fs.readdirSync(sandbox!.logPath).some((name) => /^frontend-\d{4}-\d{2}-\d{2}\.log$/.test(name))).toBe(true)
+    })
+  })
+
+  it('将前后端 IPC 事件统一写入独立的 IPC 日志文件', async () => {
+    sandbox = createTestSandbox('ipc-logger')
+    Logger.event({
+      source: 'backend',
+      stage: LogStage.IPC,
+      status: LogStatus.SUCCESS,
+      level: LogLevel.INFO,
+      message: 'IPC 请求完成',
+    }, sandbox.logPath)
+    Logger.event({
+      source: 'frontend',
+      stage: LogStage.IPC,
+      status: LogStatus.START,
+      level: LogLevel.DEBUG,
+      message: '前端 IPC 请求开始',
+    }, sandbox.logPath)
+
+    await vi.waitFor(() => {
+      const fileList = fs.readdirSync(sandbox!.logPath)
+      expect(fileList.some((name) => /^ipc-\d{4}-\d{2}-\d{2}\.log$/.test(name))).toBe(true)
+      expect(fileList.some((name) => name.startsWith('runtime-'))).toBe(false)
+      expect(fileList.some((name) => name.startsWith('frontend-'))).toBe(false)
     })
   })
 

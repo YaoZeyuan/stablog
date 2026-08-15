@@ -48,7 +48,26 @@ function createTraceId(channel: string): string {
   return `${channel}-${Date.now()}-${random}`
 }
 
+const READ_CACHE_TTL_MS = 1_000
+const throttledReadChannels = new Set(['get-path-config', 'get-file-content'])
+const readCache = new Map<string, { expiresAt: number; promise: Promise<unknown> }>()
+
 export async function invokeDesktop<T>(channel: string, payload?: unknown): Promise<T> {
+  if (channel === 'write-file-content') invalidateFileContentCache(payload)
+  if (throttledReadChannels.has(channel) === false) return invokeDesktopUncached<T>(channel, payload)
+
+  const cacheKey = `${channel}:${stablePayloadKey(payload)}`
+  const cached = readCache.get(cacheKey)
+  if (cached !== undefined && cached.expiresAt > Date.now()) return cached.promise as Promise<T>
+  const promise = invokeDesktopUncached<T>(channel, payload)
+  readCache.set(cacheKey, { expiresAt: Date.now() + READ_CACHE_TTL_MS, promise })
+  promise.catch(() => {
+    if (readCache.get(cacheKey)?.promise === promise) readCache.delete(cacheKey)
+  })
+  return promise
+}
+
+async function invokeDesktopUncached<T>(channel: string, payload?: unknown): Promise<T> {
   if (window.stablog === undefined) {
     throw new Error('桌面桥接不可用，请通过 Electron 启动稳部落')
   }
@@ -119,6 +138,22 @@ export async function invokeDesktop<T>(channel: string, payload?: unknown): Prom
   error.stage = result.error.stage
   error.retryable = result.error.retryable
   throw error
+}
+
+function stablePayloadKey(payload: unknown): string {
+  if (payload === undefined) return ''
+  try {
+    return JSON.stringify(payload, Object.keys(payload as object).sort())
+  } catch {
+    return String(payload)
+  }
+}
+
+function invalidateFileContentCache(payload: unknown): void {
+  if (payload === null || typeof payload !== 'object') return
+  const uri = (payload as { uri?: unknown }).uri
+  if (typeof uri !== 'string') return
+  readCache.delete(`get-file-content:${stablePayloadKey({ uri })}`)
 }
 
 function summarizeResult(value: unknown): Record<string, unknown> {

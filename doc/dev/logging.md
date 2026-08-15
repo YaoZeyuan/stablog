@@ -13,7 +13,7 @@
 
 ## 结构化日志
 
-日志由 Winston 统一写为逐行 JSON。后端输出到 `log/runtime-YYYY-MM-DD.log`，renderer 通过单向 `frontend-log` IPC 把前端事件交给主进程，独立输出到 `log/frontend-YYYY-MM-DD.log`。每条记录至少包含 `schemaVersion`、`triggerAt`、`level`、`eventCode`、`source`、`message`；workflow 事件还带 `traceId`、`runId`、stage、status、durationMs，失败事件带 serviceLevel、errorCode 和序列化 error/cause。抓取和 workflow 均有独立的 `partial_success` 事件，局部任务失败不会被记录成整体成功。日志写入失败写 stderr，并保留 `LOG_WRITE_FAILED/S3` 诊断对象，不覆盖原业务错误。
+日志由 Winston 统一写为逐行 JSON。后端业务事件输出到 `log/runtime-YYYY-MM-DD.log`，前后端 IPC 边界事件统一输出到 `log/ipc-YYYY-MM-DD.log`；renderer 通过单向 `frontend-log` IPC 把其他前端事件交给主进程，输出到 `log/frontend-YYYY-MM-DD.log`。GUI 只读取并展示 runtime 日志。每条记录至少包含 `schemaVersion`、`triggerAt`、`level`、`eventCode`、`source`、`message`；workflow 事件还带 `traceId`、`runId`、stage、status、durationMs，失败事件带 serviceLevel、errorCode 和序列化 error/cause。抓取和 workflow 均有独立的 `partial_success` 事件，局部任务失败不会被记录成整体成功。日志写入失败写 stderr，并保留 `LOG_WRITE_FAILED/S3` 诊断对象，不覆盖原业务错误。
 
 renderer/主进程 IPC、HTTP、微博响应缓存和 Knex 数据库查询均记录开始及成功、跳过或失败结果。HTTP 记录 method、脱敏 endpoint/参数、状态码或业务状态、响应结构摘要和耗时；缓存记录命中、未命中、写入及失败；数据库只记录 SQL 模板和结果类型/数量，不记录 bindings 或业务行正文。高频 IPC、缓存和数据库成功事件可使用 debug，业务网络和 workflow 使用 info，异常按影响使用 warn/error。
 

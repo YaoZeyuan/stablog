@@ -11,7 +11,7 @@
 | SQLite | `mblog_v1.1.0.sqlite` |
 | 图片/HTML 等旧缓存 | `缓存文件/imgPool`、`缓存文件/html` |
 | 微博 HTTP JSON 缓存 | `缓存文件/weibo-http/` |
-| Winston 逐行 JSON 日志 | 后端 `log/runtime-YYYY-MM-DD.log`；前端 `log/frontend-YYYY-MM-DD.log` |
+| Winston 逐行 JSON 日志 | 业务运行 `log/runtime-YYYY-MM-DD.log`；IPC `log/ipc-YYYY-MM-DD.log`；前端非 IPC `log/frontend-YYYY-MM-DD.log` |
 | 电子书 | `稳部落输出的电子书/` |
 
 Knex 按当前 database URI 延迟创建，不会因为 import model 就打开生产数据库；路径改变或显式 `destroy()` 后会建立对应 client。日期任务入口会再次以 `CREATE TABLE IF NOT EXISTS` 确认 schema，并设置 60 秒 SQLite busy timeout。

@@ -10,7 +10,7 @@
 
 ## GUI 任务失败
 
-在 `log/runtime-YYYY-MM-DD.log` 按 `runId` 或 `traceId` 聚合，再用同一 traceId 对照 `log/frontend-YYYY-MM-DD.log`，查看最后一个 failure 的 stage、errorCode、serviceLevel、cause。`CONFIG_SCHEMA_INVALID` 先检查任务配置；`INITIALIZATION_FAILED` 检查目录写权限/SQLite；`FETCH_FAILED` 检查登录状态、频率和网络；`GENERATE_FAILED` 检查缓存、图片、渲染窗口和磁盘空间。
+先在 `log/runtime-YYYY-MM-DD.log` 按 `runId` 或 `traceId` 聚合业务流程；需要排查桌面通信时，再用同一 traceId 对照 `log/ipc-YYYY-MM-DD.log`，前端非 IPC 异常则查看 `log/frontend-YYYY-MM-DD.log`。查看最后一个 failure 的 stage、errorCode、serviceLevel、cause。`CONFIG_SCHEMA_INVALID` 先检查任务配置；`INITIALIZATION_FAILED` 检查目录写权限/SQLite；`FETCH_FAILED` 检查登录状态、频率和网络；`GENERATE_FAILED` 检查缓存、图片、渲染窗口和磁盘空间。
 
 正式构建必须包含 `dist/command/init.sql`，且 `dist/application/legacy/legacy_workflow_adapters.js` 的动态导入不得保留 `~/` 别名。缺少结构文件会令任务面板查询失败，运行时别名则会令 workflow 在 init 阶段失败；两项均由 `pnpm build-dist` 和单元测试校验。
 
