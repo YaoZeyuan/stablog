@@ -9,6 +9,7 @@ class Path {
   // 项目打包时只打包dist目录, 因此路径中不能带src
   static readonly resourcePath = path.resolve(path.resolve(moduleDirectory, '../'), 'public')
   static cachePath = path.resolve(Path.rootPath, '缓存文件')
+  static runtimeRecordPath = path.resolve(Path.cachePath, 'runtime')
   static imgCachePath = path.resolve(Path.cachePath, 'imgPool')
   static htmlCachePath = path.resolve(Path.cachePath, 'html')
   static logPath = path.resolve(Path.rootPath, 'log')
