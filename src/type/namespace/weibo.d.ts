@@ -219,6 +219,7 @@ export type TypeWeiboUserInfo = {
 export type TypenWeiboRecord_UserInfo = {
   id: 1221171697
   screen_name: '兔主席'
+  avatar_large?: string
   profile_image_url: 'https://tva3.sinaimg.cn/crop.0.0.180.180.180/48c999f1jw1e8qgp5bmzyj2050050aa8.jpg?KID=imgbed,tva&Expires=1568350906&ssig=Efm2vfVTjS'
   profile_url: 'https://m.weibo.cn/u/1221171697?uid=1221171697&luicode=10000011&lfid=1076031221171697'
   statuses_count: 6979

@@ -1,24 +1,105 @@
+import { createHash, randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import { copyFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { defaultTreeAdapter as tree, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5'
 import Base from '../base'
 import http from '../../library/http'
-import md5 from 'md5'
-import url from 'url'
-import _ from 'lodash'
-import fs from 'node:fs'
-import path from 'path'
-import decodeHtml from 'decode-html'
 import PathConfig from '../../config/path'
-import CommonUtil from '../../library/util/common'
-import logger from '../../library/logger'
 import StringUtil from '../../library/util/string'
 import TypeTaskConfig from '../../type/namespace/task_config'
 
+type Element = DefaultTreeAdapterTypes.Element
+type ParentNode = DefaultTreeAdapterTypes.ParentNode
+
+const DefaultAvatar = '../image/default-avatar.gif'
+const ImageBatchSize = 10
+const ImageExtensions = new Set(['.avif', '.bmp', '.gif', '.ico', '.jpeg', '.jpg', '.png', '.svg', '.tif', '.tiff', '.webp'])
+const ImageSourceAttributes = [
+  'data-src', 'data-original', 'data-lazy-src', 'src', 'data-avatar-large', 'data-profile-image',
+]
+const ImageSrcsetAttributes = ['srcset', 'data-srcset']
+const ReplacedImageAttributes = new Set([...ImageSourceAttributes, ...ImageSrcsetAttributes, 'sizes', 'data-archive-avatar'])
+
+function attribute(element: Element, name: string) {
+  return element.attrs.find(attr => attr.name === name && !attr.namespace)?.value.trim() ?? ''
+}
+
+function sourcesFromSet(element: Element, name: string) {
+  const sources: string[] = []
+  let candidates = attribute(element, name)
+  while ((candidates = candidates.replace(/^[,\s]+/, ''))) {
+    const url = candidates.match(/^\S+/)![0]
+    sources.push(url.replace(/,+$/, ''))
+    candidates = candidates.slice(url.length)
+    if (!url.endsWith(',')) {
+      const next = candidates.indexOf(',')
+      if (next === -1) break
+      candidates = candidates.slice(next + 1)
+    }
+  }
+  return sources
+}
+
+function* imageElements(parent: ParentNode): Generator<Element> {
+  for (const child of [...parent.childNodes]) {
+    if (!tree.isElementNode(child)) continue
+    if (child.tagName === 'script' || child.tagName === 'noscript') {
+      tree.detachNode(child)
+    } else if (child.tagName === 'img' && child.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+      yield child
+    } else {
+      yield* imageElements(child)
+    }
+  }
+}
+
+function imageSources(image: Element) {
+  const sources = ImageSourceAttributes.map(name => attribute(image, name))
+  sources.push(...ImageSrcsetAttributes.flatMap(name => sourcesFromSet(image, name)))
+  const parent = image.parentNode
+  if (parent && tree.isElementNode(parent) && parent.tagName === 'picture') {
+    for (const child of [...parent.childNodes]) {
+      if (tree.isElementNode(child) && child.tagName === 'source') {
+        sources.push(...ImageSrcsetAttributes.flatMap(name => sourcesFromSet(child, name)))
+        tree.detachNode(child)
+      }
+    }
+  }
+  return sources.filter(Boolean)
+}
+
+function replaceMissingImage(image: Element) {
+  const placeholder = tree.createElement('span', image.namespaceURI, [
+    { name: 'class', value: 'archive-image-unavailable' },
+    { name: 'role', value: 'img' },
+    { name: 'aria-label', value: attribute(image, 'alt') || '图片不可用' },
+  ])
+  tree.insertText(placeholder, '[图片不可用]')
+  tree.insertBefore(image.parentNode!, placeholder, image)
+  tree.detachNode(image)
+}
+
+async function isCached(filename: string) {
+  const info = await stat(filename).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+  return Boolean(info?.isFile() && info.size > 0)
+}
+
+function legacyImageCacheName(source: URL, digest: string) {
+  let pathname = source.pathname
+  if (!path.posix.extname(pathname)) pathname += '.jpg'
+  return StringUtil.encodeFilename(`${digest}_${pathname.slice(-50)}`)
+}
+
 class GenerateBase extends Base {
   imageQuilty: TypeTaskConfig.imageQuilty = 'hd'
-
-  imgUriPool: Set<string> = new Set()
-
   protected workingDirectory?: string
   protected signal?: AbortSignal
+  private readonly archivedImages = new Map<string, Promise<string | undefined>>()
 
   get htmlCachePath() {
     if (this.workingDirectory === undefined) {
@@ -26,267 +107,127 @@ class GenerateBase extends Base {
     }
     return this.workingDirectory
   }
+
   get htmlCacheHtmlPath() {
     return path.resolve(this.htmlCachePath, 'html')
-  }
-  get htmlCacheCssPath() {
-    return path.resolve(this.htmlCachePath, 'css')
-  }
-
-  get htmlCacheFontPath() {
-    return path.resolve(this.htmlCachePath, 'font')
   }
 
   get htmlCacheImgPath() {
     return path.resolve(this.htmlCachePath, 'image')
   }
 
-  static get signature() {
-    return `
-        Generate:Base
-        `
-  }
-
-  static get description() {
-    return '生成电子书'
-  }
-
   protected prepareHtmlResources() {
-    for (const directory of [
-      PathConfig.imgCachePath, this.htmlCacheHtmlPath, this.htmlCacheCssPath,
-      this.htmlCacheFontPath, this.htmlCacheImgPath,
-    ]) {
-      fs.mkdirSync(directory, { recursive: true })
+    this.archivedImages.clear()
+    fs.mkdirSync(PathConfig.imgCachePath, { recursive: true })
+    fs.mkdirSync(this.htmlCacheHtmlPath, { recursive: true })
+    const resources = {
+      css: ['bootstrap.css', 'customer.css', 'markdown.css', 'normalize.css'],
+      font: ['iconfont.ttf'],
+      image: ['cover.jpg', 'kanshan.png', 'sprite.svg', 'default-avatar.gif'],
+    }
+    for (const [directory, filenames] of Object.entries(resources)) {
+      const destination = path.join(this.htmlCachePath, directory)
+      fs.mkdirSync(destination, { recursive: true })
+      for (const filename of filenames) {
+        fs.copyFileSync(path.join(PathConfig.resourcePath, directory, filename), path.join(destination, filename))
+      }
     }
   }
 
-  processContent(content: string) {
-    let that = this
-    // 删除noscript标签内的元素
-    function removeUselessEle(rawHtml: string) {
-      // 规范br标签
-      rawHtml = _.replace(rawHtml, /<\/br>/g, '')
-      rawHtml = _.replace(rawHtml, /<br>/g, '<br/>')
-      // 修复跳转链接
-      rawHtml = _.replace(rawHtml, /href="\/\/link.zhihu.com'/g, 'href="https://link.zhihu.com') // 修复跳转链接
-      // 移除noscript标签
-      rawHtml = _.replace(rawHtml, /\<noscript\>.*?\<\/noscript\>/g, '')
-      // 移除script标签
-      rawHtml = _.replace(rawHtml, /\<script .*?\<\/script\>/g, '')
-      return rawHtml
+  async processContent(content: string) {
+    const document = parse(content)
+    const images = [...imageElements(document)]
+    for (let index = 0; index < images.length; index += ImageBatchSize) {
+      this.signal?.throwIfAborted()
+      await Promise.all(images.slice(index, index + ImageBatchSize).map(image => this.localizeImage(image)))
     }
-
-    // 替换图片地址(假定所有图片都在img文件夹下)
-    function replaceImgSrc(rawHtml: string, isRaw = false) {
-      rawHtml = _.replace(rawHtml, /img src="data:image.+?"/g, 'img')
-      // 处理图片
-      const imgContentList = rawHtml.match(/<img.+?>/g)
-      let processedImgContentList = []
-      if (imgContentList === null) {
-        // html中没有图片
-        return rawHtml
-      }
-      // 单条rawHtml直接replace替换性能开销太大, 所以应该先拆分, 然后再整体合成一个字符串
-      let rawHtmlWithoutImgContentList = rawHtml.split(/<img.+?>/g)
-      for (let imgContent of imgContentList) {
-        let imgSrc = _.get(imgContent.match(`(?<=src=["']).+(?=["'])`), 0, '')
-        let processedImgContent = imgContent
-        if (that.imageQuilty === 'none' || imgSrc === '') {
-          // 无图
-          processedImgContent = ''
-        } else {
-          if (imgSrc.startsWith('//')) {
-            imgSrc = 'https:' + imgSrc
-          }
-          processedImgContent = `<img src="${imgSrc}"/>`
-          // 统一处理图片
-          //<img style='width: 1rem;height: 1rem' src='//h5.sinaimg.cn/upload/2015/09/25/3/timeline_card_small_web_default.png'>
-        }
-        // 支持多看内读图
-        processedImgContent = `<div class="duokan-image-single">${processedImgContent}</div>`
-
-        if (that.imageQuilty === 'none') {
-          // 没有图片, 也就不需要处理了, 直接跳过即可
-          processedImgContentList.push(processedImgContent)
-          continue
-        }
-
-        // 将图片地址提取到图片池中
-        // 将html内图片地址替换为html内的地址
-        let matchImgSrc = processedImgContent.match(/(?<= src=")[^"]+/)
-        let rawImgSrc = _.get(matchImgSrc, [0], '')
-        // 新浪微博旧代码中, 图片地址被html encode过, 导致拿不到图片, 因此需要反解码一下
-        rawImgSrc = decodeHtml(rawImgSrc)
-        if (rawImgSrc.length > 0) {
-          that.imgUriPool.add(rawImgSrc)
-        }
-        let filename = that.getImgName(rawImgSrc)
-        let htmlImgUri = '../image/' + filename
-        processedImgContent = _.replace(processedImgContent, rawImgSrc, htmlImgUri)
-
-        processedImgContentList.push(processedImgContent)
-      }
-      // 拼接 rawHtmlWithoutImgContentList 和 processImgContentList 成 rawHtml
-      let strMergeList = []
-      for (let index = 0; index < rawHtmlWithoutImgContentList.length; index++) {
-        strMergeList.push(rawHtmlWithoutImgContentList[index])
-        strMergeList.push(_.get(processedImgContentList, [index], ''))
-      }
-      let processedHtml = strMergeList.join('')
-      return processedHtml
-    }
-    content = removeUselessEle(content)
-    let tinyContentList = content.split(`<div data-key='single-page'`).map(value => {
-      return replaceImgSrc(value)
-    })
-    content = tinyContentList.join(`<div data-key='single-page'`)
-    return content
+    return serialize(document)
   }
 
-  /**
-   * 下载图片
-   */
-  async downloadImg() {
-    let index = 0
-    for (let src of this.imgUriPool) {
-      if (this.signal?.aborted) {
-        break
-      }
-      index++
-      let filename = this.getImgName(src)
-      if (!filename) {
-        continue
-      }
-      let cacheUri = path.resolve(PathConfig.imgCachePath, filename)
-      // 检查缓存中是否有该文件
-      if (fs.existsSync(cacheUri)) {
-        this.log(`[第${index}张图片]-0-将第${index}/${this.imgUriPool.size}张图片已存在,自动跳过`)
-        continue
-      }
-
-      // 分批下载
-      this.log(`[第${index}张图片]-0-将第${index}/${this.imgUriPool.size}张图片添加到任务队列中`)
-      await CommonUtil.asyncAppendPromiseWithDebounce(this.asyncDownloadImg(index, src, cacheUri))
-    }
-    this.log(`清空任务队列`)
-    await CommonUtil.asyncAppendPromiseWithDebounce(this.emptyPromiseFunction(), true)
-    this.signal?.throwIfAborted()
-    this.log(`所有图片下载完毕`)
-  }
-
-  private async asyncDownloadImg(index: number, src: string, cacheUri: string) {
-    await CommonUtil.asyncSleep(1)
-    // 确保下载日志可以和下载成功的日志一起输出, 保证日志完整性, 方便debug
-    this.log(`[第${index}张图片]-1-准备下载第${index}/${this.imgUriPool.size}张图片, src => ${src}`)
-    let imgContent = await http.downloadImg(src).catch(e => {
-      this.log(`[第${index}张图片]-1-2-第${index}/${this.imgUriPool.size}张图片下载失败, 自动跳过`)
-      this.log(`[第${index}张图片]-1-3-错误原因 =>`, e.message)
-      return ''
-    })
-    if (imgContent === '') {
-      this.log(`[第${index}张图片]-1-4-下载失败, 图片内容为空`)
+  private async localizeImage(image: Element) {
+    const sources = imageSources(image)
+    if (this.imageQuilty === 'none') {
+      tree.detachNode(image)
       return
     }
-    this.log(`[第${index}张图片]-2-第${index}/${this.imgUriPool.size}张图片下载完成, src => ${src}`)
-    // 调用writeFileSync时间长了之后可能会卡在这上边, 导致程序无响应, 因此改用promise试一下
-    this.log(`[第${index}张图片]-3-准备写入文件:${cacheUri}`)
-    await CommonUtil.asyncSleep(10)
-    fs.writeFileSync(cacheUri, imgContent)
-    this.log(`[第${index}张图片]-4-第${index}/${this.imgUriPool.size}张图片储存完毕`)
+
+    const isAvatar = attribute(image, 'data-archive-avatar') === 'true'
+    let localSource: string | undefined
+    for (const source of new Set(sources)) {
+      localSource = await this.localImage(source)
+      if (localSource) break
+    }
+    localSource ??= isAvatar ? DefaultAvatar : undefined
+    if (!localSource) {
+      replaceMissingImage(image)
+      return
+    }
+
+    image.attrs = image.attrs.filter(attr => !ReplacedImageAttributes.has(attr.name))
+    image.attrs.push({ name: 'src', value: localSource })
   }
 
-  async asyncCopyImgToCache(imgCachePath: string) {
-    let index = 0
-    for (let src of this.imgUriPool) {
-      this.signal?.throwIfAborted()
-      index++
-      let filename = this.getImgName(src)
-      // 避免文件名不存在的情况
-      if (filename === '') {
-        continue
+  private async localImage(source: string) {
+    this.signal?.throwIfAborted()
+    if (/^data:image\//i.test(source)) return source
+    if (source.startsWith('../image/')) {
+      let file: string
+      try {
+        file = fileURLToPath(new URL(source, pathToFileURL(path.join(this.htmlCacheHtmlPath, 'index.html'))))
+      } catch {
+        return
       }
-      let imgCacheUri = path.resolve(PathConfig.imgCachePath, filename)
-      let imgToUri = path.resolve(imgCachePath, filename)
-      if (fs.existsSync(imgCacheUri)) {
-        fs.copyFileSync(imgCacheUri, imgToUri)
-        this.log(`第${index}/${this.imgUriPool.size}张图片复制完毕`)
-      } else {
-        this.log(`第${index}/${this.imgUriPool.size}张图片不存在, 自动跳过`)
-        this.log(`src => ${src}`)
-      }
-      if (index % 100 === 0) {
-        // 每复制100张图片休眠0.1秒, 避免页面因快速复制卡死
-        await CommonUtil.asyncSleep(1000 * 0.1)
-      }
+      return path.dirname(file) === this.htmlCacheImgPath && await isCached(file) ? source : undefined
     }
-    this.log(`全部图片复制完毕`)
+
+    const url = URL.parse(source.startsWith('//') ? `https:${source}` : source)
+    if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
+    if (/(^|\.)sinaimg\.cn$/i.test(url.hostname) && /\/default_avatar_male_180(?:\.gif|&\d+)?$/i.test(url.pathname)) {
+      return DefaultAvatar
+    }
+
+    const fragment = url.hash
+    url.hash = ''
+    const key = url.href
+    let image = this.archivedImages.get(key)
+    if (!image) {
+      image = this.archiveImage(url)
+      this.archivedImages.set(key, image)
+    }
+    const archived = await image
+    if (archived) return archived + fragment
   }
 
-  copyStaticResource() {
-    // css
-    for (let filename of ['bootstrap.css', 'customer.css', 'markdown.css', 'normalize.css']) {
-      let copyFromUri = path.resolve(PathConfig.resourcePath, 'css', filename)
-      let copyToUri = path.resolve(this.htmlCacheCssPath, filename)
-      fs.copyFileSync(copyFromUri, copyToUri)
-    }
-    // font
-    for (let filename of ['iconfont.ttf']) {
-      let copyFromUri = path.resolve(PathConfig.resourcePath, 'font', filename)
-      let copyToUri = path.resolve(this.htmlCacheFontPath, filename)
-      fs.copyFileSync(copyFromUri, copyToUri)
-    }
-    // 图片资源
-    for (let filename of ['cover.jpg', 'kanshan.png', 'sprite.svg']) {
-      let copyFromUri = path.resolve(PathConfig.resourcePath, 'image', filename)
-      let copyToUri = path.resolve(this.htmlCacheImgPath, filename)
-      fs.copyFileSync(copyFromUri, copyToUri)
-    }
-
-    // 设置封面
-    let coverCopyFromUri = path.resolve(PathConfig.resourcePath, 'image', 'cover.jpg')
-    let coverCopyToUri = path.resolve(this.htmlCacheImgPath, 'cover.jpg')
-    fs.copyFileSync(coverCopyFromUri, coverCopyToUri)
-  }
-
-  async asyncProcessStaticResource() {
-    this.log(`内容列表预处理完毕, 准备下载图片`)
-    // 下载图片
-    this.log(`开始下载图片, 共${this.imgUriPool.size}张待下载`)
-    await this.downloadImg()
-    this.log(`图片下载完毕`)
-    this.log(`将图片从图片池复制到电子书文件夹中`)
-    await this.asyncCopyImgToCache(this.htmlCacheImgPath)
-    this.log(`图片复制完毕`)
-
-    this.log(`复制静态资源`)
-    this.copyStaticResource()
-    this.log(`静态资源复制完毕`)
-  }
-  /**
-   * 根据图片地址生成图片名
-   * @param src
-   */
-  getImgName(src: string) {
-    // 直接将路径信息md5
-    let filename = ''
-    try {
-      let srcMd5 = md5(src)
-      let urlObj = new url.URL(src)
-      let pathname = urlObj.pathname
-      if (path.extname(pathname) === '') {
-        // 避免没有后缀名
-        pathname = `${pathname}.jpg`
+  private async archiveImage(url: URL) {
+    const digest = createHash('md5').update(url.href).digest('hex')
+    const extension = path.posix.extname(url.pathname).toLowerCase()
+    const filename = digest + (ImageExtensions.has(extension) ? extension : '.jpg')
+    const cached = path.join(PathConfig.imgCachePath, filename)
+    if (!await isCached(cached)) {
+      const legacy = path.join(PathConfig.imgCachePath, legacyImageCacheName(url, digest))
+      if (await isCached(legacy)) {
+        await copyFile(legacy, path.join(this.htmlCacheImgPath, filename))
+        return `../image/${filename}`
       }
-      if (pathname.length > 50) {
-        // 文件名不能过长, 否则用户无法直接删除该文件
-        pathname = pathname.substr(pathname.length - 50, 50)
+      let bytes: Buffer
+      try {
+        bytes = await http.downloadImg(url, this.signal)
+      } catch (error) {
+        this.signal?.throwIfAborted()
+        this.log(`图片下载失败（${url.hostname}）。${(error as Error).message}`)
+        return
       }
-      filename = StringUtil.encodeFilename(`${srcMd5}_${pathname}`)
-    } catch (e) {
-      // 非url, 不需要进行处理, 返回空即可
-      logger.warn(`[警告]传入值src:${src}不是合法url, 将返回空filename`)
+      const temporary = `${cached}.${randomUUID()}.tmp`
+      try {
+        await writeFile(temporary, bytes, { flag: 'wx' })
+        await rename(temporary, cached)
+      } finally {
+        await rm(temporary, { force: true })
+      }
     }
-    return filename
+    this.signal?.throwIfAborted()
+    await copyFile(cached, path.join(this.htmlCacheImgPath, filename))
+    return `../image/${filename}`
   }
 }
 

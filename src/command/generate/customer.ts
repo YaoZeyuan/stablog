@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto'
 import dayjs from 'dayjs'
 
 const MaxPostsPerVolume = 5000
+const HtmlArchiveVersion = 2
 
 type HtmlVolume = {
   authorUid: string
@@ -64,12 +65,11 @@ export class GenerateCustomer extends Base {
         const lastDay = dayjs.unix(days[days.length - 1].postEndAt).format(DATE_FORMAT.DISPLAY_BY_DAY)
         const volumeLabel = volumes.length > 1 ? `第${index + 1}/${volumes.length}卷-` : ''
         const title = StringUtil.encodeFilename(`${userInfo.screen_name}-微博整理-${volumeLabel}(${firstDay}~${lastDay})`)
-        const digest = createHash('sha256').update(JSON.stringify([title, this.imageQuilty]))
+        const digest = createHash('sha256').update(JSON.stringify([HtmlArchiveVersion, title, this.imageQuilty]))
         for (const day of days) {
           digest.update(JSON.stringify(day)).update('\n')
         }
         const volume = { authorUid: uid, number: index + 1, title, fingerprint: digest.digest('hex') }
-        this.imgUriPool = new Set()
         await writeVolume(volume, directory => this.renderVolume(days, title, directory))
         this.log(`第${volume.number}/${volumes.length}卷 HTML 归档输出完毕`)
       }
@@ -140,12 +140,11 @@ export class GenerateCustomer extends Base {
           beforeRecord: days[index - 1],
           nextRecord: days[index + 1],
         })
-        fs.writeFileSync(path.join(this.htmlCacheHtmlPath, `${day.title}.html`), this.processContent(content))
+        fs.writeFileSync(path.join(this.htmlCacheHtmlPath, `${day.title}.html`), await this.processContent(content))
       }
 
       const indexContent = BaseView.renderIndex(title, days)
       fs.writeFileSync(path.join(this.htmlCacheHtmlPath, 'index.html'), indexContent)
-      await this.asyncProcessStaticResource()
       this.signal?.throwIfAborted()
     } finally {
       this.workingDirectory = undefined

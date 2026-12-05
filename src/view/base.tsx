@@ -257,7 +257,13 @@ class Base {
               {/*用户头像*/}
               <header className="weibo-top m-box m-avatar-box">
                 <a className="m-img-box">
-                  <img src={mblog.user.avatar_hd} />
+                  <img
+                    src={mblog.user.avatar_hd}
+                    data-avatar-large={mblog.user.avatar_large}
+                    data-profile-image={mblog.user.profile_image_url}
+                    data-archive-avatar="true"
+                    alt=""
+                  />
                   <i className="m-icon m-icon-goldv-static" />
                 </a>
                 <div className="m-box-col m-box-dir m-box-center">
