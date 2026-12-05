@@ -7,36 +7,6 @@ import _ from 'lodash'
 import DATE_FORMAT from '../constant/date_format'
 import Logger from '../library/logger'
 
-class CommentCompontent extends React.Component<
-  {
-    agreeCount: number
-    commentCount: number
-    createAt: number
-    updateAt: number
-  },
-  {}
-> {
-  render() {
-    return (
-      <div className="comment">
-        <div className="info-flex-line">
-          <span className="float-left">赞同:{this.props.agreeCount}</span>
-          <span className="float-right">
-            创建时间:{dayjs.unix(this.props.createAt).format(DATE_FORMAT.DATABASE_BY_DAY)}
-          </span>
-        </div>
-        <div className="clear-float" />
-        <div className="info-flex-line">
-          <span className="float-left">评论:{this.props.commentCount}</span>
-          <span className="float-right">
-            最后更新:{dayjs.unix(this.props.updateAt).format(DATE_FORMAT.DATABASE_BY_DAY)}
-          </span>
-        </div>
-      </div>
-    )
-  }
-}
-
 class Base {
   static renderIndex(bookname: string, recordList: Array<TypeWeiboListByDay>) {
     let indexList: Array<React.ReactElement<any>> = []

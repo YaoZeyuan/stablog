@@ -1,8 +1,12 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createKeyProtector, CredentialStorageError, type ProtectCredential } from './credential-protection.js'
+import { createLinuxKeyStore } from './linux-secret-service.js'
+import { createMacKeyStore } from './macos-keychain.js'
 
 export type WeiboAuthState = 'unknown' | 'checking' | 'authenticated' | 'login_required' | 'logging_in' | 'unavailable'
 export type WeiboAuthStatus = { state: WeiboAuthState; uid?: string; message?: string }
@@ -11,8 +15,6 @@ type WeiboCookie = { name: string; value: string; domain: string; path: string; 
 type BrowserSession = { cookies: WeiboCookie[]; userAgent?: string }
 type SavedSession = BrowserSession & { uid: string }
 type VerifiedAccount = { uid: string; st: string }
-type DpapiOperation = 'Protect' | 'Unprotect'
-type Protect = (input: Buffer, operation: DpapiOperation) => Promise<Buffer>
 type Login = (options: {
   signal: AbortSignal
   report(message: string): void
@@ -105,10 +107,7 @@ function userAgent(value: unknown): string | undefined {
   return typeof value === 'string' && /^[\x20-\x7e]{1,256}$/.test(value) ? value : undefined
 }
 
-async function protectWindows(input: Buffer, operation: DpapiOperation): Promise<Buffer> {
-  if (process.platform !== 'win32') {
-    throw new Error('当前平台暂未接入微博 Cookie 的系统凭据存储')
-  }
+const protectWindows: ProtectCredential = async (input, operation) => {
   const windowsRoot = process.env.SystemRoot || 'C:\\Windows'
   const powerShell = join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const code = [
@@ -140,8 +139,29 @@ async function protectWindows(input: Buffer, operation: DpapiOperation): Promise
   })
 }
 
-export function createCredentialStore(dataDir: string, protect: Protect = protectWindows): WeiboCredentialStore {
-  const file = join(dataDir, 'weibo.cookies.dpapi')
+function systemProtector(dataDir: string, file: string): ProtectCredential {
+  if (process.platform === 'win32') return protectWindows
+
+  const profile = createHash('sha256').update(dataDir).digest('hex')
+  const keyStore = process.platform === 'darwin' ? createMacKeyStore(profile)
+    : process.platform === 'linux' ? createLinuxKeyStore(profile) : undefined
+  if (!keyStore) return async () => { throw new CredentialStorageError('当前系统暂不支持保存微博 Cookie') }
+
+  return createKeyProtector(keyStore, profile, async () => {
+    try {
+      await access(file)
+      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true
+      throw error
+    }
+  })
+}
+
+export function createCredentialStore(dataDirectory: string, customProtector?: ProtectCredential): WeiboCredentialStore {
+  const dataDir = resolve(dataDirectory)
+  const file = join(dataDir, process.platform === 'win32' ? 'weibo.cookies.dpapi' : 'weibo.cookies.aes256')
+  const protect = customProtector ?? systemProtector(dataDir, file)
   return {
     async load() {
       let encrypted
@@ -149,19 +169,29 @@ export function createCredentialStore(dataDir: string, protect: Protect = protec
         encrypted = await readFile(file)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-        throw error
+        throw new CredentialStorageError('无法读取已保存的微博 Cookie')
       }
-      return JSON.parse((await protect(encrypted, 'Unprotect')).toString('utf8'))
+      try {
+        return JSON.parse((await protect(encrypted, 'Unprotect')).toString('utf8'))
+      } catch (error) {
+        if (error instanceof CredentialStorageError) throw error
+        throw new CredentialStorageError('无法读取系统凭据，请解锁凭据存储后重试')
+      }
     },
     async save(value) {
-      const encrypted = await protect(Buffer.from(JSON.stringify(value), 'utf8'), 'Protect')
-      const temporary = join(dataDir, `weibo.cookies.${randomUUID()}.tmp`)
-      await mkdir(dataDir, { recursive: true })
       try {
-        await writeFile(temporary, encrypted, { flag: 'wx', mode: 0o600 })
-        await rename(temporary, file)
-      } finally {
-        await rm(temporary, { force: true })
+        const encrypted = await protect(Buffer.from(JSON.stringify(value), 'utf8'), 'Protect')
+        const temporary = join(dataDir, `weibo.cookies.${randomUUID()}.tmp`)
+        await mkdir(dataDir, { recursive: true })
+        try {
+          await writeFile(temporary, encrypted, { flag: 'wx', mode: 0o600 })
+          await rename(temporary, file)
+        } finally {
+          await rm(temporary, { force: true })
+        }
+      } catch (error) {
+        if (error instanceof CredentialStorageError) throw error
+        throw new CredentialStorageError('无法保存微博 Cookie，请检查系统凭据存储和稳部落数据目录')
       }
     },
     clear() { return rm(file, { force: true }) },
@@ -260,14 +290,28 @@ async function launchBrowser() {
   const { chromium } = await import('playwright').catch(() => {
     throw new WeiboAuthError('BROWSER_UNAVAILABLE', '微博登录所需的 Playwright 未安装，请重新安装稳部落')
   })
-  for (const channel of process.platform === 'win32' ? ['msedge', 'chrome', undefined] : ['chrome', undefined]) {
+  const headful: import('playwright').LaunchOptions = { headless: false, timeout: 15_000 }
+  const channels = process.platform === 'win32' ? ['msedge', 'chrome'] : ['chrome', 'msedge']
+  const browsers: import('playwright').LaunchOptions[] = channels.map(channel => ({ ...headful, channel }))
+  if (process.platform === 'linux') {
+    const executables = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/local/bin/chromium', '/snap/bin/chromium']
+    for (const executablePath of executables) {
+      if (await access(executablePath, constants.X_OK).then(() => true, () => false)) {
+        browsers.push({ ...headful, executablePath })
+      }
+    }
+  }
+  browsers.push(headful)
+  for (const options of browsers) {
     try {
-      return await chromium.launch({ channel, headless: false, timeout: 15_000 })
+      return await chromium.launch(options)
     } catch {
       // Try the next locally available browser.
     }
   }
-  throw new WeiboAuthError('BROWSER_UNAVAILABLE', '无法打开浏览器，请安装 Microsoft Edge 或 Google Chrome 后重试')
+  throw new WeiboAuthError('BROWSER_UNAVAILABLE', process.platform === 'linux'
+    ? '无法在 Linux 桌面打开浏览器，请安装 Google Chrome、Microsoft Edge 或 Chromium 后重试'
+    : '无法打开浏览器，请安装 Microsoft Edge 或 Google Chrome 后重试')
 }
 
 const openWeiboLogin: Login = async ({ signal, report, verify, includeDesktop }) => {
@@ -349,7 +393,9 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
       } catch (error) {
         if (generation === revision && !service.signal.aborted) {
           st = ''
-          state = error instanceof WeiboAuthError && error.code === 'LOGIN_REQUIRED' ? noAccount : { ...unavailable, uid: credential?.uid }
+          state = error instanceof WeiboAuthError && error.code === 'LOGIN_REQUIRED' ? noAccount
+            : error instanceof CredentialStorageError ? { state: 'unavailable', uid: credential?.uid, message: error.message }
+              : { ...unavailable, uid: credential?.uid }
         }
       }
       return status()
@@ -392,7 +438,8 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
         }
       } catch (error) {
         if (generation === revision && !signal.aborted) {
-          const message = error instanceof WeiboAuthError ? error.message : '微博登录未完成，请重新打开登录窗口'
+          const message = error instanceof WeiboAuthError || error instanceof CredentialStorageError
+            ? error.message : '微博登录未完成，请重新打开登录窗口'
           state = previous.state === 'authenticated' ? { ...previous, message } : { ...noAccount, message }
         }
       } finally {

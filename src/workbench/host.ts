@@ -200,7 +200,10 @@ export function createRoute(service: WorkbenchService, authorize: Context['conne
 }
 
 export function apply(ctx: Context, config: { dataDir?: string } = {}) {
-  const base = process.env.LOCALAPPDATA || process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
+  const xdgDataHome = process.env.XDG_DATA_HOME
+  const base = process.platform === 'win32' ? process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+    : process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
+      : xdgDataHome && isAbsolute(xdgDataHome) ? xdgDataHome : join(homedir(), '.local', 'share')
   const dataDir = config.dataDir ?? join(base, 'stablog')
   if (!isAbsolute(dataDir)) throw new Error('稳部落数据目录必须为绝对路径')
   const service = new WorkbenchService(dataDir)

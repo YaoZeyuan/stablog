@@ -3,7 +3,7 @@ import http from '../../library/http'
 import md5 from 'md5'
 import url from 'url'
 import _ from 'lodash'
-import fs from 'fs-extra'
+import fs from 'node:fs'
 import path from 'path'
 import decodeHtml from 'decode-html'
 import PathConfig from '../../config/path'
@@ -56,7 +56,7 @@ class GenerateBase extends Base {
       PathConfig.imgCachePath, this.htmlCacheHtmlPath, this.htmlCacheCssPath,
       this.htmlCacheFontPath, this.htmlCacheImgPath,
     ]) {
-      fs.ensureDirSync(directory)
+      fs.mkdirSync(directory, { recursive: true })
     }
   }
 

@@ -6,7 +6,10 @@ on:
 
 jobs:
   test:
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -18,4 +21,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
+        if: runner.os != 'Linux'
+      - name: Test Linux with an isolated desktop keyring
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-tools gnome-keyring dbus-daemon
+          export XDG_DATA_HOME="$RUNNER_TEMP/stablog-test-secrets/data"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/stablog-test-secrets/runtime"
+          install -d -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euc '
+            printf %s stablog-test-keyring | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            STABLOG_TEST_LINUX_SECRET_SERVICE=1 pnpm test
+          '
       - run: npm pack --dry-run
