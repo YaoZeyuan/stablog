@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>稳部落</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">稳</span>
+        <div>
+          <h1>稳部落</h1>
+          <p>微博备份工作台</p>
+        </div>
+      </div>
+      <div class="login">
+        <span id="auth-state" class="auth-state">正在检查登录状态</span>
+        <button type="button" id="login">登录微博</button>
+        <button type="button" id="check-login" class="secondary" hidden>重查登录</button>
+        <button type="button" id="logout" class="secondary" hidden>退出登录</button>
+      </div>
+    </header>
+
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+
+    <nav aria-label="工作台">
+      <button type="button" data-view="jobs" aria-current="page">备份任务</button>
+      <button type="button" data-view="archives">本地档案</button>
+      <button type="button" data-view="logs">运行日志</button>
+    </nav>
+
+    <section id="view-jobs" class="workspace">
+      <form id="new-job" class="panel settings">
+        <h2>创建任务</h2>
+        <label class="field">
+          <span>微博 UID</span>
+          <textarea name="uids" rows="3" placeholder="多个 UID 用换行分隔" required></textarea>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="offline"><span>使用已有备份生成 HTML</span>
+        </label>
+        <fieldset id="fetch-settings">
+          <legend>抓取页码</legend>
+          <div class="fields two">
+            <label class="field"><span>起始页</span><input type="number" name="fromPage" min="1" max="10000" value="1"></label>
+            <label class="field"><span>结束页</span><input type="number" name="toPage" min="1" max="10000" placeholder="最后一页"></label>
+          </div>
+          <label class="check"><input type="checkbox" name="onlyRetry"><span>只补抓失败项</span></label>
+        </fieldset>
+        <details class="options">
+          <summary>HTML 输出设置</summary>
+          <div class="fields two">
+            <label class="field"><span>起始日期</span><input type="date" name="outputFrom"></label>
+            <label class="field"><span>结束日期</span><input type="date" name="outputTo"></label>
+            <label class="field">
+              <span>每卷范围</span>
+              <select name="split">
+                <option value="single">默认分卷</option>
+                <option value="year">按年</option>
+                <option value="month">按月</option>
+                <option value="count">按条数</option>
+              </select>
+            </label>
+            <label id="split-count-field" class="field" hidden>
+              <span>每卷条数</span><input type="number" name="splitCount" min="1" max="5000" value="1000">
+            </label>
+            <label class="field">
+              <span>图片</span>
+              <select name="images">
+                <option value="default">标准</option><option value="hd">高清</option>
+                <option value="raw">原图</option><option value="none">无图</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>同日排序</span>
+              <select name="order"><option value="desc">从新到旧</option><option value="asc">从旧到新</option></select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创</span></label>
+          <label class="check"><input type="checkbox" name="onlyArticle"><span>仅文章</span></label>
+        </details>
+        <button type="submit" id="create-job">创建备份任务</button>
+      </form>
+
+      <section class="panel" aria-labelledby="job-heading">
+        <div class="panel-heading"><h2 id="job-heading">任务进度</h2><span id="job-count"></span></div>
+        <div id="job-list"><p class="empty">正在读取任务</p></div>
+      </section>
+    </section>
+
+    <section id="view-archives" class="panel" aria-labelledby="archive-heading" hidden>
+      <div class="panel-heading">
+        <h2 id="archive-heading">本地档案</h2>
+      </div>
+      <div class="archive-toolbar">
+        <label class="field">
+          <span>微博账号</span>
+          <select id="archive-user"><option value="">正在读取账号</option></select>
+        </label>
+      </div>
+      <div id="archive-list"></div>
+      <div class="archive-paging">
+        <button type="button" id="previous-posts" class="secondary" disabled>上一页</button>
+        <span id="archive-count"></span>
+        <button type="button" id="next-posts" class="secondary" disabled>下一页</button>
+      </div>
+    </section>
+
+    <section id="view-logs" class="panel" aria-labelledby="log-heading" hidden>
+      <div class="panel-heading"><h2 id="log-heading">运行日志</h2><button type="button" id="refresh-log" class="secondary">刷新</button></div>
+      <pre id="log">暂无日志</pre>
+    </section>
+  </main>
+</body>
+</html>

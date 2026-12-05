@@ -1,64 +1,22 @@
-import axios, { AxiosRequestConfig } from 'axios'
-import RequestConfig from '~/src/config/request'
-import logger from '~/src/library/logger'
-import request from 'request-promise'
-import _ from 'lodash'
+import type { AxiosRequestConfig } from 'axios'
 
-// 创建axios实例
-const http = axios.create({
-  timeout: RequestConfig.timeoutMs,
-  headers: {
-    // 加上ua
-    'User-Agent': RequestConfig.ua,
-    cookie: RequestConfig.cookie,
-  },
-})
-
-// @ts-ignore
-// http.defaults.jar = cookieJar
 class Http {
-  /**
-   * 封装get方法
-   * @param url
-   * @param config
-   */
+  private static workbenchTransport?: (url: string, config: AxiosRequestConfig) => Promise<any>
+
+  static setWorkbenchTransport(transport: (url: string, config: AxiosRequestConfig) => Promise<any>) {
+    Http.workbenchTransport = transport
+  }
+
   static async get(url: string, config: AxiosRequestConfig = {}) {
-    // 请求失败自动抛出异常
-    const response = await http
-      .get(
-        url,
-        // @ts-ignore
-        {
-          // @ts-ignore
-          ...config,
-          headers: {
-            // 加上ua
-            'user-agent': RequestConfig.ua,
-            cookie: RequestConfig.cookie,
-            ...config.headers,
-          },
-        },
-      )
-    const record = response?.['data'] ?? {}
-    return record
+    if (!Http.workbenchTransport) throw new Error('稳部落网络服务尚未启动')
+    return Http.workbenchTransport(url, config)
   }
 
-  /**
-   * axios封装的arraybuffer由于使用了stream, 重复次数多了之后会出现stream卡死的情况, 且不可恢复
-   * 因此改用request封装图片下载请求
-   * @param url
-   */
-  static async downloadImg(url: string): Promise<request.RequestPromise> {
-    return await request({
-      url,
-      method: 'get',
-      // 数据以二进制形式返回
-      encoding: null,
-      timeout: RequestConfig.timeoutMs,
-    })
+  static async downloadImg(url: string): Promise<Buffer> {
+    const response = await fetch(url, { signal: AbortSignal.timeout(15000) })
+    if (!response.ok) throw new Error(`图片下载失败（HTTP ${response.status}）`)
+    return Buffer.from(await response.arrayBuffer())
   }
-
-  static rawClient = http
 }
 
 export default Http

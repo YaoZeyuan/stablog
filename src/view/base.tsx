@@ -1,11 +1,11 @@
 import React from 'react'
 import ReactDomServer from 'react-dom/server'
-import TypeWeibo, { TypeWeiboListByDay } from '~/src/type/namespace/weibo'
-import CommonUtil from '~/src/library/util/common'
+import TypeWeibo, { TypeWeiboListByDay } from '../type/namespace/weibo'
+import CommonUtil from '../library/util/common'
 import dayjs from 'dayjs'
 import _ from 'lodash'
-import DATE_FORMAT from '~/src/constant/date_format'
-import Logger from '~/src/library/logger'
+import DATE_FORMAT from '../constant/date_format'
+import Logger from '../library/logger'
 
 class CommentCompontent extends React.Component<
   {
@@ -67,9 +67,10 @@ class Base {
 
   static generatePageElement(title: string, contentElementList: Array<React.ReactElement<any>>) {
     return (
-      <html xmlns="http://www.w3.org/1999/xhtml">
+      <html lang="zh-CN">
         <head>
           <meta charSet="utf-8" />
+          <meta httpEquiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'" />
           <title>{title}</title>
           <link rel="stylesheet" type="text/css" href="../css/normalize.css" />
           <link rel="stylesheet" type="text/css" href="../css/markdown.css" />

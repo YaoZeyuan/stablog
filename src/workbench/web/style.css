@@ -1,0 +1,171 @@
+:root {
+  color-scheme: light dark;
+  --page: #f4f6f5;
+  --card: #fff;
+  --text: #192521;
+  --muted: #54665f;
+  --line: #dce4df;
+  --accent: #186a52;
+  --accent-hover: #105540;
+  --accent-text: #fff;
+  --soft: #e4f1eb;
+  --error: #8f3126;
+  --error-bg: #fff1ed;
+  font: 15px/1.55 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #141b18;
+    --card: #1c2621;
+    --text: #e7eee9;
+    --muted: #acbbb3;
+    --line: #35463e;
+    --accent: #8ed6b8;
+    --accent-hover: #a9e2ca;
+    --accent-text: #102c20;
+    --soft: #233d31;
+    --error: #ffc2b3;
+    --error-bg: #542c28;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; min-width: 248px; background: var(--page); color: var(--text) }
+main { width: min(100%, 76rem); margin: auto; padding: clamp(14px, 3vw, 28px) }
+
+.masthead, .brand, .login, .panel-heading, .archive-toolbar, .archive-paging, .job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.masthead, .panel-heading, .archive-toolbar, .archive-paging { justify-content: space-between }
+.masthead { margin-bottom: 17px }
+.brand { flex-wrap: nowrap; gap: 11px }
+.brand-mark {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 22px;
+  font-weight: 700;
+}
+h1 { margin: 0; font-size: 24px; line-height: 1.18 }
+h2 { margin: 0; font-size: 17px; font-weight: 650 }
+.brand p { margin: 3px 0 0; font-size: 13px; color: var(--muted); line-height: 1.2 }
+.auth-state { color: var(--muted); overflow-wrap: anywhere }
+.auth-state[data-state="authenticated"] { color: var(--accent) }
+
+nav { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin-bottom: 18px }
+button {
+  padding: 7px 12px;
+  min-height: 35px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font: inherit;
+  line-height: 1.25;
+  cursor: pointer;
+}
+button:hover:not([disabled]) { background: var(--accent-hover) }
+button[disabled] { cursor: default; opacity: .55 }
+button.secondary, nav button { color: var(--text); background: transparent }
+button.secondary { border-color: var(--line) }
+button.secondary:hover:not([disabled]), nav button:hover:not([disabled]) { background: var(--soft) }
+nav button {
+  min-height: 38px;
+  padding-inline: clamp(8px, 2vw, 16px);
+  border-radius: 6px 6px 0 0;
+  border-bottom-width: 2px;
+  color: var(--muted);
+}
+nav button[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 650 }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.workspace { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: 16px; align-items: start }
+.panel { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 16px }
+.panel-heading { margin-bottom: 11px; min-height: 28px }
+.panel-heading > span, .archive-paging > span { font-size: 13px; color: var(--muted) }
+.settings { display: grid; gap: 12px }
+.field { display: grid; min-width: 0; gap: 4px; font-size: 13px }
+.field > span, legend { color: var(--muted); font-weight: 600 }
+.check { display: flex; align-items: flex-start; gap: 7px; margin-block: 6px; font-size: 13px }
+.check input { margin: 4px 0 0; accent-color: var(--accent) }
+.field :is(input, textarea, select) {
+  width: 100%;
+  padding: 6px 8px;
+  min-height: 34px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+}
+textarea { resize: vertical }
+fieldset, .options {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 0;
+  padding: 9px;
+}
+fieldset[disabled] { opacity: .55 }
+legend { padding-inline: 4px; font-size: 13px }
+.options { padding: 8px 10px }
+.options summary { cursor: pointer; font-size: 13px; font-weight: 600 }
+.options[open] summary { margin-bottom: 9px }
+.fields { display: grid; gap: 8px }
+.fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+
+#notice { margin: 0 0 12px; padding: 9px 13px; background: var(--soft); border-radius: 8px; overflow-wrap: anywhere }
+#notice[data-error="true"], .job-error { color: var(--error); background: var(--error-bg) }
+.empty { margin: 13px 0 2px; color: var(--muted) }
+.job { padding-block: 12px; border-top: 1px solid var(--line) }
+.job:last-child { padding-bottom: 1px }
+.job-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 14px }
+.job-title h3 { min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere }
+.job-status { font-size: 13px; color: var(--accent) }
+.job-targets { list-style: none; margin: 7px 0; padding: 0; color: var(--muted); font-size: 13px }
+.job-targets li { display: grid; gap: 3px; padding-block: 2px }
+progress { width: 100%; height: 6px; accent-color: var(--accent) }
+.job-error { margin-block: 8px; padding: 6px 8px; border-radius: 5px; font-size: 13px; overflow-wrap: anywhere }
+.job-actions { margin-top: 8px; gap: 6px }
+.job-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left }
+.archive-toolbar .field { flex: 1 1 180px }
+.archive-toolbar { align-items: end; padding-bottom: 10px }
+.archive-post { padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere }
+.archive-post p { margin: 3px 0; white-space: pre-wrap }
+.archive-post time { font-size: 12px; color: var(--muted) }
+.archive-paging { justify-content: flex-start; margin-top: 8px }
+#log {
+  min-height: 7em;
+  max-height: 65vh;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  border-radius: 7px;
+  background: var(--page);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.6 "Cascadia Mono", ui-monospace, monospace;
+}
+
+@media (max-width: 660px) {
+  .workspace { grid-template-columns: 1fr }
+  .masthead { align-items: flex-start; flex-direction: column }
+  .panel { padding: 12px }
+}
+
+@media (max-width: 315px) {
+  .fields.two { grid-template-columns: minmax(0, 1fr) }
+}

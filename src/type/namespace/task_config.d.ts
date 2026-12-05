@@ -46,14 +46,6 @@ declare namespace TaskConfig {
      */
     isSkipFetch: boolean
     /**
-     * 是否跳过pdf输出阶段
-     */
-    isSkipGeneratePdf: boolean
-    /**
-     * 是否重新生成将html转为pdf的图片
-     */
-    isRegenerateHtml2PdfImage: boolean
-    /**
      * 是否只看微博文章(微博文章一定是原创, 转发微博不算原创)
      */
     isOnlyArticle: boolean
@@ -73,3 +65,4 @@ declare namespace TaskConfig {
 }
 
 export default TaskConfig
+export type BackupTaskConfig = TaskConfig.Customer

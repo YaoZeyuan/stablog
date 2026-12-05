@@ -1,7 +1,7 @@
-import logger from '~/src/library/logger'
+import logger from '../logger'
 import fs from 'fs'
-import PathConfig from '~/src/config/path'
-import TypeConfig from '~/src/type/namespace/config'
+import PathConfig from '../../config/path'
+import TypeConfig from '../../type/namespace/config'
 class Common {
   static promiseList: Array<Promise<any>> = []
   // 并发数限制到10即可

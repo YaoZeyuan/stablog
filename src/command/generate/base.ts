@@ -1,51 +1,34 @@
-import Base from '~/src/command/base'
-import http from '~/src/library/http'
+import Base from '../base'
+import http from '../../library/http'
 import md5 from 'md5'
 import url from 'url'
 import _ from 'lodash'
-import fs from 'fs'
+import fs from 'fs-extra'
 import path from 'path'
-import shelljs from 'shelljs'
 import decodeHtml from 'decode-html'
-import PathConfig from '~/src/config/path'
-import DATE_FORMAT from '~/src/constant/date_format'
-import CommonUtil from '~/src/library/util/common'
-import logger from '~/src/library/logger'
-import StringUtil from '~/src/library/util/string'
-import TypeTaskConfig from '~/src/type/namespace/task_config'
+import PathConfig from '../../config/path'
+import CommonUtil from '../../library/util/common'
+import logger from '../../library/logger'
+import StringUtil from '../../library/util/string'
+import TypeTaskConfig from '../../type/namespace/task_config'
 
 class GenerateBase extends Base {
   imageQuilty: TypeTaskConfig.imageQuilty = 'hd'
 
   imgUriPool: Set<string> = new Set()
 
-  bookname = ''
-
-  /**
-   * 作者uid, 根据uid在图片池中生成pdf预览图片
-   */
-  currentAuthorUid = ''
+  protected workingDirectory?: string
+  protected signal?: AbortSignal
 
   get htmlCachePath() {
-    return path.resolve(PathConfig.htmlCachePath, this.bookname)
+    if (this.workingDirectory === undefined) {
+      throw new Error('HTML 归档工作目录未初始化')
+    }
+    return this.workingDirectory
   }
   get htmlCacheHtmlPath() {
     return path.resolve(this.htmlCachePath, 'html')
   }
-  get htmlCachePdfPath() {
-    return path.resolve(this.htmlCachePath, 'pdf')
-  }
-
-  // 用于生成pdf的图片应该放在公共图片库中, 以方便缓存, 避免每次重新生成
-  get html2ImageCache_ImagePath() {
-    return path.resolve(PathConfig.imgCachePath, 'pdf_resource', this.currentAuthorUid, 'html2image')
-  }
-
-  // 用于生成pdf的html应该和html同一层级
-  get html2ImageCache_HtmlPath() {
-    return path.resolve(this.htmlCachePath, 'html_to_pdf')
-  }
-
   get htmlCacheCssPath() {
     return path.resolve(this.htmlCachePath, 'css')
   }
@@ -58,10 +41,6 @@ class GenerateBase extends Base {
     return path.resolve(this.htmlCachePath, 'image')
   }
 
-  get htmlOutputPath() {
-    return path.resolve(PathConfig.htmlOutputPath, this.bookname)
-  }
-
   static get signature() {
     return `
         Generate:Base
@@ -72,38 +51,13 @@ class GenerateBase extends Base {
     return '生成电子书'
   }
 
-  /**
-   * 重置html2pdf的图片缓存文件夹
-   */
-  resetHtml2pdfImageCache() {
-    this.log(`重置html2pdf的图片缓存文件夹`)
-    shelljs.rm('-rf', this.html2ImageCache_ImagePath)
-    shelljs.mkdir('-p', this.html2ImageCache_ImagePath)
-  }
-
-  // 初始化静态资源(电子书 & html目录)
-  initStaticRecource() {
-    this.log(`删除旧目录`)
-    this.log(`删除旧html资源目录:${this.htmlCachePath}`)
-    shelljs.rm('-rf', this.htmlCachePath)
-    this.log(`旧html资源目录删除完毕`)
-    this.log(`删除旧html输出目录:${this.htmlOutputPath}`)
-    shelljs.rm('-rf', this.htmlOutputPath)
-    this.log(`旧html输出目录删除完毕`)
-
-    this.log(`创建电子书:${this.bookname}对应文件夹`)
-
-    shelljs.mkdir('-p', PathConfig.imgCachePath)
-    shelljs.mkdir('-p', this.htmlCachePath)
-    shelljs.mkdir('-p', this.htmlCacheHtmlPath)
-    shelljs.mkdir('-p', this.htmlCacheCssPath)
-    shelljs.mkdir('-p', this.htmlCacheFontPath)
-    shelljs.mkdir('-p', this.htmlCacheImgPath)
-    shelljs.mkdir('-p', this.htmlCachePdfPath)
-    shelljs.mkdir('-p', this.html2ImageCache_ImagePath)
-    shelljs.mkdir('-p', this.html2ImageCache_HtmlPath)
-    shelljs.mkdir('-p', this.htmlOutputPath)
-    this.log(`电子书:${this.bookname}对应文件夹创建完毕`)
+  protected prepareHtmlResources() {
+    for (const directory of [
+      PathConfig.imgCachePath, this.htmlCacheHtmlPath, this.htmlCacheCssPath,
+      this.htmlCacheFontPath, this.htmlCacheImgPath,
+    ]) {
+      fs.ensureDirSync(directory)
+    }
   }
 
   processContent(content: string) {
@@ -195,8 +149,14 @@ class GenerateBase extends Base {
   async downloadImg() {
     let index = 0
     for (let src of this.imgUriPool) {
+      if (this.signal?.aborted) {
+        break
+      }
       index++
       let filename = this.getImgName(src)
+      if (!filename) {
+        continue
+      }
       let cacheUri = path.resolve(PathConfig.imgCachePath, filename)
       // 检查缓存中是否有该文件
       if (fs.existsSync(cacheUri)) {
@@ -210,6 +170,7 @@ class GenerateBase extends Base {
     }
     this.log(`清空任务队列`)
     await CommonUtil.asyncAppendPromiseWithDebounce(this.emptyPromiseFunction(), true)
+    this.signal?.throwIfAborted()
     this.log(`所有图片下载完毕`)
   }
 
@@ -237,6 +198,7 @@ class GenerateBase extends Base {
   async asyncCopyImgToCache(imgCachePath: string) {
     let index = 0
     for (let src of this.imgUriPool) {
+      this.signal?.throwIfAborted()
       index++
       let filename = this.getImgName(src)
       // 避免文件名不存在的情况
@@ -300,12 +262,6 @@ class GenerateBase extends Base {
     this.copyStaticResource()
     this.log(`静态资源复制完毕`)
   }
-  async asyncCopyToDist() {
-    this.log(`将输出电子书复制到结果目录中`)
-    shelljs.cp('-r', path.resolve(this.htmlCachePath, './*'), path.resolve(this.htmlOutputPath))
-    this.log(`电子书复制完毕`)
-  }
-
   /**
    * 根据图片地址生成图片名
    * @param src
