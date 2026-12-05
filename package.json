@@ -1,6 +1,6 @@
 {
   "name": "stablog-4-weibo",
-  "version": "4.0.0-beta.1",
+  "version": "4.0.0",
   "description": "稳部落 · 在 DSH 中备份微博并生成 HTML 电子书",
   "repository": {
     "type": "git",
