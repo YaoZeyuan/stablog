@@ -2,6 +2,8 @@
 
 稳部落是 DeepSeek Harness（DSH）插件，用于备份微博、浏览本地归档和生成离线 HTML 电子书。
 
+[安装与登录](website/guide/install.md) · [备份微博](website/guide/backup.md) · [浏览档案与导出](website/guide/archive.md) · [常见问题](website/guide/faq.md)
+
 ## 安装
 
 在 DSH 新建「标准」会话，复制下面整段提示词并发送。若会话未提供 `plugin_manager`，可以换到「创造」会话再试。
@@ -60,6 +62,16 @@ npm pack
 ```
 
 仓库根目录就是插件包。开发和验收使用 Node 26。TypeScript 通过 `tsc` 编译，`npm pack` 会构建宿主、工作台和 HTML 模板，并将结果与 Cordis 注册清单打包。DSH 安装时解析 npm 依赖，`better-sqlite3` 的 Windows、macOS 和 Linux 预编译绑定随包分发。
+
+### 官方文档站
+
+官网源码在 `website/`。修改 `website/guide/` 下的 Markdown 即可更新对应的站点页面，首页使用独立的 Vue 组件。安装仓库依赖后，在仓库根目录运行：
+
+```sh
+pnpm docs:dev
+```
+
+`pnpm docs:build` 生成静态站点到 `website/.vitepress/dist/`，`pnpm docs:preview` 可在本机预览构建结果。
 
 ## 发布
 

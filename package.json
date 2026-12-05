@@ -35,6 +35,9 @@
   },
   "scripts": {
     "build": "node script/build.cjs",
+    "docs:dev": "pnpm --dir website run dev",
+    "docs:build": "pnpm --dir website run build",
+    "docs:preview": "pnpm --dir website run preview",
     "test": "npm run build && node --test test/workbench/*.test.mjs",
     "prepack": "npm run build",
     "publish-beta": "node script/publish-beta.mjs",
