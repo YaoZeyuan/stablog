@@ -28,6 +28,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
 
   const database = new Database(join(dataDir, 'stablog.sqlite'))
   const user = { id: '42', screen_name: '合成账号' }
+  const unknownUid = '43'
   const timestamp = 1735689600
   try {
     database.transaction(() => {
@@ -41,10 +42,16 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
 
   const created = await fetchApi('/api/jobs', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ configList: [{ uid: user.id }], imageQuilty: 'none', isSkipFetch: true }),
+    body: JSON.stringify({
+      configList: [{ uid: `https://m.weibo.cn/profile/${user.id}?source=fixture` }, { uid: user.id }, { uid: unknownUid }],
+      imageQuilty: 'none', isSkipFetch: true,
+    }),
   })
   assert.equal(created.status, 201)
-  const { id } = await created.json()
+  const { id, targets } = await created.json()
+  assert.deepEqual(targets.map(({ uid, screenName }) => [uid, screenName]), [
+    [user.id, user.screen_name], [unknownUid, undefined],
+  ])
   let job
   for (let attempt = 0; attempt < 60; attempt++) {
     const { jobs } = await (await fetchApi('/api/state')).json()
@@ -53,6 +60,9 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
     await delay(100)
   }
   assert.equal(job?.status, 'complete', job?.error)
+  assert.deepEqual(job.targets.map(({ uid, screenName }) => [uid, screenName]), [
+    [user.id, user.screen_name], [unknownUid, undefined],
+  ])
   assert.equal(job.artifacts.length, 1)
   const artifact = job.artifacts[0]
   const download = await fetchApi(`/api/artifacts/${job.id}/${artifact.id}`)
@@ -68,5 +78,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const state = await (await fetch(new URL('/api/state', restarted), {
     headers: { 'x-stablog-session': restarted.hash.slice(1) },
   })).json()
-  assert.equal(state.jobs.find(candidate => candidate.id === id)?.status, 'complete')
+  const restored = state.jobs.find(candidate => candidate.id === id)
+  assert.equal(restored?.status, 'complete')
+  assert.equal(restored.targets[0].screenName, user.screen_name)
 })

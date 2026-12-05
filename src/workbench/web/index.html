@@ -20,7 +20,7 @@
       <div class="login">
         <span id="auth-state" class="auth-state">正在检查登录状态</span>
         <button type="button" id="login">登录微博</button>
-        <button type="button" id="check-login" class="secondary" hidden>重查登录</button>
+        <button type="button" id="check-login" class="secondary" hidden>检查登录</button>
         <button type="button" id="logout" class="secondary" hidden>退出登录</button>
       </div>
     </header>
@@ -37,8 +37,8 @@
       <form id="new-job" class="panel settings">
         <h2>创建任务</h2>
         <label class="field">
-          <span>微博 UID</span>
-          <textarea name="uids" rows="3" placeholder="多个 UID 用换行分隔" required></textarea>
+          <span>微博主页链接或 UID</span>
+          <textarea name="targets" rows="3" placeholder="粘贴微博主页链接或输入数字 UID，每行一项" required></textarea>
         </label>
         <label class="check">
           <input type="checkbox" name="offline"><span>使用已有备份生成 HTML</span>
@@ -107,6 +107,12 @@
         <button type="button" id="previous-posts" class="secondary" disabled>上一页</button>
         <span id="archive-count"></span>
         <button type="button" id="next-posts" class="secondary" disabled>下一页</button>
+        <form id="archive-page-form" class="archive-page-form" novalidate>
+          <label for="archive-page">页码</label>
+          <input type="number" id="archive-page" value="1" min="1" step="1" aria-describedby="archive-page-count" disabled>
+          <span id="archive-page-count"></span>
+          <button type="submit" id="archive-jump" class="secondary" disabled>跳转</button>
+        </form>
       </div>
     </section>
 
@@ -115,5 +121,12 @@
       <pre id="log">暂无日志</pre>
     </section>
   </main>
+  <dialog id="login-check-dialog" aria-labelledby="login-check-heading" aria-describedby="login-check-message">
+    <h2 id="login-check-heading">登录检查结果</h2>
+    <p id="login-check-message"></p>
+    <div class="dialog-actions">
+      <button type="button" id="close-login-check" autofocus>确定</button>
+    </div>
+  </dialog>
 </body>
 </html>

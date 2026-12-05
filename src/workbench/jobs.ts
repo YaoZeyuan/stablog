@@ -28,6 +28,7 @@ type BackupTargetRow = {
   last_offset: number | null
   pages_committed: number
 }
+type BackupTargetWithUser = BackupTargetRow & { screen_name: string | null }
 type AuthSnapshot = { state: string; uid?: string }
 type JobOptions = {
   knex: Knex
@@ -128,9 +129,10 @@ function marker(post: { mid?: string | number; id?: string | number }) {
   return String(post.mid || post.id || '')
 }
 
-function serializeTarget(target: BackupTargetRow) {
+function serializeTarget(target: BackupTargetWithUser) {
   return {
     uid: target.uid,
+    screenName: target.screen_name?.trim() || undefined,
     stage: target.stage,
     nextPage: target.next_page,
     endPage: target.end_page,
@@ -160,7 +162,17 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
 
   async function snapshot(job: BackupJobRow, database = knex) {
     const [targets, artifacts, pending] = await Promise.all([
-      database(TARGETS).where({ job_id: job.id }).orderBy('sequence'),
+      database<BackupTargetWithUser>(TARGETS)
+        .select(`${TARGETS}.*`, database.raw(`
+          CASE WHEN json_valid(total_user.raw_json) THEN
+            CASE WHEN json_type(total_user.raw_json, '$.screen_name') = 'text'
+              THEN json_extract(total_user.raw_json, '$.screen_name')
+            END
+          END AS screen_name
+        `))
+        .leftJoin('total_user', 'total_user.author_uid', `${TARGETS}.uid`)
+        .where(`${TARGETS}.job_id`, job.id)
+        .orderBy(`${TARGETS}.sequence`),
       database(ARTIFACTS).select('id', 'filename').where({ job_id: job.id }).orderBy('id'),
       database('fetch_error_record').count({ count: '*' }).whereIn('author_uid',
         database(TARGETS).select('uid').where({ job_id: job.id })),

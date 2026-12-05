@@ -7,8 +7,10 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { createWeiboAuth, isWeiboEndpoint } from './auth.js'
+import { createArchivePreview } from './archive-preview.js'
 import { renderHtml } from './html.js'
 import { createJobs } from './jobs.js'
+import { resolveWeiboTargets } from './weibo-targets.js'
 
 const require = createRequire(import.meta.url)
 const directory = fileURLToPath(new URL('../', import.meta.url))
@@ -109,6 +111,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   try {
     const config = require('../config/path.js').default
     await Promise.all(config.allPathList.map((path: string) => mkdir(path, { recursive: true })))
+    const preview = createArchivePreview(config.resourcePath, config.imgCachePath, session)
     const http = require('../library/http/index.js').default as typeof import('../library/http/index.js').default
     const Fetcher = require('../command/fetch/customer.js').default as typeof import('../command/fetch/customer.js').default
     const accounts = require('../model/mblog_user.js').default as typeof import('../model/mblog_user.js').default
@@ -159,10 +162,11 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
-            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'",
+            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'",
           })
           return response.end(await readFile(new URL(file, web)))
         }
+        if (await preview.serve(path, request, response)) return
         if (!hasSession(request, session) || request.headers['sec-fetch-site'] === 'cross-site') {
           throw new HttpError(403, '请通过 DSH 打开稳部落')
         }
@@ -178,7 +182,10 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         if (method === 'POST' && path === '/api/logout') return json(response, await auth.logout())
 
-        if (method === 'POST' && path === '/api/jobs') return json(response, await jobs.create(await readJson(request)), 201)
+        if (method === 'POST' && path === '/api/jobs') {
+          const task = await resolveWeiboTargets(await readJson(request), auth)
+          return json(response, await jobs.create(task), 201)
+        }
         const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause)$/.exec(path)
         if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))
         const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)
@@ -190,14 +197,16 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
 
         if (method === 'GET' && path === '/api/archives') return json(response, { users: await accounts.asyncGetUserList() })
         if (method === 'GET' && path === '/api/log') return json(response, { text: await logTail(config.runtimeLogUri) })
-        const archive = /^\/api\/archives\/(\d{1,24})$/.exec(path)
+        const archive = /^\/api\/archives\/(\d{1,24})(\/preview)?$/.exec(path)
         if (archive && method === 'GET') {
           const limit = integer(url.searchParams.get('limit'), 30, 1, 100)
           const offset = integer(url.searchParams.get('offset'), 0, 0, 10000000)
           const filter = knex('total_mblog').where('author_uid', archive[1])
           const total = await filter.clone().count({ total: '*' }).first()
           const rows = await filter.clone().select('raw_json').orderBy('post_publish_at', 'desc').orderBy('id', 'desc').limit(limit).offset(offset)
-          return json(response, { posts: rows.map(row => JSON.parse(row.raw_json)), total: Number(total?.total ?? 0) })
+          const posts = rows.map(row => JSON.parse(row.raw_json))
+          const count = Number(total?.total ?? 0)
+          return json(response, archive[2] ? { html: preview.render(posts), total: count } : { posts, total: count })
         }
         throw new HttpError(404, '稳部落接口不存在')
       } catch (error) {

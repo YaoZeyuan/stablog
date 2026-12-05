@@ -45,3 +45,93 @@ test('DSH can load the desktop bundle as a classic script and open the footer en
   assert.equal(compact.props['data-wide'], undefined)
   assert.equal(compact.children[1].children[0], '稳')
 })
+
+test('the local backup service switch stops and restarts in the same workbench tab', async t => {
+  const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
+  const actions = []
+  const session = 'a'.repeat(64)
+  const running = { state: 'running', url: `http://127.0.0.1:6135/#${session}` }
+  const restarted = { state: 'running', url: `http://127.0.0.1:7286/#${session}` }
+  let load
+  let poll
+  let oldStatus
+  const browser = createContext({
+    URL, AbortController, AbortSignal,
+    async fetch(url) {
+      const operation = url.split('/').at(-1)
+      actions.push(operation)
+      const status = operation === 'status' ? await (oldStatus ?? running)
+        : operation === 'stop' ? { state: 'stopped' } : restarted
+      return { ok: true, json: async () => status }
+    },
+    window: {
+      __ModuleLoader__: { load(client) { load = client } },
+      setInterval(callback) { poll = callback },
+      clearInterval() {},
+    },
+  })
+  new Script(bundle).runInContext(browser)
+
+  let mountStatus
+  let workbench
+  let stateIndex = 0
+  let refIndex = 0
+  const state = []
+  const refs = []
+  const plugin = load.factory(() => ({
+    createElement: (tag, props, ...children) => ({ tag, props, children }),
+    useState(initial) {
+      const index = stateIndex++
+      if (!(index in state)) state[index] = initial
+      return [state[index], value => { state[index] = value }]
+    },
+    useRef(initial) { return refs[refIndex++] ??= { current: initial } },
+    useEffect(effect, dependencies) {
+      if (dependencies.length === 0) mountStatus = effect
+    },
+  }))
+  plugin.apply({
+    effect: setup => setup(),
+    sidebarRightTabs: { register() {} },
+    slots: {
+      inject: (_slot, register) => register(),
+      register({ name }, render) { if (name === 'sidebar.right.pane.tab') workbench = render },
+    },
+  })
+  function render() {
+    stateIndex = 0
+    refIndex = 0
+    const [, controls, frame] = workbench().children
+    return { toggle: controls.children.find(child => child.props.role === 'switch'), frame }
+  }
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(render().toggle.props.disabled, true)
+  t.after(mountStatus())
+  await settle()
+  const { toggle, frame } = render()
+  assert.equal(toggle.props['aria-label'], '本机备份服务')
+  assert.equal(toggle.props['aria-checked'], true)
+  assert.equal(frame.props.src, running.url)
+
+  const stale = Promise.withResolvers()
+  oldStatus = stale.promise
+  void poll()
+  toggle.props.onClick()
+  toggle.props.onClick()
+  assert.equal(render().toggle.props.disabled, true)
+  await settle()
+  stale.resolve(running)
+  await settle()
+  const stopped = render()
+  assert.equal(stopped.toggle.props['aria-checked'], false)
+  assert.equal(stopped.toggle.props.disabled, false)
+  assert.equal(stopped.frame, null)
+
+  stopped.toggle.props.onClick()
+  assert.equal(render().toggle.props.disabled, true)
+  await settle()
+  assert.equal(render().toggle.props['aria-checked'], true)
+  assert.equal(render().frame.props.src, restarted.url)
+  assert.deepEqual(actions, ['status', 'status', 'stop', 'start'])
+})

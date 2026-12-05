@@ -4,7 +4,19 @@
 
 ## 安装
 
-Beta 发布后，在 DSH 的「插件 → 添加插件」中输入 `stablog@beta`。首版也可以用 `npm pack` 生成 `stablog-4.0.0-beta.1.tgz`，再用绝对路径安装。
+在 DSH 新建「标准」会话，复制下面整段提示词并发送。若会话未提供 `plugin_manager`，可以换到「创造」会话再试。
+
+```text
+请在我当前的 DeepSeek Harness 中安装稳部落（微博备份工作台）的 Beta 版。
+用 DSH 自带的 plugin_manager 管理当前 profile。先用 list_bundles 检查 stablog-4-weibo。
+如果还未安装，调用 install_bundle，target 为 stablog-4-weibo@beta，registry 为 https://registry.npmjs.org/。
+如果已安装但未启用，用 set_bundle 为 stablog-4-weibo 设置 enabled=true。
+如果 DSH 请求审批，请让我在 DSH 中确认。安装后检查实际版本和启用状态。
+安装并启用后，告诉我从左下角点「稳部落」。工具提示需要重启时，请告诉我重启。
+如果会话没有插件管理工具，请指引我在「插件 → 添加插件」中输入 stablog-4-weibo@beta。
+```
+
+也可以直接在 DSH 的「插件 → 添加插件」中输入 `stablog-4-weibo@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/boot/plugin-manager/README.zh.md)
 
 | 系统 | 本机环境 | 默认数据目录 |
 | --- | --- | --- |
@@ -15,7 +27,7 @@ Beta 发布后，在 DSH 的「插件 → 添加插件」中输入 `stablog@beta
 使用 DSH 命令行时，可将 npm 上的 Beta 版本添加到 Web profile。
 
 ```sh
-dsh plugin --profile web add stablog@beta
+dsh plugin --profile web add stablog-4-weibo@beta
 dsh --profile web
 ```
 
@@ -24,10 +36,18 @@ dsh --profile web
 ## 使用
 
 1. 点击「登录微博」，在稳部落打开的独立浏览器窗口完成官方微博登录。后台确认并保存 Cookie 后会关闭窗口。
-2. 填写要备份的微博 UID 或含 UID 的主页地址，选择页码和输出范围，然后开始备份。任务页显示当前进度、暂停和续跑操作。
+2. 粘贴要备份的微博主页链接或填写 UID，每行一个。工作台会解析为 UID，再按所选页码和输出范围创建任务。任务页显示当前进度、暂停和续跑操作。
 3. 任务完成后保存 HTML ZIP，解压并打开其中的 `html/index.html` 离线阅读。
 
+支持桌面端的 `weibo.com/u/UID`、移动端的 `m.weibo.cn/u/UID` 和 `m.weibo.cn/profile/UID`。昵称链接 `weibo.com/n/昵称` 及个性域名 `weibo.com/个性域名` 需要登录微博后查询。
+
+工作台首屏的「本机备份服务」开关控制稳部落后台。关闭会暂停运行中的备份，重新开启后从已保存的进度继续。
+
 插件启动时会用保存的 Cookie 校验账号。Cookie 失效时，任务等原账号重新登录后继续。分页抓取时，每页数据与下一页的位置同时提交到 SQLite，退出后可从上次提交处恢复。
+
+点击「检查登录」后，工作台会弹窗显示结果。登录有效时显示账号 UID。
+
+「本地档案」用与 HTML 导出相同的微博卡片样式预览备份。新浪图床的图片由本机服务加载，预览和导出共用磁盘缓存。可在页脚输入页码，按 Enter 或点击「跳转」。
 
 `stablog.sqlite` 保存归档、任务和进度。Windows 使用 DPAPI 保护 Cookie。macOS 和 Linux 将加密后的 Cookie 写入数据目录，密钥分别由 macOS 钥匙串和 Linux Secret Service 保存。也可在 DSH 配置补丁中设置 `stablog-host` 的 `config.dataDir` 为绝对路径。
 
@@ -41,16 +61,32 @@ npm pack
 
 仓库根目录就是插件包。开发和验收使用 Node 26。TypeScript 通过 `tsc` 编译，`npm pack` 会构建宿主、工作台和 HTML 模板，并将结果与 Cordis 注册清单打包。DSH 安装时解析 npm 依赖，`better-sqlite3` 的 Windows、macOS 和 Linux 预编译绑定随包分发。
 
-## 发布 Beta
+## 发布
 
 先提交要发布的代码并确认 Git 工作区干净，然后用有发布权限的账号登录 npm 官方 registry。
 
 ```sh
 npm login --registry=https://registry.npmjs.org/
+```
+
+两条发布命令共用测试、打包、版本提交、上传和发布结果核对流程。`--dry-run` 只查询和预览目标版本与标签。
+
+### Beta
+
+```sh
 pnpm run publish-beta --dry-run
 pnpm run publish-beta
 ```
 
-`--dry-run` 只预览版本和目标标签。正式执行时，命令会读取 npm 上的版本，首发使用 `4.0.0-beta.1`。当前版本尚未发布时继续使用该版本，已经发布时根据 `4.0.0` 下已发布的 Beta 编号递增。测试和打包成功后，命令在版本变化时创建本地 Git 提交，并发布到官方 registry 的 `beta` 标签。正式版待验收完成后另行发布。
+首发使用 `4.0.0-beta.1` 并发布到 `beta` 标签。当前版本尚未发布时继续使用该版本，已经发布时根据同一版本下已发布的 Beta 编号递增。
+
+### 正式版
+
+```sh
+pnpm run publish-prod --dry-run
+pnpm run publish-prod
+```
+
+把当前 Beta 的基础版本发布到 `latest` 标签，例如将 `4.0.0-beta.2` 发布为 `4.0.0`。如果版本已提交但上传失败，重新运行会继续发布同一个版本。要发布下一个正式版本，先在 `package.json` 中设置目标版本并提交。
 
 [迁移方案](plan/任务1-迁移为dsh插件/迁移可行性分析.md)

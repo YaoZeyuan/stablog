@@ -37,7 +37,8 @@
     "build": "node script/build.cjs",
     "test": "npm run build && node --test test/workbench/*.test.mjs",
     "prepack": "npm run build",
-    "publish-beta": "node script/publish-beta.mjs"
+    "publish-beta": "node script/publish-beta.mjs",
+    "publish-prod": "node script/publish-prod.mjs"
   },
   "dependencies": {
     "archiver": "^3.0.0",

@@ -1,4 +1,5 @@
-type Status = { state: string; url?: string; message?: string }
+type Status = { state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed'; url?: string; message?: string }
+type ServiceAction = 'start' | 'stop'
 type React = {
   createElement(element: string, attributes: Record<string, unknown>, ...children: unknown[]): unknown
   useState<T>(initial: T): [T, (value: T) => void]
@@ -38,6 +39,25 @@ type Loader = {
   .stablog-sidebar-button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
   .stablog-sidebar-error{margin:4px 0 0;font-size:12px;text-align:center;color:var(--dsw-alias-label-secondary,inherit)}
   `
+  const workbenchCss = `
+  .stablog-workbench{display:flex;flex-direction:column;width:100%;height:100%;min-height:24rem;color-scheme:light dark;background:light-dark(#f4f6f5,#141b18);color:light-dark(#192521,#e7eee9)}
+  .stablog-service{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;box-sizing:border-box;width:100%;padding:8px clamp(14px,3vw,28px);border-bottom:1px solid light-dark(#dce4df,#35463e)}
+  .stablog-service-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;line-height:1.45}
+  .stablog-service-heading strong{font-weight:650}
+  .stablog-service-status,.stablog-service-description{font-size:12px;color:light-dark(#54665f,#acbbb3)}
+  .stablog-service-description{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
+  .stablog-service-error{color:light-dark(#8f3126,#ffc2b3)}
+  .stablog-service-switch{display:grid;place-items:center;min-width:44px;min-height:36px;padding:0;border:0;border-radius:8px;background:transparent;cursor:pointer}
+  .stablog-service-switch:focus-visible{outline:2px solid light-dark(#186a52,#8ed6b8);outline-offset:1px}
+  .stablog-service-switch:disabled{cursor:default;opacity:.65}
+  .stablog-service-track{position:relative;width:34px;height:20px;border-radius:12px;background:light-dark(#697d73,#596b62)}
+  .stablog-service-track::after{content:'';position:absolute;inset:3px auto auto 3px;width:14px;height:14px;border-radius:50%;background:#fff}
+  .stablog-service-switch[aria-checked="true"] .stablog-service-track{background:light-dark(#186a52,#257656)}
+  .stablog-service-switch[aria-checked="true"] .stablog-service-track::after{transform:translateX(14px)}
+  `
+  const serviceStates: Record<Status['state'], string> = {
+    stopped: '已停止', starting: '正在启动', running: '运行中', stopping: '正在停止', failed: '启动或运行失败',
+  }
 
   function localWorkbench(input?: string) {
     if (typeof input !== 'string') return
@@ -96,23 +116,31 @@ type Loader = {
           }
 
           function Workbench() {
-            const [status, setStatus] = useState<Status>({ state: 'starting' })
-            const [error, setError] = useState('')
-            const [pending, setPending] = useState(false)
+            const [status, setStatus] = useState<Status | undefined>(undefined)
+            const [connectionError, setConnectionError] = useState('')
+            const [actionError, setActionError] = useState('')
+            const [action, setAction] = useState<ServiceAction | undefined>(undefined)
+            const inFlight = useRef(false)
+            const generation = useRef(0)
             const frame = useRef<HTMLIFrameElement | null>(null)
-            const url = localWorkbench(status.url)
+            const url = status?.state === 'running' ? localWorkbench(status.url) : undefined
             const origin = url?.origin
             useEffect(() => {
               const abort = new AbortController()
               let polling = false
               async function refresh() {
-                if (polling) return
+                if (polling || inFlight.current || abort.signal.aborted) return
                 polling = true
+                const revision = generation.current
                 try {
                   const response = await control('status', AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]))
-                  if (!abort.signal.aborted) { setStatus(response); setError('') }
+                  if (abort.signal.aborted || revision !== generation.current) return
+                  setStatus(response)
+                  setConnectionError('')
                 } catch (reason) {
-                  if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : '无法读取工作台状态')
+                  if (!abort.signal.aborted && revision === generation.current) {
+                    setConnectionError(reason instanceof Error ? reason.message : '无法读取工作台状态')
+                  }
                 } finally { polling = false }
               }
               const timer = window.setInterval(refresh, 1500)
@@ -156,28 +184,50 @@ type Loader = {
               return () => { window.removeEventListener('message', save); abort.abort() }
             }, [origin])
 
-            async function change(action: 'start' | 'stop') {
-              if (pending) return
-              setPending(true)
-              try { setStatus(await control(action, AbortSignal.timeout(25000))); setError('') }
-              catch (reason) { setError(reason instanceof Error ? reason.message : '操作失败') }
-              finally { setPending(false) }
+            async function change(next: ServiceAction) {
+              if (inFlight.current) return
+              inFlight.current = true
+              generation.current++
+              setAction(next)
+              setActionError('')
+              try {
+                setStatus(await control(next, AbortSignal.timeout(25000)))
+                setConnectionError('')
+              } catch (reason) {
+                setActionError(reason instanceof Error ? reason.message : '操作失败')
+              } finally {
+                inFlight.current = false
+                setAction(undefined)
+              }
             }
 
-            if (!url || status.state !== 'running') {
-              const busy = pending || ['starting', 'stopping'].includes(status.state)
-              return h('section', { style: { padding: '1rem' } },
-                h('h2', null, title),
-                h('p', { role: 'status' }, error || status.message || (busy ? '正在连接本机服务…' : '本机服务已停止')),
-                h('button', { type: 'button', disabled: busy, onClick: () => void change('start') }, '启动稳部落'),
-              )
-            }
-            return h('div', { style: { display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: '24rem' } },
-              h('button', { type: 'button', disabled: pending, style: { alignSelf: 'flex-end' }, onClick: () => void change('stop') }, '停止服务'),
-              h('iframe', {
+            const state = action === 'start' ? 'starting' : action === 'stop' ? 'stopping' : status?.state
+            const busy = state === 'starting' || state === 'stopping'
+            const checked = status?.state === 'running' || status?.state === 'stopping'
+            const canToggle = Boolean(status) && !busy && !connectionError
+            const statusText = connectionError ? '状态暂不可读' : state ? serviceStates[state] : '正在连接'
+            const error = actionError || connectionError || status?.message
+            return h('div', { className: 'stablog-workbench' },
+              h('style', null, workbenchCss),
+              h('section', { className: 'stablog-service', 'aria-label': '本机备份服务' },
+                h('div', { className: 'stablog-service-heading' },
+                  h('strong', null, '本机备份服务'),
+                  h('span', { className: 'stablog-service-status', role: 'status' }, statusText),
+                ),
+                h('button', {
+                  type: 'button', role: 'switch', 'aria-label': '本机备份服务', 'aria-checked': checked,
+                  className: 'stablog-service-switch', disabled: !canToggle,
+                  onClick: () => { if (canToggle) void change(checked ? 'stop' : 'start') },
+                }, h('span', { className: 'stablog-service-track', 'aria-hidden': 'true' })),
+                error
+                  ? h('p', { className: 'stablog-service-description stablog-service-error', role: 'alert' }, error)
+                  : h('p', { className: 'stablog-service-description' },
+                    checked ? '关闭会暂停正在运行的备份。重新开启后从已保存的进度继续。' : '开启后可创建备份任务和查看本地档案。'),
+              ),
+              url ? h('iframe', {
                 ref: frame, src: url.href, title, sandbox: 'allow-scripts allow-forms allow-same-origin',
                 referrerPolicy: 'no-referrer', style: { width: '100%', flex: '1 1 auto', border: 0 },
-              }),
+              }) : null,
             )
           }
         },

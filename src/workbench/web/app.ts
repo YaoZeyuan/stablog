@@ -1,7 +1,7 @@
 type View = 'jobs' | 'archives' | 'logs'
 type Auth = { state: string; uid?: string; message?: string }
 type Artifact = { id: string; filename: string }
-type Target = { uid: string; stage: string; nextPage: number; endPage: number | null; pagesCommitted: number }
+type Target = { uid: string; screenName?: string; stage: string; nextPage: number; endPage: number | null; pagesCommitted: number }
 type Job = {
   id: string
   status: string
@@ -12,7 +12,7 @@ type Job = {
 }
 type State = { auth: Auth; jobs: Job[] }
 type ArchiveUser = { id?: string | number; idstr?: string; uid?: string; screen_name?: string }
-type ArchivePost = { text?: string; created_at?: string; created_timestamp_at?: number }
+type ArchivePage = { html: string; total: number }
 
 const authLabels: Record<string, string> = {
   unknown: '正在读取登录状态',
@@ -54,9 +54,13 @@ const notice = element<HTMLParagraphElement>('notice')
 const login = element<HTMLButtonElement>('login')
 const logout = element<HTMLButtonElement>('logout')
 const checkLogin = element<HTMLButtonElement>('check-login')
+const loginCheckDialog = element<HTMLDialogElement>('login-check-dialog')
 const createJob = element<HTMLButtonElement>('create-job')
 const form = element<HTMLFormElement>('new-job')
 const archiveSelect = element<HTMLSelectElement>('archive-user')
+const archiveList = element('archive-list')
+const archivePage = element<HTMLInputElement>('archive-page')
+const archiveJump = element<HTMLButtonElement>('archive-jump')
 const previousPosts = element<HTMLButtonElement>('previous-posts')
 const nextPosts = element<HTMLButtonElement>('next-posts')
 let view: View = 'jobs'
@@ -66,6 +70,7 @@ let lastJobs = ''
 let previousAuthMessage = ''
 let authState = 'unknown'
 let archiveRequest: AbortController | undefined
+let archiveResizeObserver: ResizeObserver | undefined
 let statePending = false
 
 function showNotice(text: string, error = false) {
@@ -116,7 +121,7 @@ function action(label: string, operation: (control: HTMLButtonElement) => Promis
   return button
 }
 
-function updateAuth(auth: Auth) {
+function updateAuth(auth: Auth, notify = true) {
   authState = auth.state
   const info = element<HTMLSpanElement>('auth-state')
   info.dataset.state = auth.state
@@ -128,22 +133,40 @@ function updateAuth(auth: Auth) {
   logout.hidden = auth.state !== 'authenticated'
 
   const message = auth.message || ''
-  if (message && message !== previousAuthMessage) {
+  if (notify && message && message !== previousAuthMessage) {
     showNotice(message, auth.state === 'unavailable')
   }
   previousAuthMessage = message
 }
 
+function showLoginCheckResult(message: string) {
+  element('login-check-message').textContent = message
+  loginCheckDialog.showModal()
+}
+
+function loginCheckMessage(auth: Auth) {
+  if (auth.state === 'authenticated') {
+    return auth.uid ? `微博登录有效，账号 UID ${auth.uid}。` : '微博登录有效。'
+  }
+  if (auth.state === 'login_required') return '当前没有可用的微博登录状态，请重新登录。'
+  return auth.message || '暂时无法确认微博登录状态，请稍后重试。'
+}
+
+function targetLabel({ uid, screenName }: Target) {
+  return screenName ? `${screenName}(${uid})` : uid
+}
+
 function jobProgress(target: Target) {
   const item = node('li')
-  const details = [target.uid, `已处理 ${target.pagesCommitted} 页`]
+  const label = targetLabel(target)
+  const details = [label, `已处理 ${target.pagesCommitted} 页`]
   if (target.stage === 'retry') details.push('补抓中')
   if (target.stage === 'complete') details.push('抓取阶段完成')
   if (target.stage === 'fetch') details.push(`下次处理第 ${target.nextPage}${target.endPage === null ? '' : ` / ${target.endPage}`} 页`)
   item.append(node('span', details.join(' · ')))
   if (target.stage === 'fetch' && target.endPage && target.nextPage > 0) {
     const progress = node('progress')
-    progress.setAttribute('aria-label', `${target.uid} 的抓取位置`)
+    progress.setAttribute('aria-label', `${label} 的抓取位置`)
     progress.max = target.endPage
     progress.value = Math.min(target.endPage, target.nextPage - 1)
     item.append(progress)
@@ -154,9 +177,9 @@ function jobProgress(target: Target) {
 function jobItem(job: Job) {
   const item = node('article', undefined, 'job')
   const title = node('div', undefined, 'job-title')
-  const uids = job.targets.map(target => target.uid)
+  const labels = job.targets.map(targetLabel)
   const phase = job.status === 'running' ? (job.phase === 'html' ? ' · 正在生成 HTML' : ' · 正在抓取') : ''
-  title.append(node('h3', uids.join('、') || '微博备份'), node('span', (statusLabels[job.status] ?? job.status) + phase, 'job-status'))
+  title.append(node('h3', labels.join('、') || '微博备份'), node('span', (statusLabels[job.status] ?? job.status) + phase, 'job-status'))
   item.append(title)
   if (job.targets.length) {
     const progressList = node('ul', undefined, 'job-targets')
@@ -213,9 +236,12 @@ function dateMs(value: string, end = false) {
 function taskConfig() {
   const values = new FormData(form)
   const get = (name: string) => String(values.get(name) ?? '')
-  const uids = [...new Set(get('uids').trim().split(/[\s,，、]+/).filter(Boolean))]
-  if (!uids.length || uids.length > 100 || uids.some(uid => !/^\d{1,25}$/.test(uid))) {
-    throw new Error('请输入 1 到 100 个数字微博 UID')
+  const targets = [...new Set(get('targets').split(/\r?\n/).flatMap(line => {
+    const value = line.trim()
+    return /^[\d\s,，、]+$/.test(value) ? value.split(/[\s,，、]+/) : [value]
+  }).filter(Boolean))]
+  if (!targets.length || targets.length > 100) {
+    throw new Error('请输入 1 到 100 项微博 UID 或主页链接')
   }
   const fetchStartAtPageNo = Number(get('fromPage') || 1)
   const fetchEndAtPageNo = get('toPage') ? Number(get('toPage')) : undefined
@@ -226,7 +252,7 @@ function taskConfig() {
     throw new Error('结束日期必须大于等于起始日期')
   }
   return {
-    configList: uids.map(uid => ({ uid })),
+    configList: targets.map(uid => ({ uid })),
     fetchStartAtPageNo,
     fetchEndAtPageNo,
     outputStartAtMs,
@@ -242,57 +268,127 @@ function taskConfig() {
   }
 }
 
-function postItem(post: ArchivePost) {
-  const article = node('article', undefined, 'archive-post')
-  const template = node('template')
-  template.innerHTML = post.text || ''
-  const timestamp = post.created_timestamp_at ? new Date(post.created_timestamp_at * 1000) : new Date(post.created_at || '')
-  if (Number.isFinite(timestamp.getTime())) article.append(node('time', timestamp.toLocaleString('zh-CN')))
-  article.append(node('p', template.content.textContent?.trim() || '（无文字内容）'))
-  return article
-}
-
-async function listArchives() {
-  const { users } = await read<{ users: ArchiveUser[] }>('/api/archives')
-  const selected = archiveSelect.value
-  archiveSelect.replaceChildren(...users.map(user => {
-    const id = String(user.idstr ?? user.uid ?? user.id ?? '')
-    const option = node('option', `${user.screen_name || id} · ${id}`)
-    option.value = id
-    return option
-  }))
-  if (![...archiveSelect.options].some(option => option.value === selected)) offset = 0
-  else archiveSelect.value = selected
-  if (!archiveSelect.options.length) archiveSelect.append(node('option', '暂无本地账号'))
-  archiveSelect.disabled = !users.length
-  await loadPosts()
-}
-
-async function loadPosts() {
+function startArchiveRequest() {
   archiveRequest?.abort()
   const current = new AbortController()
   archiveRequest = current
+  return current
+}
+
+function clearArchivePreview() {
+  archiveResizeObserver?.disconnect()
+  archiveResizeObserver = undefined
+  archiveList.replaceChildren()
+}
+
+function showArchiveStatus(message: string) {
+  clearArchivePreview()
+  const status = node('p', message, 'empty')
+  status.setAttribute('role', 'status')
+  archiveList.append(status)
+}
+
+function showArchivePreview(html: string) {
+  clearArchivePreview()
+  const frame = node('iframe', undefined, 'archive-preview')
+  frame.title = '微博档案预览'
+  frame.setAttribute('sandbox', 'allow-same-origin')
+  frame.referrerPolicy = 'no-referrer'
+  frame.addEventListener('load', () => {
+    const body = frame.contentDocument?.body
+    if (!frame.isConnected || !body) return
+    const resize = () => {
+      const { top, bottom } = body.getBoundingClientRect()
+      const bottomMargin = Number.parseFloat(getComputedStyle(body).marginBottom) || 0
+      const height = String(Math.max(1, Math.ceil(Math.max(bottom + bottomMargin, top + body.scrollHeight))))
+      if (frame.height !== height) frame.height = height
+    }
+    archiveResizeObserver = new ResizeObserver(resize)
+    archiveResizeObserver.observe(body)
+    resize()
+  }, { once: true })
+  frame.srcdoc = html
+  archiveList.append(frame)
+}
+
+function updateArchivePaging(loading = false) {
+  const pages = Math.ceil(shownTotal / pageSize)
+  const disabled = loading || !pages
+  archivePage.max = String(Math.max(1, pages))
+  archivePage.value = String(Math.floor(offset / pageSize) + 1)
+  archivePage.disabled = archiveJump.disabled = disabled
+  previousPosts.disabled = disabled || offset === 0
+  nextPosts.disabled = disabled || offset + pageSize >= shownTotal
+  element('archive-page-count').textContent = pages ? `共 ${pages} 页` : ''
+  element('archive-count').textContent = shownTotal
+    ? `第 ${offset + 1}–${Math.min(offset + pageSize, shownTotal)} 条，共 ${shownTotal} 条` : ''
+}
+
+async function listArchives() {
+  const current = startArchiveRequest()
+  const wasDisabled = archiveSelect.disabled
+  archiveSelect.disabled = true
+  showArchiveStatus('正在读取本地档案…')
+  updateArchivePaging(true)
+  try {
+    const { users } = await read<{ users: ArchiveUser[] }>('/api/archives', current.signal)
+    if (current.signal.aborted) return
+    const selected = archiveSelect.value
+    archiveSelect.replaceChildren(...users.map(user => {
+      const id = String(user.idstr ?? user.uid ?? user.id ?? '')
+      const option = node('option', `${user.screen_name || id} · ${id}`)
+      option.value = id
+      return option
+    }))
+    if ([...archiveSelect.options].some(option => option.value === selected)) {
+      archiveSelect.value = selected
+    } else {
+      offset = shownTotal = 0
+    }
+    if (!archiveSelect.options.length) archiveSelect.append(node('option', '暂无本地账号'))
+    archiveSelect.disabled = !users.length
+  } catch (error) {
+    if (current.signal.aborted) return
+    archiveSelect.disabled = wasDisabled
+    showArchiveStatus('读取本地账号失败。')
+    updateArchivePaging()
+    throw error
+  }
+  await loadPosts(current)
+}
+
+async function loadPosts(current = startArchiveRequest()) {
   const user = archiveSelect.disabled ? '' : archiveSelect.value
-  const list = element('archive-list')
-  const counter = element('archive-count')
   if (!user) {
-    shownTotal = 0
-    list.replaceChildren(node('p', '完成一次备份即可查看档案。', 'empty'))
-    counter.textContent = ''
-    previousPosts.disabled = nextPosts.disabled = true
+    offset = shownTotal = 0
+    showArchiveStatus('完成一次备份即可查看档案。')
+    updateArchivePaging()
     return
   }
+  showArchiveStatus('正在读取微博档案…')
+  updateArchivePaging(true)
   try {
-    const { posts, total } = await read<{ posts: ArchivePost[]; total: number }>(
-      `/api/archives/${encodeURIComponent(user)}?offset=${offset}&limit=${pageSize}`, current.signal)
-    if (current.signal.aborted) return
-    shownTotal = total
-    list.replaceChildren(...(posts.length ? posts.map(postItem) : [node('p', '这个账号尚无微博备份', 'empty')]))
-    counter.textContent = total ? `第 ${offset + 1}–${offset + posts.length} 条，共 ${total} 条` : ''
-    previousPosts.disabled = offset === 0
-    nextPosts.disabled = offset + pageSize >= shownTotal
+    while (!current.signal.aborted) {
+      const { html, total } = await read<ArchivePage>(
+        `/api/archives/${encodeURIComponent(user)}/preview?offset=${offset}&limit=${pageSize}`, current.signal)
+      if (current.signal.aborted) return
+      shownTotal = total
+      const lastOffset = Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize
+      if (total > 0 && offset > lastOffset) {
+        offset = lastOffset
+        continue
+      }
+      if (html) showArchivePreview(html)
+      else showArchiveStatus('这个账号尚无微博备份。')
+      if (!total) offset = 0
+      updateArchivePaging()
+      return
+    }
   } catch (error) {
-    if (!current.signal.aborted) throw error
+    if (current.signal.aborted) return
+    showArchiveStatus('读取微博档案失败。')
+    updateArchivePaging()
+    throw error
   }
 }
 
@@ -352,6 +448,7 @@ function onError(error: unknown) {
 
 for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]')) {
   tab.addEventListener('click', () => {
+    const previousView = view
     view = tab.dataset.view as View
     for (const other of document.querySelectorAll<HTMLButtonElement>('nav [data-view]')) {
       const selected = other === tab
@@ -361,6 +458,10 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]'
     }
     if (!validSession) return
     if (view === 'archives') void listArchives().catch(onError)
+    else if (previousView === 'archives') {
+      archiveRequest?.abort()
+      clearArchivePreview()
+    }
     if (view === 'logs') void loadLog().catch(onError)
   })
 }
@@ -387,19 +488,43 @@ login.addEventListener('click', () => {
 })
 checkLogin.addEventListener('click', () => {
   void run(checkLogin, async () => {
-    await post('/api/login/check')
-    await refreshState()
+    let auth: Auth
+    try {
+      const response = await post('/api/login/check')
+      auth = await response.json() as Auth
+    } catch (error) {
+      const reason = error instanceof Error && !(error instanceof TypeError) ? error.message : '请稍后重试。'
+      showLoginCheckResult(`登录检查失败。${reason}`)
+      return
+    }
+    updateAuth(auth, false)
+    showLoginCheckResult(loginCheckMessage(auth))
+    void refreshState().catch(onError)
   })
 })
+element<HTMLButtonElement>('close-login-check').addEventListener('click', () => loginCheckDialog.close())
+loginCheckDialog.addEventListener('close', () => (checkLogin.hidden ? login : checkLogin).focus())
 logout.addEventListener('click', () => {
   void run(logout, async () => {
     await post('/api/logout')
     await refreshState()
   })
 })
-archiveSelect.addEventListener('change', () => { offset = 0; void loadPosts().catch(onError) })
+archiveSelect.addEventListener('change', () => { offset = shownTotal = 0; void loadPosts().catch(onError) })
 previousPosts.addEventListener('click', () => { offset = Math.max(0, offset - pageSize); void loadPosts().catch(onError) })
 nextPosts.addEventListener('click', () => { offset += pageSize; void loadPosts().catch(onError) })
+element<HTMLFormElement>('archive-page-form').addEventListener('submit', event => {
+  event.preventDefault()
+  if (archivePage.disabled) return
+  const requested = archivePage.valueAsNumber
+  if (!Number.isInteger(requested)) {
+    archivePage.value = String(Math.floor(offset / pageSize) + 1)
+    return
+  }
+  const page = Math.min(Math.max(1, requested), Math.ceil(shownTotal / pageSize))
+  offset = (page - 1) * pageSize
+  void loadPosts().catch(onError)
+})
 const refreshLog = element<HTMLButtonElement>('refresh-log')
 refreshLog.addEventListener('click', () => { void run(refreshLog, loadLog) })
 
