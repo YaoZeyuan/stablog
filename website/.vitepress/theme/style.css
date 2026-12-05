@@ -5,8 +5,8 @@
   --quiet: #565f55;
   --rule: #d8d8ca;
   --brick: #9a4631;
-  --display: "STIX Two Text", "Songti SC", "STSong", "Noto Serif CJK SC", "SimSun", serif;
-  --vp-font-family-base: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --vp-font-family-base: "TsangerJinKai02", STKaiti, KaiTi, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --vp-c-brand-1: var(--forest);
   --vp-c-brand-2: #376a55;
   --vp-c-brand-3: #43765f;
@@ -21,16 +21,23 @@
   --vp-nav-height: 70px;
 }
 
+body {
+  font-size: 15px;
+  line-height: 1.64;
+  letter-spacing: .02em;
+  -webkit-font-smoothing: subpixel-antialiased;
+}
+
 .VPNavBarTitle .title {
-  font-family: var(--display);
   font-size: 23px;
   font-weight: 700;
   letter-spacing: .035em;
 }
 .VPNavBarTitle .logo { height: 32px; }
-.vp-doc h1, .vp-doc h2 { font-family: var(--display); }
+.vp-doc { font-size: 15px; }
 .vp-doc h1 { line-height: 1.45; }
-.vp-doc p, .vp-doc li { line-height: 1.85; }
+.vp-doc :is(p, li, th, td) { line-height: 1.64; }
+.vp-doc :is(th, td) { font-size: inherit; }
 .vp-doc a { text-underline-offset: 3px; }
 
 .archive-home { background: var(--paper); }
@@ -38,8 +45,6 @@
 .archive-home .VPNavBar .container { max-width: 1280px; }
 .catalog {
   color: var(--ink);
-  font-family: var(--vp-font-family-base);
-  line-height: 1.6;
 }
 .catalog .spread { width: min(calc(100% - 112px), 1220px); margin-inline: auto; }
 .catalog a, .catalog button { -webkit-tap-highlight-color: transparent; }
@@ -93,16 +98,15 @@
   letter-spacing: .065em;
 }
 .plugin-label span { height: 2px; width: 28px; background-color: var(--brick); }
-.cover h1, .section-title, .tab-title, .guide-grid strong { font-family: var(--display); }
 .cover h1 {
   margin: 0 0 22px;
   font-size: clamp(40px, 4.2vw, 65px);
   font-weight: 700;
   line-height: 1.26;
-  letter-spacing: -.05em;
+  letter-spacing: -.02em;
 }
 .cover h1 em { font-style: normal; color: var(--forest); white-space: nowrap; }
-.intro { max-width: 31em; color: var(--quiet); font-size: 16px; line-height: 1.9; }
+.intro { max-width: 31em; color: var(--quiet); }
 .cover-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; margin-top: 28px; }
 .cover-actions a { display: inline-flex; align-items: center; gap: 18px; font-size: 15px; font-weight: 650; }
 .install-link {
@@ -135,7 +139,7 @@
   background: #efefe5;
   scroll-margin-top: calc(var(--vp-nav-height) + 12px);
 }
-.section-title { margin: 0 0 26px; font-size: clamp(28px, 3vw, 40px); letter-spacing: -.045em; line-height: 1.3; font-weight: 700; }
+.section-title { margin: 0 0 26px; font-size: clamp(28px, 3vw, 40px); line-height: 1.3; font-weight: 700; }
 .showcase { display: grid; grid-template-columns: minmax(220px, .82fr) minmax(0, 1.9fr); align-items: start; gap: clamp(24px, 4.5vw, 68px); }
 .preview-tabs { display: grid; gap: 3px; }
 .preview-tabs button {
@@ -188,9 +192,8 @@
   .fork-corner a { width: 144px; right: -36px; top: 27px; font-size: 10px; line-height: 18px; }
   .catalog .spread { width: calc(100% - 40px); }
   .cover { grid-template-columns: 1fr; gap: 29px; padding-block: 38px 30px; }
-  .cover h1 { font-size: clamp(38px, 8.5vw, 52px); margin-bottom: 15px; }
+  .cover h1 { font-size: clamp(34px, 8.5vw, 52px); margin-bottom: 15px; }
   .plugin-label { margin-bottom: 14px; }
-  .intro { font-size: 15px; }
   .cover-actions { margin-top: 20px; }
   .platforms { margin-top: 14px; }
   .cover-art img { aspect-ratio: 1.7; }
