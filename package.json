@@ -1,6 +1,6 @@
 {
   "name": "stablog",
-  "version": "4.1.0",
+  "version": "4.0.0-beta.1",
   "description": "稳部落 · 在 DSH 中备份微博并生成 HTML 电子书",
   "repository": {
     "type": "git",
@@ -21,6 +21,10 @@
   "bundleDependencies": [
     "better-sqlite3"
   ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "tag": "beta"
+  },
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.3.0"
   },
@@ -32,7 +36,8 @@
   "scripts": {
     "build": "node script/build.cjs",
     "test": "npm run build && node --test test/workbench/*.test.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "publish-beta": "node script/publish-beta.mjs"
   },
   "dependencies": {
     "archiver": "^3.0.0",

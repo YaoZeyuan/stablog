@@ -4,7 +4,7 @@
 
 ## 安装
 
-在 DSH 的「插件 → 添加插件」中输入发布后的 npm 包名 `stablog`。本地验证可以添加 `npm pack` 生成的 `stablog-4.1.0.tgz` 绝对路径。
+Beta 发布后，在 DSH 的「插件 → 添加插件」中输入 `stablog@beta`。首版也可以用 `npm pack` 生成 `stablog-4.0.0-beta.1.tgz`，再用绝对路径安装。
 
 | 系统 | 本机环境 | 默认数据目录 |
 | --- | --- | --- |
@@ -12,10 +12,10 @@
 | macOS | DSH Desktop 或本机 DSH Web，已安装 Chrome 或 Edge，登录钥匙串可用 | `~/Library/Application Support/stablog` |
 | Linux | 本机 DSH Web，具有图形桌面会话、Chrome、Edge 或 Chromium，以及 `secret-tool` 和可用的 Secret Service 密钥环。Ubuntu / Debian 的工具包名为 `libsecret-tools` | `$XDG_DATA_HOME/stablog`，默认 `~/.local/share/stablog` |
 
-使用 DSH 命令行时，可将本地包添加到 Web profile。
+使用 DSH 命令行时，可将 npm 上的 Beta 版本添加到 Web profile。
 
 ```sh
-dsh plugin --profile web add ./stablog-4.1.0.tgz
+dsh plugin --profile web add stablog@beta
 dsh --profile web
 ```
 
@@ -39,6 +39,18 @@ pnpm test
 npm pack
 ```
 
-仓库根目录就是插件包。开发和验收使用 Node 26。TypeScript 通过 `tsc` 编译，`npm pack` 会构建宿主、工作台和 HTML 模板，并将结果与 Cordis 注册清单打包。DSH 安装时解析 npm 依赖，`better-sqlite3` 的 Windows、macOS 和 Linux 预编译绑定随包分发。拥有 npm 包发布权限的维护者可用 `npm publish` 发布相同的包。
+仓库根目录就是插件包。开发和验收使用 Node 26。TypeScript 通过 `tsc` 编译，`npm pack` 会构建宿主、工作台和 HTML 模板，并将结果与 Cordis 注册清单打包。DSH 安装时解析 npm 依赖，`better-sqlite3` 的 Windows、macOS 和 Linux 预编译绑定随包分发。
+
+## 发布 Beta
+
+先提交要发布的代码并确认 Git 工作区干净，然后用有发布权限的账号登录 npm 官方 registry。
+
+```sh
+npm login --registry=https://registry.npmjs.org/
+pnpm run publish-beta --dry-run
+pnpm run publish-beta
+```
+
+`--dry-run` 只预览版本和目标标签。正式执行时，命令会读取 npm 上的版本，首发使用 `4.0.0-beta.1`。当前版本尚未发布时继续使用该版本，已经发布时根据 `4.0.0` 下已发布的 Beta 编号递增。测试和打包成功后，命令在版本变化时创建本地 Git 提交，并发布到官方 registry 的 `beta` 标签。正式版待验收完成后另行发布。
 
 [迁移方案](plan/任务1-迁移为dsh插件/迁移可行性分析.md)
