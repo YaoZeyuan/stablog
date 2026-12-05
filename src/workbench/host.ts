@@ -1,0 +1,222 @@
+import { fork, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { type IncomingMessage, type ServerResponse } from 'node:http'
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { fileURLToPath } from 'node:url'
+
+export const name = 'stablog-host'
+export const inject = ['webServer', 'connection']
+
+const prefix = '/stablog'
+const loopback = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i
+const artifactId = '[a-zA-Z0-9_-]{1,100}'
+const allowedDownload = new RegExp(`^/stablog/artifacts/${artifactId}/${artifactId}$`)
+
+type Context = {
+  connection: { requestRejection(request: IncomingMessage): number | undefined }
+  webServer: {
+    register(route: {
+      kind: 'prefix'
+      path: string
+      handler(request: IncomingMessage, response: ServerResponse): Promise<void>
+    }): () => void
+  }
+  effect(setup: () => () => Promise<void>): void
+}
+
+type Status = {
+  state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed'
+  url?: string
+  message?: string
+}
+
+export class WorkbenchService {
+  private child?: ChildProcess
+  private session?: string
+  private opening?: Promise<void>
+  private stopping?: Promise<void>
+  private disposed = false
+  private current: Status = { state: 'stopped' }
+
+  constructor(
+    private readonly dataDir: string,
+    private readonly entry = fileURLToPath(new URL('./server.js', import.meta.url)),
+  ) {}
+
+  status() { return this.current }
+
+  start(): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('工作台插件已停用'))
+    if (this.stopping) return this.stopping.then(() => this.start())
+    if (this.opening) return this.opening
+    if (this.current.state === 'running') return Promise.resolve()
+    this.current = { state: 'starting' }
+    const session = randomBytes(32).toString('hex')
+    const child = fork(this.entry, [], {
+      env: {
+        ...process.env,
+        ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+        STABLOG_DSH_DATA_DIR: this.dataDir,
+        STABLOG_WORKBENCH_SESSION: session,
+      },
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      execArgv: [],
+    })
+    this.child = child
+    this.opening = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => fail('稳部落服务启动超时'), 20000)
+      let ready = false
+      let settled = false
+      const fail = (message: string) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (this.current.state !== 'stopping') this.current = { state: 'failed', message }
+        child.kill()
+        reject(new Error(message))
+      }
+      child.on('message', (message: { type?: string; port?: number; message?: string }) => {
+        if (message?.type === 'startup-error') {
+          fail(message.message || '稳部落服务启动失败')
+          return
+        }
+        if (message?.type !== 'ready' || settled) return
+        const port = message.port
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return
+        settled = ready = true
+        clearTimeout(timer)
+        this.session = session
+        if (this.current.state !== 'stopping') {
+          this.current = { state: 'running', url: `http://127.0.0.1:${port}/#${session}` }
+        }
+        resolve()
+      })
+      child.on('error', () => fail('无法使用 DSH 的 Node.js 启动稳部落服务'))
+      child.once('close', () => {
+        if (!ready) fail('稳部落服务未能就绪')
+        if (this.child !== child) return
+        this.child = undefined
+        this.session = undefined
+        if (this.current.state === 'running') this.current = { state: 'failed', message: '稳部落服务已退出' }
+      })
+    }).finally(() => { this.opening = undefined })
+    return this.opening
+  }
+
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping
+    const child = this.child
+    if (!child?.pid || child.exitCode !== null || child.signalCode !== null) {
+      this.current = { state: 'stopped' }
+      return Promise.resolve()
+    }
+    this.current = { state: 'stopping' }
+    this.stopping = new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        child.kill()
+        resolve()
+      }, 8000)
+      child.once('close', () => { clearTimeout(timer); resolve() })
+      if (child.connected) child.send({ type: 'shutdown' }, error => { if (error) child.kill() })
+      else child.kill()
+    }).finally(() => {
+      this.stopping = undefined
+      this.current = { state: 'stopped' }
+    })
+    return this.stopping
+  }
+
+  dispose() {
+    this.disposed = true
+    return this.stop()
+  }
+
+  async download(path: string, response: ServerResponse) {
+    if (this.current.state !== 'running' || !this.current.url || !this.session) return json(response, 409, { error: '请先启动稳部落' })
+    const target = new URL('/api' + path.slice(prefix.length), this.current.url)
+    const signal = new AbortController()
+    const abort = () => signal.abort()
+    response.once('close', abort)
+    try {
+      const result = await fetch(target, { headers: { 'x-stablog-session': this.session }, signal: signal.signal, redirect: 'error' })
+      if (!result.ok || !result.body) return json(response, result.status, { error: '无法读取导出文件' })
+      const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+      for (const key of ['content-type', 'content-disposition', 'content-length']) {
+        const value = result.headers.get(key)
+        if (value) headers[key] = value
+      }
+      response.writeHead(200, headers)
+      await pipeline(Readable.fromWeb(result.body as import('node:stream/web').ReadableStream), response)
+    } finally {
+      response.off('close', abort)
+    }
+  }
+}
+
+function json(response: ServerResponse, status: number, payload: unknown) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  })
+  response.end(JSON.stringify(payload))
+}
+
+export function createRoute(service: WorkbenchService, authorize: Context['connection']['requestRejection']) {
+  return async (request: IncomingMessage, response: ServerResponse) => {
+    try {
+      const { host, origin } = request.headers
+      const peer = request.socket.remoteAddress?.replace(/^::ffff:/, '')
+      const sameOrigin = origin === undefined || ['http:', 'https:'].some(protocol => origin.toLowerCase() === `${protocol}//${host?.toLowerCase()}`)
+      if (!loopback.test(host || '') || (peer !== '127.0.0.1' && peer !== '::1')
+          || !sameOrigin || request.headers['sec-fetch-site'] === 'cross-site') {
+        return json(response, 403, { error: '请通过本机 DSH 打开稳部落' })
+      }
+      const rejected = authorize(request)
+      if (rejected) return json(response, rejected, { error: '请先登录 DSH' })
+
+      const path = new URL(request.url || '/', 'http://127.0.0.1').pathname
+      if (request.method === 'GET' && path === prefix + '/status') return json(response, 200, service.status())
+      if (request.method === 'GET' && allowedDownload.test(path)) return await service.download(path, response)
+      if (request.method === 'POST' && request.headers['x-stablog-control'] === '1') {
+        if (path === prefix + '/start') {
+          await service.start()
+          return json(response, 200, service.status())
+        }
+        if (path === prefix + '/stop') {
+          await service.stop()
+          return json(response, 200, service.status())
+        }
+      }
+      return json(response, 404, { error: '稳部落接口不存在' })
+    } catch {
+      if (response.headersSent) response.destroy()
+      else json(response, 503, { error: service.status().message || '稳部落服务暂不可用' })
+    }
+  }
+}
+
+export function apply(ctx: Context, config: { dataDir?: string } = {}) {
+  const xdgDataHome = process.env.XDG_DATA_HOME
+  const base = process.platform === 'win32' ? process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+    : process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
+      : xdgDataHome && isAbsolute(xdgDataHome) ? xdgDataHome : join(homedir(), '.local', 'share')
+  const dataDir = config.dataDir ?? join(base, 'stablog')
+  if (!isAbsolute(dataDir)) throw new Error('稳部落数据目录必须为绝对路径')
+  const service = new WorkbenchService(dataDir)
+  ctx.effect(() => {
+    const unregister = ctx.webServer.register({
+      kind: 'prefix',
+      path: prefix,
+      handler: createRoute(service, request => ctx.connection.requestRejection(request)),
+    })
+    void service.start().catch(() => undefined)
+    return async () => {
+      unregister()
+      await service.dispose()
+    }
+  })
+}

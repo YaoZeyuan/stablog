@@ -1,88 +1,104 @@
-# 稳部落 stablog
+# 稳部落
 
-**稳部落** 由 [姚泽源](http://www.yaozeyuan.online/) 编写，采用 [MIT](http://opensource.org/licenses/MIT) 协议进行许可。
+稳部落是 DeepSeek Harness（DSH）插件，用于备份微博、浏览本地归档和生成离线 HTML 电子书。
 
-- 项目基于微博现有接口+TypeScript 构建，为微博网友提供一个方便的, 以供自己阅读/备份/自身结集整理的方式
+[安装与登录](website/guide/install.md) · [备份微博](website/guide/backup.md) · [浏览档案与导出](website/guide/archive.md) · [常见问题](website/guide/faq.md)
 
-目前支持 Windows 64 位系统 & Mac 平台上使用
+## 安装
 
-**严禁将本软件及其衍生品用于任何商业用途**
+在 DSH 新建「标准」会话，复制下面整段提示词并发送。若会话未提供 `plugin_manager`，可以换到「创造」会话再试。
 
-接受功能建议, 但一般不接受定制开发需求
+```text
+请在我当前的 DeepSeek Harness 中安装稳部落（微博备份工作台）的 Beta 版。
+用 DSH 自带的 plugin_manager 管理当前 profile。先用 list_bundles 检查 stablog-4-weibo。
+如果还未安装，调用 install_bundle，target 为 stablog-4-weibo@beta，registry 为 https://registry.npmjs.org/。
+如果已安装但未启用，用 set_bundle 为 stablog-4-weibo 设置 enabled=true。
+如果 DSH 请求审批，请让我在 DSH 中确认。安装后检查实际版本和启用状态。
+安装并启用后，告诉我从左下角点「稳部落」。工具提示需要重启时，请告诉我重启。
+如果会话没有插件管理工具，请指引我在「插件 → 添加插件」中输入 stablog-4-weibo@beta。
+```
 
-## 项目动机
+也可以直接在 DSH 的「插件 → 添加插件」中输入 `stablog-4-weibo@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/boot/plugin-manager/README.zh.md)
 
-由于微博检测脚本识别能力有限, 在治理微博风气中先后误炸了一批爱国者账号(@马前卒/@于帅洋是琢玉郎/@Aiorios 先生/etc), 所以起一个项目, 为大家提供一个可以备份/导出微博的工具.
+| 系统 | 本机环境 | 默认数据目录 |
+| --- | --- | --- |
+| Windows | DSH Desktop 或本机 DSH Web，已安装 Edge 或 Chrome | `%LOCALAPPDATA%\stablog` |
+| macOS | DSH Desktop 或本机 DSH Web，已安装 Chrome 或 Edge，登录钥匙串可用 | `~/Library/Application Support/stablog` |
+| Linux | 本机 DSH Web，具有图形桌面会话、Chrome、Edge 或 Chromium，以及 `secret-tool` 和可用的 Secret Service 密钥环。Ubuntu / Debian 的工具包名为 `libsecret-tools` | `$XDG_DATA_HOME/stablog`，默认 `~/.local/share/stablog` |
 
-# 软件下载
+使用 DSH 命令行时，可将 npm 上的 Beta 版本添加到 Web profile。
 
-最新版本: 3.5.1
+```sh
+dsh plugin --profile web add stablog-4-weibo@beta
+dsh --profile web
+```
 
-[点击进入下载页](https://www.yaozeyuan.online/stablog/)
+打开一个 DSH 会话，再点左下角独占一行的「稳部落」进入工作台。后台子进程使用 DSH 宿主的 Node 运行时。
 
-[更新历史](./changelog.md)
+## 使用
 
-# 使用指南
+1. 点击「登录微博」，在稳部落打开的独立浏览器窗口完成官方微博登录。后台确认并保存 Cookie 后会关闭窗口。
+2. 粘贴要备份的微博主页链接或填写 UID，每行一个。工作台会解析为 UID，再按所选页码和输出范围创建任务。任务页显示当前进度、暂停和续跑操作。
+3. 任务完成后保存 HTML ZIP，解压并打开其中的 `html/index.html` 离线阅读。
 
-1.  点击`登录微博`, 登录.
-    1.  由于微博网页本身问题, 输入账号/密码/验证码时略有卡顿, 请等待 10 秒后鼠标多点几下即可
-    2.  ![登录微博](https://cdn.jsdelivr.net/gh/YaoZeyuan/stablog@master/./doc/img/登录微博.png)
-2.  备份微博
-    1.  回到`系统设置`页面, 将自己的微博主页地址贴进输入框
-        1.  支持识别以下形式的 url
-            1.  https://weibo.com/u/1234567890
-            2.  https://weibo.com/abcdefg
-            3.  https://m.weibo.cn/profile/1234567890
-            4.  https://m.weibo.cn/u/1234567890
-    2.  点击`同步用户信息`按钮, 可看到预估的备份时长
-    3.  点击`开始备份`, 执行备份操作
-    4.  ![填写用户主页地址](https://cdn.jsdelivr.net/gh/YaoZeyuan/stablog@master/./doc/img/点击开始备份.png)
-3.  在`运行日志`中可见当前备份进度.
-    1.  ![查看运行日志](https://cdn.jsdelivr.net/gh/YaoZeyuan/stablog@master/./doc/img/查看运行日志.png)
-4.  备份完成后自动打开电子书所在目录
-    1.  在`稳部落输出的电子书`目录下, 即为输出的电子书, 其中,
-        1.  `html`目录下为网页文件输出地址, `index.html`为入口页.
-        2.  `pdf`目录下为 pdf 输出位置
-        3.  ![电子书输出目录](https://cdn.jsdelivr.net/gh/YaoZeyuan/stablog@master/./doc/img/电子书输出目录.png)
-    2.  pdf 电子书输出效果
-        1.  ![pdf电子书效果](https://cdn.jsdelivr.net/gh/YaoZeyuan/stablog@master/./doc/img/pdf电子书效果.png)
-    3.  html 电子书输出效果
-        1.  ![html电子书效果](https://cdn.jsdelivr.net/gh/YaoZeyuan/stablog@master/./doc/img/html电子书效果.png)
-5.  输出的 pdf 文件中, 按`年-月-日`生成目录, 支持在文件内搜索文本
+支持桌面端的 `weibo.com/u/UID`、移动端的 `m.weibo.cn/u/UID` 和 `m.weibo.cn/profile/UID`。昵称链接 `weibo.com/n/昵称` 及个性域名 `weibo.com/个性域名` 需要登录微博后查询。
 
-# 高级功能
+工作台首屏的「本机备份服务」开关控制稳部落后台。关闭会暂停运行中的备份，重新开启后从已保存的进度继续。
 
-更复杂的使用方法见
+插件启动时会用保存的 Cookie 校验账号。Cookie 失效时，任务等原账号重新登录后继续。分页抓取时，每页数据与下一页的位置同时提交到 SQLite，退出后可从上次提交处恢复。
 
-[高级功能](./doc/高级功能.md)
+点击「检查登录」后，工作台会弹窗显示结果。登录有效时显示账号 UID。
 
-# Q & A
+「本地档案」用与 HTML 导出相同的微博卡片样式预览备份。新浪图床的图片由本机服务加载，预览和导出共用磁盘缓存。可在页脚输入页码，按 Enter 或点击「跳转」。
 
-问: 软件安全吗, 为什么一定要登录后才能使用?
-答: 作者可以保证从项目 Github 主页上下载的软件安全可靠. 项目源代码开放, 实在不放心可以基于源代码自行编译. 由于是微博备份项目,只有登录自己的微博账号后才能看到发布的所有微博, 所以必须要登录.
+`stablog.sqlite` 保存归档、任务和进度。Windows 使用 DPAPI 保护 Cookie。macOS 和 Linux 将加密后的 Cookie 写入数据目录，密钥分别由 macOS 钥匙串和 Linux Secret Service 保存。也可在 DSH 配置补丁中设置 `stablog-host` 的 `config.dataDir` 为绝对路径。
 
-问: 为什么备份这么慢? 为什么每次都要等 20s 之后才抓取下一条微博?
-答: 新浪对爬虫进行了严格限制, 20s 抓一次是我试验多次之后, 可以安全备份微博数据的最短间隔. 作为为非开发人员提供的备份工具, **稳定**第一
+## 开发与打包
 
-问: 能不能加速备份, 实在是太慢了...
-答: 3.1.0 版本后添加了`数据导入导出`和`指定备份范围`功能, 可以多找几台电脑, 每台电脑只备份 10~100 页, 导出数据后再集中导入. 输出时在`开发调试`面板中选择`跳过抓取`即可
-附: 单台电脑所有应用出口都是一个 ip, 而微博会根据 ip 屏蔽爬虫, 所以本机开多个应用不能加速(只能导致 ip 被 ban, 无法备份), 必须要多地多台电脑才行.
+```powershell
+pnpm install --frozen-lockfile
+pnpm test
+npm pack
+```
 
-问: 20 秒备份 10 条微博, 但我有 10 万条微博需要备份, 全程备份预估需要 180 小时, 是不是超出软件能力范围了
-答: 这么多微博备份起来确实很麻烦...但还是有机会, 可以参考[高级功能](./doc/高级功能.md#微博数量巨大1-万条以上)中的介绍.
+仓库根目录就是插件包。开发和验收使用 Node 26。TypeScript 通过 `tsc` 编译，`npm pack` 会构建宿主、工作台和 HTML 模板，并将结果与 Cordis 注册清单打包。DSH 安装时解析 npm 依赖，`better-sqlite3` 的 Windows、macOS 和 Linux 预编译绑定随包分发。
 
-问: 我是 XXX 系统, 没法运行软件, 我该怎么办
-答: 由于硬件缺失, 作者目前只在 Windows10 64 位系统上进行过测试. 如果有问题的话可以留言反馈 & 找同事借用台 win10 64 位系统的电脑(2020 年后出品的笔记本电脑基本都可以).
+### 官方文档站
 
-问: 安装完之后无法运行, 弹框提示:"A JavaScript error occurred in main process" 是怎么回事?
-答: 一般是因为软件没有写入文件权限, 改装到 D 盘就可以了
+官网源码在 `website/`。修改 `website/guide/` 下的 Markdown 即可更新对应的站点页面，首页使用独立的 Vue 组件。安装仓库依赖后，在仓库根目录运行：
 
-# 功能建议
+```sh
+pnpm docs:dev
+```
 
-欢迎通过[issue](https://github.com/YaoZeyuan/stablog/issues)提建议
+`pnpm docs:build` 生成静态站点到 `website/.vitepress/dist/`，`pnpm docs:preview` 可在本机预览构建结果。
 
-[开发说明](./doc/开发说明.md)
+## 发布
 
-## Stargazers over time
+先提交要发布的代码并确认 Git 工作区干净，然后用有发布权限的账号登录 npm 官方 registry。
 
-![Stargazers over time](https://starchart.cc/YaoZeyuan/stablog.svg)
+```sh
+npm login --registry=https://registry.npmjs.org/
+```
+
+两条发布命令共用测试、打包、版本提交、上传和发布结果核对流程。`--dry-run` 只查询和预览目标版本与标签。
+
+### Beta
+
+```sh
+pnpm run publish-beta --dry-run
+pnpm run publish-beta
+```
+
+首发使用 `4.0.0-beta.1` 并发布到 `beta` 标签。当前版本尚未发布时继续使用该版本，已经发布时根据同一版本下已发布的 Beta 编号递增。
+
+### 正式版
+
+```sh
+pnpm run publish-prod --dry-run
+pnpm run publish-prod
+```
+
+把当前 Beta 的基础版本发布到 `latest` 标签，例如将 `4.0.0-beta.2` 发布为 `4.0.0`。如果版本已提交但上传失败，重新运行会继续发布同一个版本。要发布下一个正式版本，先在 `package.json` 中设置目标版本并提交。
+
+[迁移方案](plan/任务1-迁移为dsh插件/迁移可行性分析.md)

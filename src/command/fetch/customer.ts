@@ -1,18 +1,19 @@
-import Base from '~/src/command/fetch/base'
-import TypeTaskConfig from '~/src/type/namespace/task_config'
-import PathConfig from '~/src/config/path'
+import Base from './base'
+import TypeTaskConfig from '../../type/namespace/task_config'
+import PathConfig from '../../config/path'
 import fs from 'fs'
 import _ from 'lodash'
 import json5 from 'json5'
 import dayjs from 'dayjs'
+import type { AxiosRequestConfig } from 'axios'
 
-import ApiWeibo from '~/src/api/weibo'
-import MMblog from '~/src/model/mblog'
-import MMblogUser from '~/src/model/mblog_user'
-import MFetchErrorRecord from '~/src/model/fetch_error_record'
-import CommonUtil from '~/src/library/util/common'
-import * as TypeWeibo from '~/src/type/namespace/weibo'
-import Util from '~/src/library/util/common'
+import ApiWeibo from '../../api/weibo'
+import MMblog from '../../model/mblog'
+import MMblogUser from '../../model/mblog_user'
+import MFetchErrorRecord from '../../model/fetch_error_record'
+import CommonUtil from '../../library/util/common'
+import * as TypeWeibo from '../../type/namespace/weibo'
+import Util from '../../library/util/common'
 import querystring from 'query-string'
 // dayjs需要安装插件后, 才能支持识别复杂文本串
 import customParseFormat from 'dayjs/plugin/customParseFormat'
@@ -31,6 +32,20 @@ const Const_Retry_Wait_Seconds = 30
  */
 const Const_Fetch_Wati_Seconds = 20
 
+type FetchFailure = Parameters<typeof MFetchErrorRecord.asyncAddErrorRecord>[0]
+type WorkbenchFetchOptions = {
+  signal?: AxiosRequestConfig['signal']
+  wait(ms: number): Promise<unknown>
+}
+type WorkbenchHydration = WorkbenchFetchOptions & { failures: FetchFailure[] }
+
+const interruptCodes = new Set(['LOGIN_REQUIRED', 'WEIBO_UNAVAILABLE', 'WEIBO_RATE_LIMITED'])
+
+function stopWorkbenchHydration(error: unknown, options?: WorkbenchHydration) {
+  if (options && (options.signal?.aborted || interruptCodes.has((error as { code?: string })?.code ?? ''))) {
+    throw error
+  }
+}
 
 class FetchCustomer extends Base {
   fetchStartAtPageNo = 0
@@ -48,6 +63,37 @@ class FetchCustomer extends Base {
 
   static get description() {
     return `从${PathConfig.customerTaskConfigUri}中读取自定义抓取任务并执行`
+  }
+
+  async fetchWorkbenchUser(uid: string, options: WorkbenchFetchOptions) {
+    const info = await ApiWeibo.asyncGetUserInfoResponseData(uid, options.signal)
+    if (!info?.userInfo || `${info.userInfo.id}` !== uid) {
+      throw Object.assign(new Error(`无法确认微博用户 ${uid}`), { code: 'WEIBO_UNAVAILABLE' })
+    }
+    await options.wait(1000)
+    const count = await ApiWeibo.asyncGetWeiboCount({ author_uid: uid, st: this.requestConfig.st }, options)
+    return { user: { author_uid: uid, raw_json: JSON.stringify(info.userInfo) }, totalPages: Math.ceil(count / 10) }
+  }
+
+  async fetchWorkbenchPage(uid: string, page: number, options: WorkbenchFetchOptions) {
+    const result = await ApiWeibo.asyncStep3GetWeiboList(this.requestConfig.st, uid, page, options)
+    const posts = result.recordList.map(card => card.mblog).filter(post => post?.user && (post.mid || post.id))
+    if (!result.isSuccess || (result.recordList.length && !posts.length)) {
+      throw Object.assign(new Error(`无法读取微博第 ${page} 页`), { code: 'WEIBO_UNAVAILABLE' })
+    }
+    return posts
+  }
+
+  async prepareWorkbenchPage(uid: string, posts: TypeWeibo.TypeMblog[], options: WorkbenchFetchOptions) {
+    const failures: FetchFailure[] = []
+    const rows = []
+    for (const post of posts) {
+      if (options.signal?.aborted) throw new Error('任务已暂停')
+      const result = await this.asyncHydrateMBlog({ author_uid: uid, mblog: post }, { ...options, failures })
+      if (result.hasFetch) await options.wait(1000)
+      rows.push({ ...this.archiveRow(result.record), complete: result.isSuccess })
+    }
+    return { rows, failures }
   }
 
   async execute(args: any, options: any): Promise<any> {
@@ -524,7 +570,7 @@ class FetchCustomer extends Base {
     mblog
   }: {
     author_uid: string, mblog: TypeWeibo.TypeMblog
-  }): Promise<{
+  }, workbench?: WorkbenchHydration): Promise<{
     isSuccess: boolean,
     record: TypeWeibo.TypeMblog
     hasFetch: boolean
@@ -540,6 +586,10 @@ class FetchCustomer extends Base {
     }
 
     let hasFetch = false
+    const recordFailure = async (failure: FetchFailure) => {
+      if (workbench) workbench.failures.push({ ...failure, error_info_json: '{}' })
+      else await MFetchErrorRecord.asyncAddErrorRecord(failure)
+    }
     const asyncGetLongTextWeibo = async ({ bid }: { bid: string }) => {
       let retryCount = 0
       let isSuccess = false
@@ -551,12 +601,15 @@ class FetchCustomer extends Base {
           const result = await ApiWeibo.asyncGetLongTextWeibo({
             bid,
             st: this.requestConfig.st
-          })
+          }, workbench?.signal)
+          if (workbench && _.isEmpty(result)) throw new Error('微博没有返回长文内容')
           this.log(`${author_uid}的微博${mblog.id}对应的长微博${bid}获取成功`)
           return result
         } catch (e) {
+          stopWorkbenchHydration(e, workbench)
           errorInfo = e as Error
           retryCount++
+          if (workbench) break
           this.log(`第${retryCount}/${maxRetryCount}次获取${author_uid}的微博${mblog.id}对应的长微博${bid}获取失败, 休眠${Const_Retry_Wait_Seconds}s后重试`)
           await Util.asyncSleep(1000 * Const_Retry_Wait_Seconds)
 
@@ -569,10 +622,10 @@ class FetchCustomer extends Base {
       this.log(`${maxRetryCount}次获取${author_uid}的微博${mblog.id}对应的长微博${bid}获取均失败, 录入数据库`)
 
       // 有uniq索引限制, 可以多次replace, 不会出现重复
-      await MFetchErrorRecord.asyncAddErrorRecord({
+      await recordFailure({
         author_uid: author_uid,
         resource_type: 'long_text_weibo',
-        long_text_weibo_id: mblog.bid,
+        long_text_weibo_id: workbench ? bid : mblog.bid,
         article_url: '',
         lastest_page_mid: '',
         lastest_page_offset: 0,
@@ -598,12 +651,15 @@ class FetchCustomer extends Base {
       while (retryCount < maxRetryCount && isSuccess === false) {
         this.log(`${author_uid}的微博${mblog.id}为微博文章${articleId}, 第${retryCount + 1}/${maxRetryCount}次尝试获取文章内容`)
         try {
-          const result = await ApiWeibo.asyncGetWeiboArticle(articleId)
+          const result = await ApiWeibo.asyncGetWeiboArticle(articleId, workbench?.signal)
+          if (workbench && _.isEmpty(result)) throw new Error('微博没有返回文章内容')
           this.log(`${author_uid}的微博${mblog.id}对应的微博文章${articleId}获取成功`)
           return result
         } catch (e) {
+          stopWorkbenchHydration(e, workbench)
           errorInfo = e as Error
           retryCount++
+          if (workbench) break
           this.log(`第${retryCount}/${maxRetryCount}次获取${author_uid}的微博${mblog.id}对应的微博文章${articleId}获取失败, 休眠${Const_Retry_Wait_Seconds}s后重试`)
           await Util.asyncSleep(1000 * Const_Retry_Wait_Seconds)
           // 更新st
@@ -615,7 +671,7 @@ class FetchCustomer extends Base {
       this.log(`${maxRetryCount}次获取${author_uid}的微博${mblog.id}对应的微博文章${articleId}获取均失败, 录入数据库`)
 
       // 有uniq索引限制, 可以多次replace, 不会出现重复
-      await MFetchErrorRecord.asyncAddErrorRecord({
+      await recordFailure({
         author_uid: author_uid,
         resource_type: 'article',
         long_text_weibo_id: '',
@@ -730,9 +786,9 @@ class FetchCustomer extends Base {
    * @param mblog 
    * @returns 
    */
-  private async asyncReplaceMblogIntoDb(mblog: TypeWeibo.TypeMblog) {
+  private archiveRow(mblog: TypeWeibo.TypeMblog) {
     // 处理完毕, 将数据存入数据库中
-    let id = mblog.id
+    let id = mblog.id || mblog.mid
     let author_uid = `${mblog.user.id}`
     let createAt = 0
     // 目前微博的created_at字段均为标准时区字符串格式
@@ -742,15 +798,19 @@ class FetchCustomer extends Base {
     let is_retweet = mblog.retweeted_status ? 1 : 0
     let is_article = mblog.article ? 1 : 0
 
-    // 这里可能会出报SQLITE_BUSY: database is locked
-    await MMblog.replaceInto({
+    return {
       id,
       author_uid,
       is_retweet,
       is_article,
       raw_json,
       post_publish_at: mblog.created_timestamp_at,
-    }).catch((e: Error) => {
+    }
+  }
+
+  private async asyncReplaceMblogIntoDb(mblog: TypeWeibo.TypeMblog) {
+    // 这里可能会出报SQLITE_BUSY: database is locked
+    await MMblog.replaceInto(this.archiveRow(mblog)).catch((e: Error) => {
       this.log('数据库插入出错 => ', {
         name: e?.name,
         message: e?.message,
@@ -809,3 +869,5 @@ class FetchCustomer extends Base {
 }
 
 export default FetchCustomer
+
+export type WorkbenchFetcher = Pick<FetchCustomer, 'fetchWorkbenchUser' | 'fetchWorkbenchPage' | 'prepareWorkbenchPage'>

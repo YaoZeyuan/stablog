@@ -1,0 +1,12 @@
+{
+  "name": "stablog-desktop",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": { "platform": "web" }
+  }
+}

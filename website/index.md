@@ -1,0 +1,24 @@
+---
+layout: page
+pageClass: archive-home
+title: 稳部落 · 微博备份工作台
+titleTemplate: false
+description: 用稳部落把微博文字、转发和图片保存到本地，在 DeepSeek Harness 里管理备份，导出可以离线翻阅的 HTML 电子书。
+head:
+  - - meta
+    - { property: 'og:title', content: '稳部落 · 微博备份工作台' }
+  - - meta
+    - { property: 'og:description', content: '备份微博、翻阅本地档案，把图文导出为离线电子书。查看工作台实景和安装指南。' }
+  - - meta
+    - { property: 'og:image', content: 'https://stablog.yaozeyuan.online/archive-cover.webp' }
+  - - meta
+    - { property: 'og:url', content: 'https://stablog.yaozeyuan.online/' }
+  - - meta
+    - { property: 'og:type', content: 'website' }
+---
+
+<script setup>
+import ArchiveHome from './.vitepress/theme/ArchiveHome.vue'
+</script>
+
+<ArchiveHome />

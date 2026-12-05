@@ -1,8 +1,7 @@
-import { Command } from '@adonisjs/ace'
 import _ from 'lodash'
-import logger from '~/src/library/logger'
+import logger from '../library/logger'
 
-class Base extends Command {
+class Base {
   static get signature() {
     return `
      Parse:Base

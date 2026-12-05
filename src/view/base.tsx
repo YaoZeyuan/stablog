@@ -1,41 +1,11 @@
 import React from 'react'
 import ReactDomServer from 'react-dom/server'
-import TypeWeibo, { TypeWeiboListByDay } from '~/src/type/namespace/weibo'
-import CommonUtil from '~/src/library/util/common'
+import TypeWeibo, { TypeWeiboListByDay } from '../type/namespace/weibo'
+import CommonUtil from '../library/util/common'
 import dayjs from 'dayjs'
 import _ from 'lodash'
-import DATE_FORMAT from '~/src/constant/date_format'
-import Logger from '~/src/library/logger'
-
-class CommentCompontent extends React.Component<
-  {
-    agreeCount: number
-    commentCount: number
-    createAt: number
-    updateAt: number
-  },
-  {}
-> {
-  render() {
-    return (
-      <div className="comment">
-        <div className="info-flex-line">
-          <span className="float-left">赞同:{this.props.agreeCount}</span>
-          <span className="float-right">
-            创建时间:{dayjs.unix(this.props.createAt).format(DATE_FORMAT.DATABASE_BY_DAY)}
-          </span>
-        </div>
-        <div className="clear-float" />
-        <div className="info-flex-line">
-          <span className="float-left">评论:{this.props.commentCount}</span>
-          <span className="float-right">
-            最后更新:{dayjs.unix(this.props.updateAt).format(DATE_FORMAT.DATABASE_BY_DAY)}
-          </span>
-        </div>
-      </div>
-    )
-  }
-}
+import DATE_FORMAT from '../constant/date_format'
+import Logger from '../library/logger'
 
 class Base {
   static renderIndex(bookname: string, recordList: Array<TypeWeiboListByDay>) {
@@ -67,9 +37,10 @@ class Base {
 
   static generatePageElement(title: string, contentElementList: Array<React.ReactElement<any>>) {
     return (
-      <html xmlns="http://www.w3.org/1999/xhtml">
+      <html lang="zh-CN">
         <head>
           <meta charSet="utf-8" />
+          <meta httpEquiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'" />
           <title>{title}</title>
           <link rel="stylesheet" type="text/css" href="../css/normalize.css" />
           <link rel="stylesheet" type="text/css" href="../css/markdown.css" />
@@ -286,7 +257,13 @@ class Base {
               {/*用户头像*/}
               <header className="weibo-top m-box m-avatar-box">
                 <a className="m-img-box">
-                  <img src={mblog.user.avatar_hd} />
+                  <img
+                    src={mblog.user.avatar_hd}
+                    data-avatar-large={mblog.user.avatar_large}
+                    data-profile-image={mblog.user.profile_image_url}
+                    data-archive-avatar="true"
+                    alt=""
+                  />
                   <i className="m-icon m-icon-goldv-static" />
                 </a>
                 <div className="m-box-col m-box-dir m-box-center">

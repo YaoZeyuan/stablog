@@ -1,0 +1,237 @@
+type Status = { state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed'; url?: string; message?: string }
+type ServiceAction = 'start' | 'stop'
+type React = {
+  createElement(element: string, attributes: Record<string, unknown>, ...children: unknown[]): unknown
+  useState<T>(initial: T): [T, (value: T) => void]
+  useRef<T>(initial: T): { current: T }
+  useEffect(effect: () => (() => void) | void, dependencies: readonly unknown[]): void
+}
+type Context = {
+  effect(setup: () => () => void): void
+  slots: {
+    inject(slot: string, register: () => () => void): void
+    register(options: { name: string; id?: string; key?: string }, component: (props: { wide: boolean }) => unknown): () => void
+  }
+  sidebarRightTabs: { register(tab: object): () => void }
+  sidebarRight: { openTab(kind: string): void }
+  fileActions: {
+    canSaveAs: boolean
+    save(source: { url: string; name: string; read(signal: AbortSignal): Promise<Blob> }, mode: 'saveAs' | 'download'):
+      Promise<{ status: string }>
+  }
+}
+type Loader = {
+  load(module: { id: string; factory(require: (name: string) => unknown): { inject: string[]; apply(context: Context): void } }): void
+}
+
+// DSH evaluates client bundles as classic scripts in a shared browser realm.
+;(() => {
+  const tab = 'stablog-workbench'
+  const title = '稳部落'
+  const idPattern = /^[a-zA-Z0-9_-]{1,100}$/
+  const sidebarCss = `
+  div:has(> [data-slot="sidebar.footer.action"] .stablog-sidebar-entry[data-wide]){flex-wrap:wrap}
+  .stablog-sidebar-entry{box-sizing:border-box;min-width:0;padding-block:4px}
+  .stablog-sidebar-entry[data-wide]{flex:0 0 100%;width:100%;padding-inline:calc(var(--dsh-sidebar-paint-inset,10px) + 1px)}
+  .stablog-sidebar-button{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;min-height:30px;padding:3px 7px;border-radius:var(--dsw-radius-md,8px);background:light-dark(#f7ede5,#3d2d24);border:1px solid light-dark(#d2b39d,#896a57);color:light-dark(#713e26,#f0ccb4);font:inherit;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer}
+  .stablog-sidebar-entry[data-wide] .stablog-sidebar-button{min-height:38px}
+  .stablog-sidebar-button:hover{background:light-dark(#f1e0d3,#50392d)}
+  .stablog-sidebar-button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+  .stablog-sidebar-error{margin:4px 0 0;font-size:12px;text-align:center;color:var(--dsw-alias-label-secondary,inherit)}
+  `
+  const workbenchCss = `
+  .stablog-workbench{display:flex;flex-direction:column;width:100%;height:100%;min-height:24rem;color-scheme:light dark;background:light-dark(#f4f6f5,#141b18);color:light-dark(#192521,#e7eee9)}
+  .stablog-service{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;box-sizing:border-box;width:100%;padding:8px clamp(14px,3vw,28px);border-bottom:1px solid light-dark(#dce4df,#35463e)}
+  .stablog-service-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;line-height:1.45}
+  .stablog-service-heading strong{font-weight:650}
+  .stablog-service-status,.stablog-service-description{font-size:12px;color:light-dark(#54665f,#acbbb3)}
+  .stablog-service-description{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
+  .stablog-service-error{color:light-dark(#8f3126,#ffc2b3)}
+  .stablog-service-switch{display:grid;place-items:center;min-width:44px;min-height:36px;padding:0;border:0;border-radius:8px;background:transparent;cursor:pointer}
+  .stablog-service-switch:focus-visible{outline:2px solid light-dark(#186a52,#8ed6b8);outline-offset:1px}
+  .stablog-service-switch:disabled{cursor:default;opacity:.65}
+  .stablog-service-track{position:relative;width:34px;height:20px;border-radius:12px;background:light-dark(#697d73,#596b62)}
+  .stablog-service-track::after{content:'';position:absolute;inset:3px auto auto 3px;width:14px;height:14px;border-radius:50%;background:#fff}
+  .stablog-service-switch[aria-checked="true"] .stablog-service-track{background:light-dark(#186a52,#257656)}
+  .stablog-service-switch[aria-checked="true"] .stablog-service-track::after{transform:translateX(14px)}
+  `
+  const serviceStates: Record<Status['state'], string> = {
+    stopped: '已停止', starting: '正在启动', running: '运行中', stopping: '正在停止', failed: '启动或运行失败',
+  }
+
+  function localWorkbench(input?: string) {
+    if (typeof input !== 'string') return
+    try {
+      const url = new URL(input)
+      if (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port && url.pathname === '/'
+          && !url.search && !url.username && !url.password && /^#[a-f0-9]{64}$/.test(url.hash)) {
+        return url
+      }
+    } catch { /* The service hasn't provided a valid workbench link yet. */ }
+  }
+
+  async function control(action: string, signal: AbortSignal): Promise<Status> {
+    const response = await fetch('/stablog/' + action, {
+      credentials: 'same-origin', cache: 'no-store', signal,
+      ...(action === 'status' ? {} : { method: 'POST', headers: { 'x-stablog-control': '1' } }),
+    })
+    const body = await response.json()
+    if (!response.ok) throw new Error(body.error || '稳部落暂不可用')
+    return body
+  }
+
+  const loader = (window as Window & { __ModuleLoader__?: Loader }).__ModuleLoader__
+  if (!loader) throw new Error('请在 DSH 中打开稳部落')
+  loader.load({
+    id: 'stablog-desktop',
+    factory(require) {
+      const { createElement: h, useEffect, useState, useRef } = require('react') as React
+      return {
+        inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'fileActions'],
+        apply(context) {
+          context.effect(() => context.sidebarRightTabs.register({
+            id: tab, kind: tab, title: () => title,
+            guide: [{ id: tab, order: 35, title: () => title, description: () => '备份微博并生成 HTML 电子书' }],
+          }))
+          context.slots.inject('sidebar.right.pane.tab', () => context.slots.register({
+            name: 'sidebar.right.pane.tab', key: tab,
+          }, Workbench))
+          context.slots.inject('sidebar.footer.action', () => context.slots.register({
+            name: 'sidebar.footer.action', id: tab,
+          }, SidebarEntry))
+
+          function SidebarEntry({ wide }: { wide: boolean }) {
+            const [error, setError] = useState('')
+            return h('div', { className: 'stablog-sidebar-entry', 'data-wide': wide ? '' : undefined },
+              h('style', null, sidebarCss),
+              h('button', {
+                type: 'button', className: 'stablog-sidebar-button', title: error || title, 'aria-label': title,
+                onClick() {
+                  try { context.sidebarRight.openTab(tab); setError('') }
+                  catch { setError('请先打开一个 DSH 会话') }
+                },
+              }, wide ? title : '稳'),
+              error && wide ? h('p', { className: 'stablog-sidebar-error', role: 'status' }, error) : null,
+            )
+          }
+
+          function Workbench() {
+            const [status, setStatus] = useState<Status | undefined>(undefined)
+            const [connectionError, setConnectionError] = useState('')
+            const [actionError, setActionError] = useState('')
+            const [action, setAction] = useState<ServiceAction | undefined>(undefined)
+            const inFlight = useRef(false)
+            const generation = useRef(0)
+            const frame = useRef<HTMLIFrameElement | null>(null)
+            const url = status?.state === 'running' ? localWorkbench(status.url) : undefined
+            const origin = url?.origin
+            useEffect(() => {
+              const abort = new AbortController()
+              let polling = false
+              async function refresh() {
+                if (polling || inFlight.current || abort.signal.aborted) return
+                polling = true
+                const revision = generation.current
+                try {
+                  const response = await control('status', AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]))
+                  if (abort.signal.aborted || revision !== generation.current) return
+                  setStatus(response)
+                  setConnectionError('')
+                } catch (reason) {
+                  if (!abort.signal.aborted && revision === generation.current) {
+                    setConnectionError(reason instanceof Error ? reason.message : '无法读取工作台状态')
+                  }
+                } finally { polling = false }
+              }
+              const timer = window.setInterval(refresh, 1500)
+              void refresh()
+              return () => { window.clearInterval(timer); abort.abort() }
+            }, [])
+
+            useEffect(() => {
+              if (!origin) return
+              const abort = new AbortController()
+              async function save(event: MessageEvent) {
+                if (event.origin !== origin || event.source !== frame.current?.contentWindow) return
+                const request = event.data
+                if (request?.type !== 'stablog:save' || typeof request.id !== 'string' || !idPattern.test(request.id)
+                    || typeof request.requestId !== 'string' || !idPattern.test(request.requestId)) return
+                const jobId = request.jobId
+                if (typeof jobId !== 'string' || !idPattern.test(jobId)) return
+                const path = '/stablog/artifacts/' + jobId + '/' + request.id
+                const download = new URL(path, window.location.href)
+                let filename = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200) : ''
+                if (!filename) filename = '稳部落电子书.zip'
+                let result
+                try {
+                  result = await context.fileActions.save({
+                    url: download.href,
+                    name: filename,
+                    async read(signal) {
+                      const response = await fetch(download, { signal: AbortSignal.any([signal, abort.signal]), credentials: 'same-origin' })
+                      if (!response.ok) throw new Error('无法读取导出文件')
+                      return response.blob()
+                    },
+                  }, context.fileActions.canSaveAs ? 'saveAs' : 'download')
+                } catch {
+                  result = { status: 'error', message: '保存失败，可以重试' }
+                }
+                if (!abort.signal.aborted) {
+                  frame.current?.contentWindow?.postMessage({ ...result, type: 'stablog:save-result', requestId: request.requestId }, origin)
+                }
+              }
+              window.addEventListener('message', save)
+              return () => { window.removeEventListener('message', save); abort.abort() }
+            }, [origin])
+
+            async function change(next: ServiceAction) {
+              if (inFlight.current) return
+              inFlight.current = true
+              generation.current++
+              setAction(next)
+              setActionError('')
+              try {
+                setStatus(await control(next, AbortSignal.timeout(25000)))
+                setConnectionError('')
+              } catch (reason) {
+                setActionError(reason instanceof Error ? reason.message : '操作失败')
+              } finally {
+                inFlight.current = false
+                setAction(undefined)
+              }
+            }
+
+            const state = action === 'start' ? 'starting' : action === 'stop' ? 'stopping' : status?.state
+            const busy = state === 'starting' || state === 'stopping'
+            const checked = status?.state === 'running' || status?.state === 'stopping'
+            const canToggle = Boolean(status) && !busy && !connectionError
+            const statusText = connectionError ? '状态暂不可读' : state ? serviceStates[state] : '正在连接'
+            const error = actionError || connectionError || status?.message
+            return h('div', { className: 'stablog-workbench' },
+              h('style', null, workbenchCss),
+              h('section', { className: 'stablog-service', 'aria-label': '本机备份服务' },
+                h('div', { className: 'stablog-service-heading' },
+                  h('strong', null, '本机备份服务'),
+                  h('span', { className: 'stablog-service-status', role: 'status' }, statusText),
+                ),
+                h('button', {
+                  type: 'button', role: 'switch', 'aria-label': '本机备份服务', 'aria-checked': checked,
+                  className: 'stablog-service-switch', disabled: !canToggle,
+                  onClick: () => { if (canToggle) void change(checked ? 'stop' : 'start') },
+                }, h('span', { className: 'stablog-service-track', 'aria-hidden': 'true' })),
+                error
+                  ? h('p', { className: 'stablog-service-description stablog-service-error', role: 'alert' }, error)
+                  : h('p', { className: 'stablog-service-description' },
+                    checked ? '关闭会暂停正在运行的备份。重新开启后从已保存的进度继续。' : '开启后可创建备份任务和查看本地档案。'),
+              ),
+              url ? h('iframe', {
+                ref: frame, src: url.href, title, sandbox: 'allow-scripts allow-forms allow-same-origin',
+                referrerPolicy: 'no-referrer', style: { width: '100%', flex: '1 1 auto', border: 0 },
+              }) : null,
+            )
+          }
+        },
+      }
+    },
+  })
+})()

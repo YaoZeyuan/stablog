@@ -1,8 +1,11 @@
 import _ from 'lodash'
-import Base from '~/src/api/base'
-import * as TypeWeibo from '~/src/type/namespace/weibo'
-import Util from '~/src/library/util/common'
+import Base from './base'
+import * as TypeWeibo from '../type/namespace/weibo'
+import Util from '../library/util/common'
 import dayjs from 'dayjs'
+import type { AxiosRequestConfig } from 'axios'
+
+type RequestSignal = AxiosRequestConfig['signal']
 
 /**
  * 用户信息部分容器 id
@@ -60,6 +63,7 @@ export default class Weibo extends Base {
     st: string,
     author_uid: string,
     page: number = 1,
+    options?: { signal?: RequestSignal },
   ): Promise<{
     recordList: TypeWeibo.TypeWeiboRecord[],
     isSuccess: boolean,
@@ -77,6 +81,7 @@ export default class Weibo extends Base {
     try {
       weiboResponse = <TypeWeibo.TypeWeiboListResponse>await Base.http
         .get(baseUrl, {
+          signal: options?.signal,
           params: config,
           headers: {
             accept: 'application/json, text/plain, */*',
@@ -88,6 +93,7 @@ export default class Weibo extends Base {
           },
         })
     } catch (e) {
+      if (options) throw e
       const errorInfo = e as Error
       return {
         recordList: [],
@@ -102,7 +108,8 @@ export default class Weibo extends Base {
     if (_.isEmpty(weiboResponse?.data?.cards)) {
       return {
         recordList: [],
-        isSuccess: weiboResponse?.msg === '这里还没有内容',
+        isSuccess: weiboResponse?.msg === '这里还没有内容' ||
+          Boolean(options && weiboResponse?.ok === 1 && Array.isArray(weiboResponse.data?.cards)),
         errorInfo: {}
       }
     }
@@ -224,9 +231,10 @@ export default class Weibo extends Base {
    * 获取用户微博总数
    * 微博列表中用户信息的total可能不准, 因此使用cardlistInfo中的字段
    */
-  static async asyncGetWeiboCount({ author_uid, st }: { author_uid: string; st: string }): Promise<number> {
+  static async asyncGetWeiboCount({ author_uid, st }: { author_uid: string; st: string }, options?: { signal?: RequestSignal }): Promise<number> {
     const baseUrl = `https://m.weibo.cn/profile/info?uid=${author_uid}`
     const rawResponse = <TypeWeibo.Type_Profile_Info>await Base.http.get(baseUrl, {
+      signal: options?.signal,
       headers: {
         'mweibo-pwa': 1,
         'x-requested-with': 'XMLHttpRequest',
@@ -236,6 +244,7 @@ export default class Weibo extends Base {
         referer: `https://m.weibo.cn/profile/${author_uid}`,
       },
     }).catch(e => {
+      if (options) throw e
       this.logger.log(`网络请求失败, 您的账号可能因抓取频繁被认为有风险, 请重新登录账号, 或6小时后再试`)
       this.logger.log(`错误内容=> message:${e.message}, stack=>${e.stack}`)
       // 避免由于status不存在导致进程退出
@@ -246,8 +255,11 @@ export default class Weibo extends Base {
 
       return {}
     })
-    const responseData = rawResponse?.data ?? {}
-    return responseData?.user?.statuses_count ?? 0
+    const count = rawResponse?.data?.user?.statuses_count
+    if (options && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)) {
+      throw Object.assign(new Error('微博没有返回可用的微博总数'), { code: 'WEIBO_UNAVAILABLE' })
+    }
+    return count ?? 0
   }
 
   /**
@@ -257,10 +269,11 @@ export default class Weibo extends Base {
   static async asyncGetLongTextWeibo({ bid, st }: {
     bid: string,
     st: string
-  }): Promise<TypeWeibo.TypeMblog | {}> {
+  }, signal?: RequestSignal): Promise<TypeWeibo.TypeMblog | {}> {
     const baseUrl = `https://m.weibo.cn/statuses/show?id=${bid}`
     const config = {}
     const weiboResponse = <TypeWeibo.TypeLongTextWeiboResponse>await Base.http.get(baseUrl, {
+      signal,
       params: config,
       headers: {
         'mweibo-pwa': 1,
@@ -279,7 +292,7 @@ export default class Weibo extends Base {
   /**
    * 获取微博文章, 获取不到返回空对象
    */
-  static async asyncGetWeiboArticle(articleId: string) {
+  static async asyncGetWeiboArticle(articleId: string, signal?: RequestSignal) {
     // 如果
     let apiUrl = `https://card.weibo.com/article/m/aj/detail?id=${articleId}&_t=${dayjs().unix()}`
     let articleUrl = `https://card.weibo.com/article/m/show/id/${articleId}`
@@ -292,6 +305,7 @@ export default class Weibo extends Base {
     }
 
     let response = await Base.http.get(apiUrl, {
+      signal,
       headers: {
         Referer: articleUrl,
       },
@@ -411,7 +425,7 @@ export default class Weibo extends Base {
    * demo => https://m.weibo.cn/api/container/getIndex?uid=1221171697&containerid=1005051221171697
    * @param author_uid
    */
-  static async asyncGetUserInfoResponseData(author_uid: string) {
+  static async asyncGetUserInfoResponseData(author_uid: string, signal?: RequestSignal) {
     const baseUrl = `https://m.weibo.cn/api/container/getIndex`
     const config = {
       type: 'uid',
@@ -419,6 +433,7 @@ export default class Weibo extends Base {
       containerid: `${UserInfo_Container_ID}${author_uid}`,
     }
     const rawResponse = <TypeWeibo.TypeUserInfoResponse>await Base.http.get(baseUrl, {
+      signal,
       params: config,
     })
     const responseData = rawResponse.data

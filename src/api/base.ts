@@ -1,5 +1,5 @@
-import http from '~/src/library/http'
-import logger from '~/src/library/logger'
+import http from '../library/http'
+import logger from '../library/logger'
 class Base {
   static readonly http = http
   static readonly CONST_SORT_BY_CREATED = 'created'

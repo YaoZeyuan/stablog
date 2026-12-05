@@ -1,8 +1,8 @@
-import Base from '~/src/model/base'
-import TypeWeibo from '~/src/type/namespace/weibo'
+import Base from './base'
+import TypeWeibo from '../type/namespace/weibo'
 import _ from 'lodash'
-import DATE_FORMAT from '~/src/constant/date_format'
-import Mblog from '~/src/model/mblog'
+import DATE_FORMAT from '../constant/date_format'
+import Mblog from './mblog'
 
 type TypeMblogUserRecord = {
   author_uid: string

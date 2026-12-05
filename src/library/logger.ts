@@ -1,7 +1,7 @@
 import dayjs from 'dayjs'
 import _ from 'lodash'
-import DATE_FORMAT from '~/src/constant/date_format'
-import PathConfig from '~/src/config/path'
+import DATE_FORMAT from '../constant/date_format'
+import PathConfig from '../config/path'
 import fs from 'fs'
 
 class Logger {

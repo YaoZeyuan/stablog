@@ -110,7 +110,7 @@ class Epub {
     fs.writeFileSync(path.resolve(this.epubContentCachePath, 'content.opf'), opfContent)
     let epubWriteStream = fs.createWriteStream(path.resolve(this.epubCachePath, this.bookname + '.epub'))
     console.log('开始制作epub, 压缩为zip需要一定时间, 请等待')
-    await new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       let archive = archiver('zip', {
         zlib: { level: 0 } // Sets the compression level.
       })
