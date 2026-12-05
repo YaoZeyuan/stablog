@@ -19,7 +19,7 @@ dsh plugin --profile web add stablog@beta
 dsh --profile web
 ```
 
-打开一个 DSH 会话，再从侧栏进入「稳部落」。后台子进程使用 DSH 宿主的 Node 运行时。
+打开一个 DSH 会话，再点左下角独占一行的「稳部落」进入工作台。后台子进程使用 DSH 宿主的 Node 运行时。
 
 ## 使用
 
