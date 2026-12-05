@@ -5,33 +5,32 @@ description: 在 DeepSeek Harness 中安装稳部落，打开工作台并登录�
 
 # 安装与登录
 
-稳部落是运行在你电脑上的 DeepSeek Harness（DSH）插件。准备好 DSH 和浏览器后，在会话里发送一段话，就能让 DSH 帮你安装。
+稳部落是运行在你电脑上的 [DeepSeek Harness（DSH）](https://www.deepseek.com/harness/)插件。发送这段话，就能让 DSH 帮你安装。
 
-## 准备本机环境
-
-| 系统 | DSH | 登录微博用的浏览器 |
-| --- | --- | --- |
-| Windows | 桌面版或本机 Web 版 | Edge 或 Chrome |
-| macOS | 桌面版或本机 Web 版，登录钥匙串可用 | Chrome 或 Edge |
-| Linux | 本机 Web 版，图形桌面会话，已安装 `secret-tool` 并启用 Secret Service 密钥环 | Chrome、Edge 或 Chromium |
-
-插件适配的 DSH 版本范围是 `>=0.2.2-rc.5 <0.3.0`。如果还没有安装 DSH，先按其项目说明准备本机环境。 [DSH 官方项目](https://github.com/deepseek-ai/deepseek-harness)
-
-## 把安装提示词发给 DSH
-
-在 DSH 新建一个「标准」会话，复制并发送整段提示词。
 
 ```text
-请在我当前的 DeepSeek Harness 中安装稳部落（微博备份工作台）的 Beta 版。
+请在我当前的 DeepSeek Harness 中安装稳部落（微博备份工作台）。
 用 DSH 自带的 plugin_manager 管理当前 profile。先用 list_bundles 检查 stablog-4-weibo。
-如果还未安装，调用 install_bundle，target 为 stablog-4-weibo@beta，registry 为 https://registry.npmjs.org/。
+如果还未安装，调用 install_bundle，target 为 stablog-4-weibo，registry 为 https://registry.npmmirror.com。
 如果已安装但未启用，用 set_bundle 为 stablog-4-weibo 设置 enabled=true。
 如果 DSH 请求审批，请让我在 DSH 中确认。安装后检查实际版本和启用状态。
 安装并启用后，告诉我从左下角点「稳部落」。工具提示需要重启时，请告诉我重启。
-如果会话没有插件管理工具，请指引我在「插件 → 添加插件」中输入 stablog-4-weibo@beta。
+如果会话没有插件管理工具，请指引我在「插件 → 添加插件」中输入 stablog-4-weibo。
 ```
 
-如果当前会话没有插件管理工具，可以换到「创造」会话重新发送，或直接打开 **插件 → 添加插件**，输入 `stablog-4-weibo@beta`。安装完成后，按 DSH 的提示重启，进入会话并展开左侧栏。点击底部的 **稳部落**，即可打开工作台。
+> 或直接打开 **插件 → 添加插件**，输入 `stablog-4-weibo`。安装完成后，按 DSH 的提示重启，进入会话并展开左侧栏。点击底部的 **稳部落**，即可打开工作台。
+
+
+## 准备本机环境
+
+| 系统    | DSH                                                                          | 登录微博用的浏览器       |
+| ------- | ---------------------------------------------------------------------------- | ------------------------ |
+| Windows | 桌面版或本机 Web 版                                                          | Edge 或 Chrome           |
+| macOS   | 桌面版或本机 Web 版，登录钥匙串可用                                          | Chrome 或 Edge           |
+| Linux   | 本机 Web 版，图形桌面会话，已安装 `secret-tool` 并启用 Secret Service 密钥环 | Chrome、Edge 或 Chromium |
+
+插件适配的 DSH 版本范围是 `>=0.2.2-rc.5 <0.3.0`。如果还没有安装 DSH，先按其项目说明准备本机环境。 [DSH 官方项目](https://github.com/deepseek-ai/deepseek-harness)
+
 
 ## 登录微博
 
