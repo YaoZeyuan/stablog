@@ -1,230 +1,269 @@
 :root {
   color-scheme: light dark;
-  --page: #f4f6f5;
+  --page: #f5f6f2;
   --card: #fff;
-  --text: #192521;
-  --muted: #54665f;
-  --line: #dce4df;
-  --accent: #186a52;
-  --accent-hover: #105540;
+  --surface: #f5f7f5;
+  --text: #1b3029;
+  --muted: #61716b;
+  --line: #dfe5df;
+  --border: #d1dcd4;
+  --accent: #21604a;
+  --accent-hover: #174b39;
   --accent-text: #fff;
-  --soft: #e4f1eb;
-  --error: #8f3126;
-  --error-bg: #fff1ed;
-  font: 15px/1.55 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --soft: #e7f3ec;
+  --mint: #b8dfcd;
+  --gold: #ffce9e;
+  --illustration: #386350;
+  --error: #a54230;
+  --error-bg: #fff1eb;
+  --pending: #865217;
+  --pending-bg: #fcf1df;
+  --info: #335e91;
+  --info-bg: #eaf2fd;
+  --shadow: 0 2px 4px #20352a04, 0 5px 16px #26432d04;
+  font: 14px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --page: #141b18;
-    --card: #1c2621;
-    --text: #e7eee9;
-    --muted: #acbbb3;
-    --line: #35463e;
-    --accent: #8ed6b8;
-    --accent-hover: #a9e2ca;
-    --accent-text: #102c20;
-    --soft: #233d31;
-    --error: #ffc2b3;
-    --error-bg: #542c28;
+    --page: #141b19;
+    --card: #1c2622;
+    --surface: #24312c;
+    --text: #ebf3ee;
+    --muted: #aac0b5;
+    --line: #32433b;
+    --border: #43584d;
+    --accent: #95dfbd;
+    --accent-hover: #b7f1d3;
+    --accent-text: #103929;
+    --soft: #243e33;
+    --mint: #325e4b;
+    --gold: #845a38;
+    --illustration: #90ceaf;
+    --error: #ffb6a7;
+    --error-bg: #482923;
+    --pending: #ffd79c;
+    --pending-bg: #48361e;
+    --info: #a7ceff;
+    --info-bg: #21354c;
+    --shadow: none;
   }
 }
 
 *, *::before, *::after { box-sizing: border-box }
 [hidden] { display: none !important }
 body { margin: 0; min-width: 248px; background: var(--page); color: var(--text) }
-main { width: min(100%, 76rem); margin: auto; padding: clamp(14px, 3vw, 28px) }
+main { width: min(100%, 1180px); margin: auto; padding: clamp(14px, 2.7vw, 32px) }
+h1, h2, h3, p { margin: 0 }
+h1 { font-size: 23px; letter-spacing: .045em; line-height: 1.22 }
+h2 { display: flex; align-items: center; gap: 9px; font-size: 17px; font-weight: 650; line-height: 1.4 }
+h3 { font-size: 15px; font-weight: 650 }
+.icon {
+  width: 17px; height: 17px; flex: none;
+  stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none;
+}
+h2 .icon { width: 20px; height: 20px; color: var(--accent) }
+button, input, textarea, select { font: inherit; color: inherit }
+button, summary, select, .check, .check input { cursor: pointer }
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 13px;
+  min-height: 35px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.35;
+  transition: background .14s, color .14s, border-color .14s;
+}
+button:hover:enabled { background: var(--accent-hover) }
+button:disabled, select:disabled { cursor: default; opacity: .55 }
+button.secondary { border-color: var(--border); background: var(--card); color: var(--text) }
+button.secondary:hover:enabled { background: var(--surface); border-color: var(--accent); color: var(--accent) }
+button.text-action { padding: 2px 0; min-height: 24px; font-size: 13px; background: none; color: var(--accent) }
+button.text-action:hover:enabled { background: none; text-decoration: underline; text-underline-offset: 3px }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+input:not([type="checkbox"]), textarea, select {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  background: var(--card);
+  font-size: 13px;
+}
+input:not([type="checkbox"]):focus, textarea:focus, select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--soft);
+}
+textarea { resize: vertical; line-height: 1.65 }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: .86 }
+::-webkit-calendar-picker-indicator { margin: 0; padding: 2px; cursor: pointer }
+input[type="date"] { padding-inline: 8px; font-size: 13px }
 
-.masthead, .brand, .login, .panel-heading, .archive-toolbar, .archive-paging, .job-actions {
+/* Brand and navigation */
+.masthead, .brand, .login, .panel-heading, .archive-toolbar, .archive-paging, .job-actions,
+.field-heading, .board-tools, .log-views {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
+  gap: 8px;
 }
-.masthead, .panel-heading, .archive-toolbar, .archive-paging { justify-content: space-between }
-.masthead { margin-bottom: 17px }
+.masthead, .panel-heading, .archive-toolbar, .field-heading, .log-views { justify-content: space-between }
+.masthead { margin-bottom: 18px; gap: 14px }
 .brand { flex-wrap: nowrap; gap: 11px }
-.brand-mark {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  place-items: center;
-  border-radius: 11px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 22px;
-  font-weight: 700;
+.brand-mark { width: 46px; height: 46px; flex: none }
+.brand p { margin-top: 3px; color: var(--muted); font-size: 12px; letter-spacing: .055em }
+.login button { min-height: 33px; padding: 6px 11px }
+#logout { color: var(--muted); background: transparent; border-color: transparent }
+#logout:hover { color: var(--error); background: var(--error-bg) }
+.auth-state { margin-right: 5px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
+.auth-state::before, .job-status::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 7px;
+  border-radius: 50%; background: currentColor; vertical-align: .17em;
 }
-h1 { margin: 0; font-size: 24px; line-height: 1.18 }
-h2 { margin: 0; font-size: 17px; font-weight: 650 }
-.brand p { margin: 3px 0 0; font-size: 13px; color: var(--muted); line-height: 1.2 }
-.auth-state { color: var(--muted); overflow-wrap: anywhere }
 .auth-state[data-state="authenticated"] { color: var(--accent) }
-
-#login-check-dialog, #daily-dialog {
-  width: min(24rem, calc(100% - 28px));
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--card);
-  color: var(--text);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
-}
-#login-check-dialog::backdrop, #daily-dialog::backdrop { background: rgb(10 22 17 / 40%) }
-#login-check-message { margin: 8px 0 18px; overflow-wrap: anywhere }
-.dialog-actions { display: flex; justify-content: flex-end }
-
-nav { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin-bottom: 18px }
-button {
-  padding: 7px 12px;
-  min-height: 35px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font: inherit;
-  line-height: 1.25;
-  cursor: pointer;
-}
-button:hover:not([disabled]) { background: var(--accent-hover) }
-button[disabled] { cursor: default; opacity: .55 }
-button.secondary, nav button { color: var(--text); background: transparent }
-button.secondary { border-color: var(--line) }
-button.secondary:hover:not([disabled]), nav button:hover:not([disabled]) { background: var(--soft) }
+.auth-state[data-state="authenticated"]::before { box-shadow: 0 0 0 4px var(--soft) }
+nav { display: flex; gap: 22px; border-bottom: 1px solid var(--border); margin-bottom: 21px }
 nav button {
-  min-height: 38px;
-  padding-inline: clamp(8px, 2vw, 16px);
-  border-radius: 6px 6px 0 0;
-  border-bottom-width: 2px;
-  color: var(--muted);
+  gap: 8px; min-height: 42px; margin-bottom: -1px; padding: 7px 6px 11px;
+  border-radius: 0; border-bottom-width: 2px; background: none; color: var(--muted); font-size: 14px;
 }
-nav button[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 650 }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.workspace { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: 16px; align-items: start }
-.panel { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 16px }
-.panel-heading { margin-bottom: 11px; min-height: 28px }
-.panel-heading > span, .archive-paging > span { font-size: 13px; color: var(--muted) }
-.settings { display: grid; gap: 12px }
-.field { display: grid; min-width: 0; gap: 4px; font-size: 13px }
-.field > span, legend { color: var(--muted); font-weight: 600 }
-.check { display: flex; align-items: flex-start; gap: 7px; margin-block: 6px; font-size: 13px }
-.check input { margin: 4px 0 0; accent-color: var(--accent) }
-.field :is(input, textarea, select), .archive-page-form input {
-  width: 100%;
-  padding: 6px 8px;
-  min-height: 34px;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--text);
-  font: inherit;
-}
-textarea { resize: vertical }
-.field input[type="date"] { padding-inline: 5px }
-fieldset, .options {
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  margin: 0;
-  padding: 9px;
-}
-fieldset[disabled] { opacity: .55 }
-legend { padding-inline: 4px; font-size: 13px }
-legend span { padding-left: 4px; font-size: 12px; font-weight: 400 }
-.date-presets { display: flex; flex-wrap: wrap; margin-bottom: 8px; gap: 4px }
-.date-presets button {
-  flex: 1 0 auto;
-  padding: 4px 6px;
-  min-height: 29px;
-  color: var(--muted);
-  background: var(--page);
-  font-size: 13px;
-}
-.date-presets button:is([aria-pressed="true"], :hover:not(:disabled)) { background: var(--soft); color: var(--accent) }
-.date-presets button[aria-pressed="true"] { border-color: var(--accent) }
-.date-hint { margin: 0 0 8px; color: var(--muted); font-size: 12px }
-#daily-cost { margin: -3px 0 6px 20px }
-.export-dates { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px }
-.export-dates button { min-height: 29px; padding: 4px 7px; font-size: 13px }
-.options { padding: 8px 10px }
-.options summary { cursor: pointer; font-size: 13px; font-weight: 600 }
-.options[open] summary { margin-bottom: 9px }
-.fields { display: grid; gap: 8px }
-.fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-
-#notice { margin: 0 0 12px; padding: 9px 13px; background: var(--soft); border-radius: 8px; overflow-wrap: anywhere }
+nav button:hover:enabled { background: none; color: var(--accent) }
+nav button[aria-current="page"] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650 }
+#notice, .job-error { padding: 9px 12px; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere }
+#notice { color: var(--accent); background: var(--soft); margin-bottom: 12px }
 #notice[data-error="true"], .job-error { color: var(--error); background: var(--error-bg) }
-.empty { margin: 13px 0 2px; color: var(--muted) }
-.job { padding-block: 12px; border-top: 1px solid var(--line) }
-.job:last-child { padding-bottom: 1px }
-.job-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 14px }
-.job-title h3 { min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere }
-.job-status { font-size: 13px; color: var(--accent) }
-.job-status[data-attention] { color: var(--error) }
-.job-range, .job-targets { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums }
-.job-range { margin: 6px 0 0 }
-.job-targets { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere }
-.job-targets li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 3px 8px; padding-block: 2px }
-.job-targets li button { grid-column: 2; font-size: 13px; padding: 4px 8px; min-height: 29px; color: var(--accent) }
-.job-targets progress { grid-column: 1 / -1 }
-#daily-dialog {
-  width: min(40rem, calc(100% - 24px));
-  max-width: none;
-  max-height: min(44rem, calc(100% - 24px));
-  margin: max(12px, calc(50vh - 22rem)) auto auto;
-}
-#daily-dialog[open] { display: flex; flex-direction: column }
-#daily-dialog .panel-heading { flex: none; flex-wrap: nowrap }
-#daily-dialog form { display: flex; gap: 6px }
-#daily-user { color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
-.daily-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px }
-.daily-toolbar select {
-  flex: 1;
-  min-width: 7.5rem;
-  min-height: 32px;
-  border-radius: 7px;
+
+/* Task editor */
+.workspace { display: grid; grid-template-columns: clamp(334px, 34%, 374px) minmax(0, 1fr); gap: 22px; align-items: start }
+.panel, .job {
+  min-width: 0;
   border: 1px solid var(--line);
+  border-radius: 15px;
   background: var(--card);
-  color: inherit;
-  font: inherit;
-  text-align: center;
+  box-shadow: var(--shadow);
+  padding: 20px;
 }
-#daily-message { margin: 4px 0; color: var(--muted); font-size: 13px }
-#daily-scroll { overflow: auto; overscroll-behavior: contain; min-height: min(100px, 24vh) }
-#daily-dialog table { width: 100%; border-spacing: 0; font-size: 14px; text-align: center; font-variant-numeric: tabular-nums }
-#daily-dialog thead th { position: sticky; top: 0; padding-block: 6px; background: var(--page); font-weight: 600 }
-#daily-dialog tbody :is(th, td) { border-bottom: 1px solid var(--line); padding: 4px 2px }
-#daily-dialog tbody button { padding: 4px 6px; min-height: 28px; font-size: 13px; font-weight: 500; color: var(--accent) }
-#daily-dialog td:last-child { color: var(--muted) }
-#daily-dialog [data-status="verified"] td:last-child { color: var(--accent); font-weight: 600 }
-#daily-dialog [data-status="mismatch"] td:last-child, #daily-dialog td.daily-issue {
-  color: var(--error);
-  background: var(--error-bg);
+.panel-heading { margin-bottom: 14px; min-height: 28px }
+.settings { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; scroll-margin: 14px }
+.settings .panel-heading { margin: 0 }
+.field { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; gap: 6px; font-size: 13px }
+.field > span, .field-heading label, legend { font-size: 13px; font-weight: 600 }
+.field :is(input, textarea, select) { width: 100% }
+#targets { min-height: 72px; padding: 9px 11px }
+#my-uid { font-size: 12px }
+.check { display: flex; align-items: center; gap: 8px; font-size: 13px }
+.check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); flex: none }
+.check:hover { color: var(--accent) }
+fieldset, .options { min-width: 0; border: none; margin: 0; padding: 0 }
+fieldset { position: relative; padding-top: 10px }
+legend { width: 100%; padding: 14px 0 0; border-top: 1px solid var(--line) }
+legend span { float: right; color: var(--muted); font-size: 12px; font-weight: 400 }
+.date-presets, .segmented { display: flex; padding: 3px; gap: 2px; border-radius: 9px; background: var(--surface) }
+.date-presets { margin-bottom: 11px }
+.date-presets button, .segmented button {
+  flex: 1; min-height: 29px; padding: 5px 2px; border: 0; border-radius: 6px; color: var(--muted); background: none;
 }
-#daily-dialog td.daily-issue { text-align: left; padding-inline: 8px; overflow-wrap: anywhere; font-size: 13px }
-@media (max-width: 460px) {
-  #daily-dialog { padding: 12px }
-  #daily-dialog button, #daily-dialog table, .daily-toolbar select { font-size: 13px }
-  #daily-dialog button { padding-inline: 6px }
-  .daily-toolbar { gap: 4px }
+.segmented button { padding-inline: 12px; flex: auto }
+:is(.date-presets,.segmented) button:hover:enabled { background: var(--soft); color: var(--accent) }
+:is(.date-presets,.segmented) button[aria-pressed="true"] {
+  background: var(--card); color: var(--accent); font-weight: 650; box-shadow: 0 1px 4px #1632261a;
 }
-progress { width: 100%; height: 6px; accent-color: var(--accent) }
-.job-error { margin-block: 8px; padding: 6px 8px; border-radius: 5px; font-size: 13px; overflow-wrap: anywhere }
-.job-actions { margin-top: 8px; gap: 6px }
-.job-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left }
+.date-hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.6 }
+#daily-cost { margin: 3px 0 0 23px }
+fieldset .check { margin-top: 11px }
+.fields { display: grid; gap: 10px }
+.fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.fields .field > span { color: var(--muted); font-size: 12px; font-weight: 500 }
+.export-dates { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px }
+.export-dates button { min-height: 30px; padding: 4px 9px; font-size: 12px }
+.options { padding-top: 10px; border-top: 1px solid var(--line) }
+.options summary { display: flex; align-items: center; gap: 8px; min-height: 29px; font-size: 13px; font-weight: 600; list-style: none }
+.options summary::after, .log-summary::after {
+  content: ""; width: 7px; height: 7px; margin: -3px 4px 0 auto; color: var(--muted);
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
+.options summary:hover { color: var(--accent) }
+.options[open] summary { margin-bottom: 8px }
+.options .check { margin-top: 10px }
+#create-job { min-height: 41px; font-size: 14px; font-weight: 600 }
+.jump { display: none }
+
+/* Task list */
+.task-board { min-width: 0 }
+.task-board .panel-heading { gap: 6px; margin: 1px 0 13px }
+#job-heading { scroll-margin-top: 18px; outline: none }
+#job-count { color: var(--muted); font-size: 13px; font-weight: 500 }
+#job-filter { min-height: 32px; padding: 4px 8px; font-size: 13px }
+#job-list { display: grid; gap: 13px; grid-template-columns: minmax(0,1fr) }
+.empty-state { padding: 64px 22px 76px; text-align: center }
+.empty-state svg { width: min(80%, 190px); display: block; margin: 0 auto 18px }
+.empty-state h3 { font-size: 16px }
+.empty-state p, .empty, .log-empty { color: var(--muted); font-size: 13px; margin-top: 6px }
+.empty, .log-empty { padding: 30px 10px; text-align: center }
+.job {
+  --status: var(--accent);
+  --tint: var(--soft);
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 11px;
+  padding: 17px 19px 12px;
+}
+.job[data-group="issue"] { --status: var(--error); --tint: var(--error-bg); border-color: color-mix(in srgb, var(--error) 25%, var(--card)) }
+.job[data-group="paused"] { --status: var(--pending); --tint: var(--pending-bg) }
+.job[data-group="active"] { --status: var(--info); --tint: var(--info-bg) }
+.job-title { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 11px }
+.job-avatar {
+  display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%;
+  background: var(--tint); color: var(--status); font-size: 18px; font-weight: 600;
+}
+.job-title h3 { font-size: 16px; overflow-wrap: anywhere }
+.job-title h3 span { margin-left: 5px; font-size: 13px; font-weight: 400; color: var(--muted) }
+.job-status { padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--status); background: var(--tint) }
+.job-range { color: var(--muted); font-size: 12px; margin-top: 2px }
+.job-targets { list-style: none; margin: 0; padding: 0; font-size: 13px; overflow-wrap: anywhere }
+.job-targets li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px 10px }
+.job-targets li + li { margin-top: 10px }
+.target-info { display: flex; flex-wrap: wrap; gap: 3px 14px; color: var(--muted) }
+.target-info span:first-child { color: var(--text); font-weight: 500 }
+.job-targets li button { grid-column: 2; padding: 2px 0 2px 6px; border: 0; min-height: 26px; color: var(--accent) }
+.job-targets li button:hover { background: none; text-decoration: underline; text-underline-offset: 3px }
+.job-targets progress { grid-column: 1/-1; width: 100%; height: 5px; border: none; border-radius: 8px; overflow: hidden; appearance: none; background: var(--surface) }
+progress::-webkit-progress-bar { background: var(--surface) }
+progress::-webkit-progress-value { background: var(--status); border-radius: 8px }
+.job .job-actions { border-top: 1px solid var(--line); padding-top: 9px; justify-content: flex-end }
+.job-actions button { min-height: 30px; padding: 5px 11px; max-width: 100%; white-space: normal; overflow-wrap: anywhere }
+.job-actions time { margin-right: auto; color: var(--muted); font-size: 12px }
+.job-actions .inspect-job { color: var(--muted); padding-inline: 4px }
+.job[data-group="issue"] .inspect-job { color: var(--error); font-weight: 600 }
+.job .download {
+  justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 12px;
+  border-color: transparent; text-align: left; background: var(--surface); color: var(--text);
+}
+.download span { overflow-wrap: anywhere; font-weight: 400 }
+.download strong { flex: none; color: var(--accent); font-weight: 600 }
+.download strong::before { content: "↓"; margin-right: 4px }
+
+/* Archive and diagnostics */
 .archive-toolbar .field { flex: 1 1 180px }
-.archive-toolbar { align-items: end; padding-bottom: 10px }
-.archive-preview { display: block; width: 100%; border: 0 }
-.archive-paging { justify-content: flex-start; margin-top: 8px }
-.archive-page-form { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px }
-.archive-page-form input { width: 5rem }
+.archive-toolbar { align-items: end; margin-bottom: 14px }
+.archive-preview { display: block; width: 100%; border: none; border-radius: 8px }
+.archive-paging { justify-content: center; margin-top: 15px }
+.archive-paging > span, .archive-page-form { color: var(--muted); font-size: 13px }
+.archive-page-form { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px }
+.archive-page-form input { width: 64px }
+#view-logs { scroll-margin-top: 14px }
 .log-switch, .log-toolbar { display: flex; align-items: center; gap: 9px }
-.log-switch { cursor: pointer; font-size: 14px }
+.log-switch { cursor: pointer; font-size: 13px; font-weight: 500 }
 .log-switch input {
   appearance: none;
   width: 36px;
@@ -242,37 +281,160 @@ progress { width: 100%; height: 6px; accent-color: var(--accent) }
   height: 15px;
   background: var(--card);
   border-radius: 50%;
+  transition: transform .16s;
 }
 .log-switch input:checked { background: var(--accent) }
 .log-switch input:checked::after { transform: translateX(15px) }
 .log-switch input:disabled { opacity: .55; cursor: wait }
-.log-toolbar { align-items: end; margin-top: 14px }
+.log-toolbar { align-items: end; margin-top: 15px }
 .log-toolbar .field { flex: 1 }
+.log-toolbar button { min-height: 36px }
 .log-note { margin: 6px 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
+#developer-hint { padding: 10px 13px; font-size: 13px; background: var(--surface); border-radius: 8px }
+#view-logs:has(#developer-mode:checked) #developer-hint { color: var(--accent); background: var(--soft) }
+#log-folder { font-size: 12px; margin: 9px 0 }
 #view-logs h3 { margin: 16px 0 6px; font-size: 14px }
-#view-logs h3 span { margin-left: 5px; font-weight: 400; color: var(--muted); font-size: 12px }
-#diagnostics { padding-block: 6px 12px; border-bottom: 1px solid var(--line) }
+#diagnostics { padding-top: 6px }
+#diagnostics button { min-height: 35px }
 #report-prompt { overflow-wrap: anywhere }
-#log, #analysis-text {
-  min-height: 7em;
-  max-height: 65vh;
-  overflow: auto;
+.log-views { border-top: 1px solid var(--line); margin-top: 16px; padding-block: 14px }
+.log-views > span { color: var(--muted); font-size: 12px }
+#log-events, #log, #analysis-text { max-height: 64vh; overflow: auto; border-radius: 9px }
+#log-events { border: 1px solid var(--line) }
+.log-event + .log-event { border-top: 1px solid var(--line) }
+.log-summary {
+  display: grid;
+  grid-template-columns: 62px 83px minmax(0,1fr) auto 14px;
+  gap: 10px;
+  align-items: center;
+  padding: 11px 13px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  list-style: none;
+}
+.log-summary:hover, .log-event[open] .log-summary { background: var(--surface) }
+.log-summary:focus-visible { outline-offset: -2px }
+.log-kind { font-weight: 600 }
+.log-kind::before { content: ""; display: inline-block; height: 7px; width: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: .1em }
+.log-event[data-level="info"] .log-kind { color: var(--info) }
+.log-event[data-level="success"] .log-kind { color: var(--accent) }
+.log-event[data-level="warning"] .log-kind { color: var(--pending) }
+.log-event[data-level="error"] .log-kind { color: var(--error) }
+.log-event[data-level="error"] .log-summary { background: var(--error-bg) }
+.log-time, .log-metric { font-size: 12px; color: var(--muted) }
+.log-metric { text-align: right }
+.log-payload, #log, #analysis-text {
   margin: 0;
-  padding: 10px;
-  border-radius: 7px;
-  background: var(--page);
+  padding: 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 12px/1.6 "Cascadia Mono", ui-monospace, monospace;
+  background: #162b26;
+  color: #dfefe6;
+  font: 12px/1.7 "Cascadia Mono", ui-monospace, monospace;
 }
-#analysis-text { min-height: 0; max-height: 45vh; background: var(--soft); font: inherit; font-size: 14px }
+.log-payload { max-height: 42vh; overflow: auto }
+#log { min-height: 7em }
+#analysis-text { max-height: 45vh; background: var(--soft); color: var(--text); font: inherit; font-size: 14px }
 
-@media (max-width: 660px) {
-  .workspace { grid-template-columns: 1fr }
-  .masthead { align-items: flex-start; flex-direction: column }
-  .panel { padding: 12px }
+/* Dialogs */
+dialog {
+  width: min(360px, calc(100% - 28px));
+  border: 1px solid var(--line); border-radius: 16px; padding: 22px;
+  background: var(--card); color: var(--text); box-shadow: 0 18px 60px #091f1638;
 }
-
-@media (max-width: 340px) {
+dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
+#login-check-message { margin: 12px 0 20px; overflow-wrap: anywhere }
+.dialog-actions { display: flex; justify-content: flex-end }
+#daily-dialog { width: min(650px, calc(100% - 24px)); max-width: none; max-height: min(720px, calc(100% - 24px)) }
+#daily-dialog[open] { display: flex; flex-direction: column }
+#daily-dialog .panel-heading { flex: none }
+#daily-dialog form { display: flex; gap: 6px }
+#daily-user { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
+.daily-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px }
+.daily-toolbar select { flex: 1; text-align: center }
+#daily-message { margin: 4px 0; color: var(--muted); font-size: 13px }
+#daily-scroll { overflow: auto; overscroll-behavior: contain; min-height: min(100px, 24vh); border: 1px solid var(--line); border-radius: 10px }
+#daily-dialog table { width: 100%; border-spacing: 0; font-size: 14px; text-align: center }
+#daily-dialog thead th { position: sticky; top: 0; padding-block: 9px; background: var(--surface); font-weight: 600; color: var(--muted) }
+#daily-dialog tbody :is(th, td) { padding: 6px 3px }
+#daily-dialog tbody tr + tr :is(th, td) { border-top: 1px solid var(--line) }
+#daily-dialog tbody button { padding: 3px 6px; min-height: 28px; color: var(--accent); font-size: 13px; background: var(--soft); border-color: transparent }
+#daily-dialog td:last-child { color: var(--muted); font-size: 13px }
+#daily-dialog [data-status="verified"] td:last-child { color: var(--accent); font-weight: 600 }
+#daily-dialog [data-status="mismatch"] td, #daily-dialog td.daily-issue { color: var(--error); background: var(--error-bg) }
+#daily-dialog td.daily-issue { text-align: left; padding-inline: 10px; overflow-wrap: anywhere }
+@media (max-width: 940px) {
+  .workspace { gap: 14px }
+  .panel, .job { padding: 16px }
+  .job-title { gap: 8px }
+  .job-avatar { width: 34px; height: 34px; font-size: 16px }
+  .empty-state { padding-block: 44px }
+}
+@media (max-width: 759px) {
+  .workspace { grid-template-columns: minmax(0,1fr); gap: 23px }
+  .jump { display: inline-flex }
+  .masthead { margin-bottom: 10px }
+  nav { margin-bottom: 15px }
+  .log-summary {
+    grid-template-columns: auto minmax(0,1fr) auto 10px;
+    gap: 4px 9px; padding: 10px 11px;
+  }
+  .log-description { grid-row: 2; grid-column: 1/-1 }
+  .log-metric { grid-column: 3 }
+  .log-summary::after { grid-column: 4 }
+  .job .job-actions { padding-top: 7px }
+}
+@media (max-width: 590px) {
+  .masthead { gap: 12px }
+  .login:has(#auth-state[data-state="authenticated"]) { width: 100%; gap: 5px }
+  .auth-state { margin-right: auto }
+  .login button { min-height: 31px; padding: 5px 8px }
+  .brand-mark { width: 40px; height: 40px }
+  h1 { font-size: 20px }
+  h2 { font-size: 16px; gap: 7px }
+  h2 .icon { width: 18px; height: 18px }
+  nav { gap: 0 }
+  nav button { flex: 1; padding-inline: 2px; gap: 6px; font-size: 13px }
+}
+@media (max-width: 460px) {
+  main { padding: 12px }
+  .brand { gap: 8px }
+  .auth-state { font-size: 12px }
+  .login { gap: 5px }
+  .panel, .job { padding: 13px; border-radius: 12px }
+  .settings { gap: 12px }
+  .empty-state { padding-block: 30px }
+  .empty-state svg { width: 135px }
+  .job-title { grid-template-columns: minmax(0,1fr) auto }
+  .job-avatar { display: none }
+  .job-title h3 { font-size: 14px }
+  .job-status { padding-inline: 7px }
+  .job-actions button { padding-inline: 7px }
+  .target-info { gap: 3px 8px }
+  .job-range { font-size: 12px }
+  .segmented button { padding-inline: 7px }
+  .log-views > span { display: none }
+  .log-views .segmented { width: 100% }
+  .log-summary { gap: 4px 6px; font-size: 12px }
+  .log-metric { max-width: 108px; font-size: 11px }
+  #daily-dialog { padding: 12px }
+  #daily-dialog button, #daily-dialog table, .daily-toolbar select { font-size: 13px }
+  #daily-dialog button { padding-inline: 6px }
+  .daily-toolbar { gap: 4px }
+}
+@media (max-width: 365px) {
+  main { padding: 9px }
+  .login { width: 100% }
+  nav .icon, h2 .icon { display: none }
   .fields.two { grid-template-columns: minmax(0, 1fr) }
+  .date-presets button { font-size: 12px; padding-inline: 0 }
+  .job-targets li { display: flex; flex-wrap: wrap }
+  .log-summary { grid-template-columns: auto minmax(0,1fr) 12px }
+  .log-summary::after { grid-column: 3; grid-row: 1 }
+  .log-metric { grid-column: 1/-1; text-align: left; max-width: none }
+  .log-metric:empty { display: none }
+  .daily-toolbar select { padding-inline: 2px }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::after { transition: none !important }
 }

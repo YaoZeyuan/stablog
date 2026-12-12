@@ -21,6 +21,7 @@ const web = new URL('./web/', import.meta.url)
 const assetTypes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/log-events.js', ['log-events.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ])
 
@@ -178,7 +179,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         if (method === 'GET' && path === '/api/log') {
           const id = url.searchParams.get('jobId') || undefined
           if (id && !/^(?:service|[a-f0-9-]{36})$/.test(id)) throw new HttpError(400, '无效的任务编号')
-          return json(response, await diagnostics.logs(id))
+          return json(response, { ...await diagnostics.logs(id), dshConnected: Boolean(process.send && process.connected) })
         }
         if (method === 'POST' && path === '/api/developer') {
           const enabled = (await readJson(request))?.enabled

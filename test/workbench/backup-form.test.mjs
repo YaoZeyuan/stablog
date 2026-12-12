@@ -87,6 +87,19 @@ test('daily verification is opt-in, excluded from retry and offline tasks, and e
   assert.equal(field('daily-option').hidden, false)
 })
 
+test('task filter keeps recoverable failures and unfinished details under 需处理', async () => {
+  const { browser } = await loadForm()
+  const group = (status, pendingErrors = 0, isSkipFetch = false) =>
+    browser.jobGroup({ status, pendingErrors, config: { isSkipFetch } })
+  for (const state of ['waiting_login', 'waiting_network', 'needs_rescan', 'failed']) assert.equal(group(state), 'issue')
+  assert.equal(group('complete', 2), 'issue')
+  assert.equal(group('complete', 2, true), 'complete')
+  assert.equal(group('paused'), 'paused')
+  assert.equal(group('running', 2), 'active')
+  assert.equal(group('queued'), 'active')
+  assert.equal(group('complete'), 'complete')
+})
+
 test('daily rows distinguish a confirmed zero from a missing daily total and group repeated range errors', async () => {
   const { browser } = await loadForm()
   function element() {
@@ -178,6 +191,10 @@ test('developer controls require a specific log and offer manual copying without
   assert.equal(field('report-prompt').value, '原始排障提示词')
   assert.ok(requests.includes('/api/diagnostics/service/report'))
   assert.ok(!requests.some(path => path.endsWith('/analyze')))
+  browser.fetch = async () => Response.json({ text: '独立运行', developer: true, dshConnected: false })
+  await browser.selectLog()
+  assert.equal(field('analyze-log').hidden, true)
+  assert.equal(field('diagnostics').hidden, false)
   scope.value = ''
   await browser.selectLog()
   assert.equal(field('manual-copy').hidden, true)

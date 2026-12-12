@@ -65,8 +65,20 @@ dsh --profile web
 
 ## 开发与打包
 
+### 在浏览器中调试
+
 ```powershell
 pnpm install --frozen-lockfile
+pnpm dev
+```
+
+用浏览器打开终端打印的完整本机地址，保留 `#` 后的会话标识。每次启动会分配新地址。开发用的登录信息、SQLite 和日志放在仓库下的 `tmp/workbench-dev`，与日常 DSH 档案分开。修改 `src/workbench/web` 下的页面、样式或前端脚本后刷新浏览器即可。修改后端后使用 Ctrl+C 停止并重新启动。
+
+第一次可先点「登录微博 → 填入我的 UID」，把起止日期设为同一天，勾选「逐日核对」。打开「运行日志 → 仅异常」查看请求和断点，展开事件可读完整字段。独立运行时可复制排障提示词。要验证「让 DSH 排障」，运行 `pnpm build`，在 DSH 的「插件 → 添加插件」中加载仓库根目录，按提示重启 DSH。
+
+### 回归测试和本地打包
+
+```powershell
 pnpm test
 npm pack
 ```

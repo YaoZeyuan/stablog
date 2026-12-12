@@ -35,6 +35,7 @@
   },
   "scripts": {
     "build": "node script/build.cjs",
+    "dev": "node script/dev.mjs",
     "docs:dev": "pnpm --dir website run dev",
     "docs:build": "pnpm --dir website run build",
     "docs:preview": "pnpm --dir website run preview",

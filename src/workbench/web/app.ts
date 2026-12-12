@@ -42,7 +42,7 @@ const authLabels: Record<string, string> = {
   unknown: '正在读取登录状态',
   checking: '正在校验登录',
   authenticated: '微博已登录',
-  login_required: '请登录微博',
+  login_required: '未登录',
   logging_in: '请在浏览器中完成登录',
   unavailable: '暂时无法校验登录',
 }
@@ -81,6 +81,9 @@ const checkLogin = element<HTMLButtonElement>('check-login')
 const loginCheckDialog = element<HTMLDialogElement>('login-check-dialog')
 const createJob = element<HTMLButtonElement>('create-job')
 const form = element<HTMLFormElement>('new-job')
+const myUid = element<HTMLButtonElement>('my-uid')
+const targetsField = element<HTMLTextAreaElement>('targets')
+const jobFilter = element<HTMLSelectElement>('job-filter')
 const fetchStart = element<HTMLInputElement>('fetch-start')
 const fetchEnd = element<HTMLInputElement>('fetch-end')
 const offline = element<HTMLInputElement>('offline')
@@ -106,6 +109,7 @@ let view: View = 'jobs'
 let offset = 0
 let shownTotal = 0
 let lastJobs = ''
+let currentJobs: Job[] = []
 let previousAuthMessage = ''
 let authState = 'unknown'
 let archiveRequest: AbortController | undefined
@@ -162,6 +166,8 @@ function action(label: string, operation: (control: HTMLButtonElement) => Promis
 
 function updateAuth(auth: Auth, notify = true) {
   authState = auth.state
+  myUid.hidden = auth.state !== 'authenticated' || !auth.uid
+  myUid.value = auth.state === 'authenticated' ? auth.uid || '' : ''
   const info = element<HTMLSpanElement>('auth-state')
   info.dataset.state = auth.state
   info.textContent = auth.uid ? `${authLabels[auth.state] ?? auth.state} · ${auth.uid}` : authLabels[auth.state] ?? auth.state
@@ -172,11 +178,31 @@ function updateAuth(auth: Auth, notify = true) {
   logout.hidden = auth.state !== 'authenticated'
 
   const message = auth.message || ''
-  if (notify && message && message !== previousAuthMessage) {
+  if (notify && message && message !== previousAuthMessage && !(auth.state === 'login_required' && message === '请重新登录微博')) {
     showNotice(message, auth.state === 'unavailable')
   }
   previousAuthMessage = message
 }
+
+myUid.addEventListener('click', () => {
+  const uid = myUid.value
+  if (!uid) return
+  const previous = targetsField.value.trim()
+  if (!previous.split(/[\s,，、]+/).includes(uid)) targetsField.value = [previous, uid].filter(Boolean).join('\n')
+  targetsField.focus()
+  targetsField.scrollTop = targetsField.scrollHeight
+})
+
+function showJobs() {
+  const heading = element('job-heading')
+  heading.focus({ preventScroll: true })
+  heading.scrollIntoView({ block: 'start' })
+}
+element('jump-jobs').addEventListener('click', showJobs)
+element('jump-create').addEventListener('click', () => {
+  targetsField.focus({ preventScroll: true })
+  form.scrollIntoView({ block: 'start' })
+})
 
 function showLoginCheckResult(message: string) {
   element('login-check-message').textContent = message
@@ -314,7 +340,11 @@ function jobProgress(target: Target, job: Job) {
   }
   const showPage = target.stage === 'fetch' && job.status !== 'needs_rescan' && target.endPage > 1
   if (showPage) details.push(`第 ${target.nextPage} / ${target.endPage} 页`)
-  if (details.length) item.append(node('span', details.join(' · ')))
+  if (details.length) {
+    const summary = node('div', undefined, 'target-info')
+    for (const text of details) summary.append(node('span', text))
+    item.append(summary)
+  }
   if (!job.config.onlyRetry) {
     const button = node('button', '每日明细', 'secondary')
     button.type = 'button'
@@ -332,20 +362,34 @@ function jobProgress(target: Target, job: Job) {
   return item
 }
 
+function jobGroup(job: Job) {
+  if (['needs_rescan', 'waiting_network', 'waiting_login', 'failed'].includes(job.status)
+    || (job.status === 'complete' && job.pendingErrors && !job.config.isSkipFetch)) return 'issue'
+  if (['paused', 'interrupted'].includes(job.status)) return 'paused'
+  return job.status === 'complete' ? 'complete' : 'active'
+}
+
 function jobItem(job: Job) {
   const item = node('article', undefined, 'job')
+  item.dataset.group = jobGroup(job)
   const title = node('div', undefined, 'job-title')
-  const labels = job.targets.map(targetLabel)
   const phase = job.phase === 'html' ? '正在生成 HTML' : '正在抓取'
-  const status = job.status === 'running' ? phase : statusLabels[job.status] ?? job.status
-  const statusText = node('span', status, 'job-status')
-  const needsAttention = ['needs_rescan', 'waiting_network', 'waiting_login', 'failed'].includes(job.status)
-  if (needsAttention) statusText.dataset.attention = 'true'
-  title.append(node('h3', labels.join('、') || '微博备份'), statusText)
-  item.append(title)
+  const needsAttention = item.dataset.group === 'issue'
+  const status = job.status === 'running' ? phase : needsAttention && job.status === 'complete'
+    ? '详情待补全' : statusLabels[job.status] ?? job.status
+  const first = job.targets[0]
+  const avatar = node('span', Array.from(first?.screenName || '微')[0], 'job-avatar')
+  avatar.setAttribute('aria-hidden', 'true')
+  const account = node('div', undefined, 'job-account')
+  const name = node('h3', first?.screenName || first?.uid || '微博备份')
+  if (first?.screenName) name.append(node('span', `(${first.uid})`))
+  if (job.targets.length > 1) name.append(node('span', ` 等 ${job.targets.length} 个账号`))
+  account.append(name)
   const { fetchStartDate, fetchEndDate, isSkipFetch, onlyRetry } = job.config
   const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
-  item.append(node('p', isSkipFetch ? '使用本地档案生成 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`, 'job-range'))
+  account.append(node('p', isSkipFetch ? '使用本地档案生成 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`, 'job-range'))
+  title.append(avatar, account, node('span', status, 'job-status'))
+  item.append(title)
   if (!isSkipFetch) {
     const progressList = node('ul', undefined, 'job-targets')
     progressList.append(...job.targets.map(target => jobProgress(target, job)))
@@ -369,24 +413,48 @@ function jobItem(job: Job) {
       await refreshState()
     }))
   }
-  if (needsAttention || (job.status === 'complete' && job.pendingErrors && !isSkipFetch)) {
-    const inspect = node('button', '排查问题', 'secondary')
-    inspect.type = 'button'
-    inspect.addEventListener('click', () => {
-      logScope.value = job.id
-      document.querySelector<HTMLButtonElement>('nav [data-view="logs"]').click()
-      logScope.focus()
-    })
-    actions.append(inspect)
-  }
+  const inspect = node('button', needsAttention ? '排查问题' : '查看日志', 'text-action inspect-job')
+  inspect.type = 'button'
+  inspect.addEventListener('click', () => {
+    logScope.value = job.id
+    document.querySelector<HTMLButtonElement>('nav [data-view="logs"]').click()
+    logScope.focus({ preventScroll: true })
+    element('view-logs').scrollIntoView({ block: 'start' })
+  })
+  actions.append(inspect)
   for (const artifact of job.artifacts) {
-    actions.append(action(`保存 ${artifact.filename}`, async () => {
-      await saveArchive(artifact, job.id)
-    }))
+    const save = action('', async () => saveArchive(artifact, job.id))
+    save.classList.add('download')
+    save.append(node('span', artifact.filename), node('strong', '保存'))
+    save.setAttribute('aria-label', `保存 ${artifact.filename}`)
+    item.append(save)
   }
-  if (actions.childElementCount) item.append(actions)
+  if (job.createdAt) {
+    const date = new Date(job.createdAt)
+    const created = node('time', date.toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    }))
+    created.dateTime = date.toISOString()
+    created.title = '创建时间（北京时间）' + date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
+    actions.prepend(created)
+  }
+  item.append(actions)
   return item
 }
+
+function displayJobs() {
+  const all = jobFilter.value === 'all'
+  const jobs = all ? currentJobs : currentJobs.filter(job => jobGroup(job) === jobFilter.value)
+  const total = currentJobs.length
+  jobFilter.hidden = !total
+  element('jump-jobs').hidden = !total
+  element('empty-jobs').hidden = !!total
+  element('job-count').textContent = !total ? '' : all ? String(total) : `${jobs.length} / ${total}`
+  const list = element('job-list')
+  list.replaceChildren(...jobs.map(jobItem))
+  if (total && !jobs.length) list.append(node('p', '当前状态下没有任务', 'empty'))
+}
+jobFilter.addEventListener('change', displayJobs)
 
 async function refreshState() {
   if (statePending) return
@@ -397,9 +465,9 @@ async function refreshState() {
     const jobs = JSON.stringify(state.jobs)
     if (jobs !== lastJobs) {
       lastJobs = jobs
+      currentJobs = state.jobs
       updateLogJobs(state.jobs)
-      element('job-count').textContent = state.jobs.length ? `共 ${state.jobs.length} 项` : ''
-      element('job-list').replaceChildren(...(state.jobs.length ? state.jobs.map(jobItem) : [node('p', '暂无备份任务', 'empty')]))
+      displayJobs()
     }
   } finally {
     statePending = false
@@ -637,6 +705,7 @@ async function saveArchive(artifact: Artifact, jobId: string) {
 type LogSnapshot = {
   text: string
   developer: boolean
+  dshConnected: boolean
   folder: string
   writeFailure: string
   analysis: string
@@ -653,6 +722,37 @@ let logRequest: AbortController | undefined
 let logData: LogSnapshot | undefined
 let scopeVersion = 0
 let savingDeveloper = false
+let logView = 'events'
+const logViews = document.querySelectorAll<HTMLButtonElement>('button[data-log-view]')
+const events = element('log-events')
+const rawLog = element('log')
+let logRenderVersion = 0
+
+async function updateLogContent() {
+  const version = ++logRenderVersion
+  rawLog.hidden = logView !== 'raw'
+  events.hidden = !rawLog.hidden
+  if (!validSession || events.hidden) return
+  if (!logData) {
+    events.textContent = rawLog.textContent
+    return
+  }
+  try {
+    const { renderLogEvents } = await import('./log-events.js')
+    if (version === logRenderVersion) renderLogEvents(events, logData.text, logView === 'issues')
+  } catch (error) {
+    if (version === logRenderVersion) events.textContent = '事件列表加载失败，请切换到「日志原文」。' + error.message
+  }
+}
+
+for (const button of logViews) {
+  button.addEventListener('click', () => {
+    logView = button.dataset.logView
+    for (const item of logViews) item.setAttribute('aria-pressed', String(item === button))
+    void updateLogContent()
+    if (!rawLog.hidden) rawLog.scrollTop = rawLog.scrollHeight
+  })
+}
 
 function updateLogJobs(jobs: Job[]) {
   const selected = logScope.value
@@ -689,18 +789,24 @@ function displayLog() {
   failure.textContent = logData?.writeFailure ? `日志写入失败，${logData.writeFailure}` : ''
   element('log-hint').hidden = !developer || !!scope
   element('diagnostics').hidden = !developer || !scope || savingDeveloper
+  const standalone = logData?.dshConnected === false
+  analyzeLog.hidden = standalone
+  element('developer-hint').textContent = standalone
+    ? '当前为独立调试环境。开启后会记录后续抓取响应，可复制排障提示词到 DSH 新会话。在 DSH 内打开插件可直接分析。'
+    : '开启后在本机完整记录后续抓取响应。点击「让 DSH 排障」时，日志原文会交给 DSH 默认模型分析。'
   analyzeLog.disabled = !!pending
-  analyzeLog.textContent = pending ? 'DSH 分析中…' : '让 DSH 排障'
+  element('analysis-label').textContent = pending ? 'DSH 分析中…' : '让 DSH 排障'
   element('analysis-result').hidden = !logData?.analysis
   const analysis = element('analysis-text')
   const result = logData?.analysis || ''
   if (analysis.textContent !== result) analysis.textContent = result
-  const log = element('log')
+  const log = rawLog
   const text = logData ? logData.text || '暂无日志' : '正在读取日志…'
   if (log.textContent !== text) {
     const follow = !logData || log.scrollTop + log.clientHeight >= log.scrollHeight - 8
     log.textContent = text
     if (follow) log.scrollTop = log.scrollHeight
+    void updateLogContent()
   }
 }
 
@@ -721,7 +827,10 @@ async function loadLog() {
     displayLog()
   } catch (error) {
     if (!request.signal.aborted) {
-      if (!logData) element('log').textContent = '日志读取失败，请刷新。'
+      if (!logData) {
+        rawLog.textContent = '日志读取失败，请刷新。'
+        void updateLogContent()
+      }
       throw error
     }
   } finally {
@@ -867,12 +976,15 @@ form.addEventListener('submit', event => {
   event.preventDefault()
   void run(createJob, async () => {
     await post('/api/jobs', taskConfig())
+    jobFilter.value = 'all'
     showNotice('备份任务已创建')
     await refreshState()
+    if (window.matchMedia('(max-width: 759px)').matches) showJobs()
   })
 })
 function updateFormOptions() {
   element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked
+  element('fetch-settings').hidden = offline.checked
   copyFetchRange.hidden = offline.checked
   verifyDaily.disabled = offline.checked || onlyRetry.checked
   element('daily-option').hidden = verifyDaily.disabled

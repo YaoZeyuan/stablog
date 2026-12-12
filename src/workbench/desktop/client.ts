@@ -40,14 +40,15 @@ type Loader = {
   .stablog-sidebar-error{margin:4px 0 0;font-size:12px;text-align:center;color:var(--dsw-alias-label-secondary,inherit)}
   `
   const workbenchCss = `
-  .stablog-workbench{display:flex;flex-direction:column;width:100%;height:100%;min-height:24rem;color-scheme:light dark;background:light-dark(#f4f6f5,#141b18);color:light-dark(#192521,#e7eee9)}
-  .stablog-service{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;box-sizing:border-box;width:100%;padding:8px clamp(14px,3vw,28px);border-bottom:1px solid light-dark(#dce4df,#35463e)}
+  .stablog-workbench{display:flex;flex-direction:column;width:100%;height:100%;min-height:24rem;color-scheme:light dark;container-type:inline-size;background:light-dark(#f5f6f2,#141b19);color:light-dark(#1b3029,#ebf3ee)}
+  .stablog-service{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:0 14px;box-sizing:border-box;width:100%;padding:6px clamp(12px,2.7cqw,32px);border-bottom:1px solid light-dark(#dfe5df,#32433b);background:light-dark(#fff,#1c2622);font-size:13px}
   .stablog-service-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;line-height:1.45}
   .stablog-service-heading strong{font-weight:650}
   .stablog-service-status,.stablog-service-description{font-size:12px;color:light-dark(#54665f,#acbbb3)}
-  .stablog-service-description{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
-  .stablog-service-error{color:light-dark(#8f3126,#ffc2b3)}
-  .stablog-service-switch{display:grid;place-items:center;min-width:44px;min-height:36px;padding:0;border:0;border-radius:8px;background:transparent;cursor:pointer}
+  .stablog-service-description{grid-column:2;grid-row:1;margin:0;overflow-wrap:anywhere}
+  .stablog-service-error{color:light-dark(#a54230,#ffb6a7)}
+  .stablog-service-switch{grid-column:3;grid-row:1;display:grid;place-items:center;min-width:40px;min-height:32px;padding:0;border:0;border-radius:8px;background:transparent;cursor:pointer}
+  @container (max-width:520px){.stablog-service-description{grid-row:2;grid-column:1/-1;padding-bottom:3px}}
   .stablog-service-switch:focus-visible{outline:2px solid light-dark(#186a52,#8ed6b8);outline-offset:1px}
   .stablog-service-switch:disabled{cursor:default;opacity:.65}
   .stablog-service-track{position:relative;width:34px;height:20px;border-radius:12px;background:light-dark(#697d73,#596b62)}
@@ -222,7 +223,7 @@ type Loader = {
                 error
                   ? h('p', { className: 'stablog-service-description stablog-service-error', role: 'alert' }, error)
                   : h('p', { className: 'stablog-service-description' },
-                    checked ? '关闭会暂停正在运行的备份。重新开启后从已保存的进度继续。' : '开启后可创建备份任务和查看本地档案。'),
+                    checked ? '关闭会暂停备份，重新开启后从断点继续。' : '开启后可创建备份任务和查看本地档案。'),
               ),
               url ? h('iframe', {
                 ref: frame, src: url.href, title, sandbox: 'allow-scripts allow-forms allow-same-origin',
