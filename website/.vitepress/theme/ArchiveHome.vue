@@ -87,6 +87,7 @@ function navigateTabs(event: KeyboardEvent, current: number) {
             <path d="m3.2 12.6-2 2.8h19.6l-2-2.8" />
           </svg>
           Windows <i>·</i> macOS <i>·</i> Linux
+          <a :href="guideUrl('install') + '#update'">更新插件</a>
         </p>
       </div>
       <div class="cover-art">

@@ -39,6 +39,63 @@ async function loadForm() {
   return { browser, start, end, field }
 }
 
+test('自动更新提示可关闭，同版只手动显示，网络失败不打扰备份', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const links = []
+  browser.openExternalLink = url => links.push(url.href)
+  field('version-changes').replaceChildren = (...rows) => { field('version-changes').children = rows }
+  const check = field('check-version')
+  check.disabled = false
+  const dialog = field('version-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  browser.document.querySelector = () => null
+  const calls = []
+  const info = {
+    current: '4.0.0', update: '4.0.1', changes: ['预览 <b>更清楚</b>', '支持跳页'],
+    publishedAt: '2026-12-05', homepageUrl: 'https://stablog.yaozeyuan.online/',
+  }
+  browser.read = async path => { calls.push(path); return info }
+  browser.post = async (path, body) => { calls.push([path, body.version]) }
+  await browser.checkUpdates()
+  assert.equal(dialog.open, true)
+  assert.deepEqual(field('version-changes').children.map(item => item.textContent), info.changes)
+  assert.match(field('version-heading').textContent, /v4\.0\.1/)
+  assert.equal(field('version-message').textContent, '当前版本 v4.0.0 · 2026-12-05 发布')
+  assert.equal(field('update-guide').hidden, false)
+  assert.equal(field('update-action').textContent, '打开官网')
+  field('update-guide').click()
+  assert.deepEqual(links, [info.homepageUrl])
+  dialog.open = false
+  dialog.close()
+  info.dismissed = true
+  await browser.checkUpdates()
+  assert.equal(dialog.open, false)
+  info.downloadUrl = 'https://github.com/YaoZeyuan/stablog/releases/download/v4.0.1/stablog-4-weibo-4.0.1.tgz'
+  await browser.checkUpdates(true)
+  assert.equal(dialog.open, true)
+  assert.equal(field('update-action').textContent, '下载安装包')
+  field('update-guide').click()
+  assert.deepEqual(links, [info.homepageUrl, info.downloadUrl])
+  assert.deepEqual(calls, ['/api/version', ['/api/version/dismiss', '4.0.1'], '/api/version', '/api/version?refresh=1'])
+  dialog.open = false
+  browser.read = async () => ({ current: '4.0.1' })
+  await browser.checkUpdates()
+  assert.equal(dialog.open, false)
+  await browser.checkUpdates(true)
+  assert.equal(field('version-heading').textContent, '暂未发现新版本')
+  assert.equal(field('update-guide').hidden, true)
+  assert.equal(field('update-guide').dataset.url, '')
+  assert.equal(field('version-notes').hidden, true)
+  dialog.open = false
+  browser.read = async () => { throw new Error('offline') }
+  await browser.checkUpdates()
+  assert.equal(dialog.open, false)
+  await browser.checkUpdates(true)
+  assert.equal(field('version-heading').textContent, '暂时无法检查更新')
+  assert.equal(check.disabled, false)
+})
+
 test('workbench presets include today in Beijing and keep the HTML date filter independent', async () => {
   const { browser, start, end } = await loadForm()
   assert.equal(start.value, start.min)

@@ -20,7 +20,11 @@
           <path d="M30 13.5l5-1v11l-2.6-1.8L30 24z" fill="#edaa89"/>
         </svg>
         <div>
-          <h1>稳部落</h1>
+          <div class="brand-title">
+            <h1>稳部落</h1>
+            <span id="current-version"></span>
+            <button type="button" id="check-version" class="text-action">检查更新</button>
+          </div>
           <p>微博备份工作台</p>
         </div>
       </div>
@@ -321,6 +325,26 @@
         <p id="day-issue" hidden></p>
       </div>
       <button type="button" id="fill-day" class="secondary">填入抓取日期</button>
+    </div>
+  </dialog>
+  <dialog id="version-dialog" aria-labelledby="version-heading" aria-describedby="version-message">
+    <div class="panel-heading">
+      <h2 id="version-heading">检查更新</h2>
+      <button type="button" id="close-version" class="secondary" aria-label="关闭更新提示" title="关闭">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+    <p id="version-message"></p>
+    <div id="version-notes" hidden>
+      <h3>本次更新</h3>
+      <ul id="version-changes"></ul>
+    </div>
+    <p id="version-hint" hidden>关闭后不再自动提醒此版本。你仍可在工作台顶部检查更新。</p>
+    <div class="dialog-actions">
+      <button type="button" id="dismiss-version" class="secondary" autofocus>关闭</button>
+      <button type="button" id="update-guide" hidden><span id="update-action">打开官网</span>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14m0-9H5v14h14v-5"/></svg>
+      </button>
     </div>
   </dialog>
   <dialog id="login-check-dialog" aria-labelledby="login-check-heading" aria-describedby="login-check-message">

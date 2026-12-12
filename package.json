@@ -42,7 +42,8 @@
     "test": "npm run build && node --test test/workbench/*.test.mjs",
     "prepack": "npm run build",
     "publish-beta": "node script/publish-beta.mjs",
-    "publish-prod": "node script/publish-prod.mjs"
+    "publish-prod": "node script/publish-prod.mjs",
+    "sync-version": "node script/sync-version.mjs"
   },
   "dependencies": {
     "archiver": "^3.0.0",
@@ -56,11 +57,13 @@
     "playwright": "1.61.1",
     "react": "^16.7.0",
     "react-dom": "^16.7.0",
+    "semver": "^7.8.6",
     "shelljs": "^0.8.5",
     "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.0",
+    "@types/semver": "^7.8.0",
     "typescript": "^5.6.3"
   }
 }

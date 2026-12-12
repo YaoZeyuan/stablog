@@ -122,6 +122,7 @@ body {
 .cover-actions a span { font-family: Arial, sans-serif; font-size: 18px; }
 .platforms {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   color: var(--quiet);
@@ -129,6 +130,7 @@ body {
   margin-top: 22px;
 }
 .platforms svg { width: 18px; margin-right: 1px; }
+.platforms a { padding-inline-start: 10px; border-inline-start: 1px solid #a5b2aa; color: var(--forest); text-decoration: underline; text-underline-offset: 3px; }
 .platforms i, .shot-bar i { font-style: normal; }
 .cover-art { border-radius: 3px; overflow: hidden; background: #a3a68b; }
 .cover-art img { display: block; width: 100%; height: auto; aspect-ratio: 1.49; object-fit: cover; }

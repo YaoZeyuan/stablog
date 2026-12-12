@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import Database from 'better-sqlite3'
 import { WorkbenchService } from '../../dist/workbench/host.js'
+import manifest from '../../package.json' with { type: 'json' }
 
 test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML archive after restart', async t => {
   const temp = resolve('tmp')
@@ -29,7 +30,11 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   })
   assert.match(await (await fetch(address)).text(), /稳部落/)
   assert.equal((await fetch(new URL('/api/state', address))).status, 403)
-  assert.equal((await fetchApi('/api/state')).status, 200)
+  const firstState = await fetchApi('/api/state')
+  assert.equal(firstState.status, 200)
+  assert.equal((await firstState.json()).version, manifest.version)
+  assert.equal((await fetch(new URL('/api/version', address))).status, 403)
+  assert.equal((await fetch(new URL('/api/version/dismiss', address), { method: 'POST' })).status, 403)
 
   const database = new Database(join(dataDir, 'stablog.sqlite'))
   const user = { id: '42', screen_name: '合成账号' }

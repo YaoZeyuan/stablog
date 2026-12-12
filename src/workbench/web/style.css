@@ -120,6 +120,12 @@ input[type="date"] { padding-inline: 8px; font-size: 13px }
 .masthead { margin-bottom: 18px; gap: 14px }
 .brand { flex-wrap: nowrap; gap: 11px }
 .brand-mark { width: 46px; height: 46px; flex: none }
+.brand-title { display: flex; align-items: baseline; gap: 3px 9px; flex-wrap: wrap }
+#current-version { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
+#check-version { font-size: 12px; font-weight: 500 }
+#check-version[data-update="true"]::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+}
 .brand p { margin-top: 3px; color: var(--muted); font-size: 12px; letter-spacing: .055em }
 .login button { min-height: 33px; padding: 6px 11px }
 #logout { color: var(--muted); background: transparent; border-color: transparent }
@@ -432,6 +438,19 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 }
 #login-check-message { margin: 12px 0 20px; overflow-wrap: anywhere }
 .dialog-actions { display: flex; justify-content: flex-end }
+#version-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
+#version-dialog .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
+#close-version { border: 0; padding: 5px; min-height: 28px; color: var(--muted) }
+#version-message { margin-top: 10px }
+#version-notes {
+  margin-top: 13px; padding: 12px 14px; border-radius: 9px;
+  color: var(--text); background: var(--surface); max-height: 35vh; overflow: auto;
+}
+#version-notes h3 { font-size: 14px }
+#version-changes { margin: 7px 0 0; padding-left: 1.4em }
+#version-changes li + li { margin-top: 5px }
+#version-changes li::marker { color: var(--accent) }
+#version-hint { margin-top: 12px; color: var(--muted); font-size: 13px }
 #daily-dialog { width: min(860px, calc(100% - 24px)); max-width: none; max-height: min(800px, calc(100% - 24px)) }
 #daily-dialog[open] { display: flex; flex-direction: column }
 #daily-dialog .panel-heading { flex: none; flex-wrap: nowrap }

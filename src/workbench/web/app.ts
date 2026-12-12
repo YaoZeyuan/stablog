@@ -36,7 +36,16 @@ type Job = {
   targets: Target[]
   artifacts: Artifact[]
 }
-type State = { auth: Auth; jobs: Job[]; requestIntervalMs: number }
+type State = { auth: Auth; jobs: Job[]; requestIntervalMs: number; version: string }
+type VersionInfo = {
+  current: string
+  update?: string
+  publishedAt?: string
+  changes?: string[]
+  homepageUrl?: string
+  downloadUrl?: string
+  dismissed?: boolean
+}
 type ArchiveUser = { id?: string | number; idstr?: string; uid?: string; screen_name?: string }
 type ArchivePage = { html: string; total: number }
 type OpenArchive = {
@@ -129,6 +138,8 @@ const login = element<HTMLButtonElement>('login')
 const logout = element<HTMLButtonElement>('logout')
 const checkLogin = element<HTMLButtonElement>('check-login')
 const loginCheckDialog = element<HTMLDialogElement>('login-check-dialog')
+const checkVersion = element<HTMLButtonElement>('check-version')
+const versionDialog = element<HTMLDialogElement>('version-dialog')
 const createJob = element<HTMLButtonElement>('create-job')
 const form = element<HTMLFormElement>('new-job')
 const myUid = element<HTMLButtonElement>('my-uid')
@@ -219,6 +230,55 @@ function action(label: string, operation: (control: HTMLButtonElement) => Promis
   button.addEventListener('click', () => { void run(button, () => operation(button)) })
   return button
 }
+
+function showVersion(info?: VersionInfo) {
+  const update = info?.update
+  const destination = info?.downloadUrl || info?.homepageUrl
+  element('version-heading').textContent = !info ? '暂时无法检查更新' : update ? '发现新版本 v' + update : '暂未发现新版本'
+  element('version-message').textContent = !info ? '无法获取官网的版本信息。你可以继续使用稳部落，稍后再试。'
+    : update ? `当前版本 v${info.current} · ${info.publishedAt} 发布` : `当前版本为 v${info.current}。`
+  element('version-changes').replaceChildren(...(info?.changes || []).map(change => node('li', change)))
+  element('version-notes').hidden = !info?.changes?.length
+  element('version-hint').hidden = !update
+  element('update-guide').hidden = !update || !destination
+  element('update-action').textContent = info?.downloadUrl ? '下载安装包' : '打开官网'
+  element('update-guide').dataset.url = destination || ''
+  element('dismiss-version').textContent = update ? '暂不更新' : '知道了'
+  versionDialog.dataset.update = update || ''
+  versionDialog.showModal()
+}
+
+async function checkUpdates(manual = false) {
+  if (checkVersion.disabled || versionDialog.open) return
+  checkVersion.disabled = true
+  if (manual) checkVersion.textContent = '正在检查…'
+  try {
+    const info = await read<VersionInfo>(manual ? '/api/version?refresh=1' : '/api/version')
+    checkVersion.dataset.update = String(!!info.update)
+    if (!manual && (!info.update || info.dismissed)) return
+    // 自动检查返回时，用户可能已经打开了登录结果、任务明细或大图。
+    if (!document.querySelector('dialog[open]')) showVersion(info)
+  } catch {
+    if (manual && !document.querySelector('dialog[open]')) showVersion()
+  } finally {
+    checkVersion.textContent = '检查更新'
+    checkVersion.disabled = false
+  }
+}
+
+checkVersion.addEventListener('click', () => { void checkUpdates(true) })
+element('dismiss-version').addEventListener('click', () => versionDialog.close())
+element('close-version').addEventListener('click', () => versionDialog.close())
+versionDialog.addEventListener('close', () => {
+  const version = versionDialog.dataset.update
+  if (version) void post('/api/version/dismiss', { version }).catch(() => {
+    showNotice('已关闭提示，但未能保存提醒设置。下次打开时可能再次提醒。', true)
+  })
+})
+element('update-guide').addEventListener('click', () => {
+  const url = element('update-guide').dataset.url
+  if (url) openExternalLink(new URL(url))
+})
 
 function updateAuth(auth: Auth, notify = true) {
   authState = auth.state
@@ -939,6 +999,7 @@ async function refreshState() {
   statePending = true
   try {
     const state = await read<State>('/api/state')
+    element('current-version').textContent = 'v' + state.version
     updateAuth(state.auth)
     intervalHint = state.requestIntervalMs > 0 ? `请求间隔至少 ${state.requestIntervalMs / 1000} 秒。` : ''
     updateQueryHint()
@@ -1148,6 +1209,10 @@ function openArchiveLink(event: MouseEvent | KeyboardEvent) {
   if (!link) return
   const url = /^https?:\/\//i.test(href) && URL.parse(href)
   if (!url || url.username || url.password) return
+  openExternalLink(url)
+}
+
+function openExternalLink(url: URL) {
   if (window.parent === window) {
     window.open(url.href, '_blank', 'noopener,noreferrer')
   } else {
@@ -1773,12 +1838,19 @@ refreshLog.addEventListener('click', () => { void run(refreshLog, loadLog) })
 
 if (validSession) {
   void refreshState().catch(onError)
+  void checkUpdates()
+  const versionTimer = window.setInterval(() => {
+    if (!document.hidden) void checkUpdates()
+  }, 6 * 60 * 60 * 1000)
   const timer = window.setInterval(() => {
     void refreshState().catch(onError)
     if (view === 'logs') void loadLog().catch(onError)
   }, 2500)
-  window.addEventListener('pagehide', () => window.clearInterval(timer), { once: true })
+  window.addEventListener('pagehide', () => {
+    window.clearInterval(timer)
+    window.clearInterval(versionTimer)
+  }, { once: true })
 } else {
   showNotice('请从 DSH 打开稳部落工作台。', true)
-  login.disabled = createJob.disabled = refreshLog.disabled = true
+  login.disabled = createJob.disabled = refreshLog.disabled = checkVersion.disabled = true
 }

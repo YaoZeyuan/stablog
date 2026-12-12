@@ -15,6 +15,7 @@ import { dailyReport, rangeReport } from './range-scan.js'
 import { renderHtml } from './html.js'
 import { createJobs, DEFAULT_REQUEST_INTERVAL_MS } from './jobs.js'
 import { resolveWeiboTargets } from './weibo-targets.js'
+import { createVersionCheck } from './version-check.js'
 
 const require = createRequire(import.meta.url)
 const directory = fileURLToPath(new URL('../', import.meta.url))
@@ -101,6 +102,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   const lease = dataLease(dataDir)
   const knex = require('../library/knex.js').default as typeof import('../library/knex.js').default
   const diagnostics = createDiagnostics(dataDir)
+  const { version } = diagnostics.environment
+  const updates = createVersionCheck(dataDir, version)
   diagnostics.record('service', { event: 'service_started', ...diagnostics.environment })
   const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
   try {
@@ -151,7 +154,20 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         if (method === 'GET' && path === '/api/state') {
           if (auth.status().state === 'authenticated') await recover()
-          return json(response, { auth: auth.status(), jobs: await jobs.list(), requestIntervalMs })
+          return json(response, { auth: auth.status(), jobs: await jobs.list(), requestIntervalMs, version })
+        }
+        if (method === 'GET' && path === '/api/version') {
+          try {
+            return json(response, await updates.check(url.searchParams.get('refresh') === '1'))
+          } catch (error) {
+            diagnostics.record('service', { event: 'version_check_failed', error })
+            return json(response, { error: '暂时无法获取版本信息，请稍后重试。' }, 502)
+          }
+        }
+        if (method === 'POST' && path === '/api/version/dismiss') {
+          const body = await readJson(request, 256)
+          if (!await updates.dismiss(body?.version)) throw new HttpError(400, '更新提示已失效')
+          return json(response, { dismissed: true })
         }
         if (method === 'POST' && path === '/api/login') return json(response, await auth.startLogin())
         if (method === 'POST' && path === '/api/login/check') {
