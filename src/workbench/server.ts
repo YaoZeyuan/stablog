@@ -231,6 +231,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         const archive = /^\/api\/archives\/(\d{1,25})(\/preview)?$/.exec(path)
         if (archive && method === 'GET') {
+          const order = url.searchParams.get('order') ?? 'asc'
+          if (order !== 'asc' && order !== 'desc') throw new HttpError(400, '排序方式应为 asc 或 desc')
           const filter = knex('total_mblog').where('account_uid', archive[1])
           if (archive[2] && url.searchParams.has('ids')) {
             const ids = url.searchParams.get('ids').split(',')
@@ -243,7 +245,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           const limit = integer(url.searchParams.get('limit'), 30, 1, 100)
           const offset = integer(url.searchParams.get('offset'), 0, 0, 10000000)
           const total = await filter.clone().count({ total: '*' }).first()
-          const rows = await filter.clone().select('raw_json').orderBy('post_publish_at', 'desc').orderBy('id', 'desc').limit(limit).offset(offset)
+          const rows = await filter.clone().select('raw_json').orderBy('post_publish_at', order).orderBy('id', order).limit(limit).offset(offset)
           const posts = rows.map(row => JSON.parse(row.raw_json))
           const count = Number(total?.total ?? 0)
           return json(response, archive[2] ? { html: preview.render(posts), total: count } : { posts, total: count })

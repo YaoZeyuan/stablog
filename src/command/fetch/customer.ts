@@ -1,5 +1,6 @@
 import WeiboApi, { type SearchPage, type WeiboRequest, type WeiboTrace } from '../../api/weibo.js'
 import { isSummary, needsLongText, setFullText } from '../../library/weibo-long-text.js'
+import { markdownSource, renderMarkdown } from '../../library/weibo-markdown.js'
 import type { TypeMblog } from '../../type/namespace/weibo.js'
 
 export type FetchOptions = {
@@ -57,18 +58,6 @@ function articleId(page: TypeMblog['page_info']) {
   return ''
 }
 
-async function renderMarkdown(content: string) {
-  const { Marked } = await import('marked')
-  const markdown = new Marked({
-    renderer: {
-      html({ text }) { return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') },
-      link({ href, tokens }) { return /^https?:\/\//i.test(href) ? false : this.parser.parseInline(tokens) },
-      image({ href }) { return /^https?:\/\//i.test(href) ? false : '' },
-    },
-  })
-  return `<div class="markdown-body">${markdown.parse(content, { async: false })}</div>`
-}
-
 export default class FetchCustomer {
   private readonly api: WeiboApi
 
@@ -114,7 +103,7 @@ export default class FetchCustomer {
         for (const [target, source] of [[post, result], [quoted, result.retweeted_status]] as const) {
           if (source?.idstr !== target.id || source.mblogid !== target.bid ||
               !source.text?.trim() || isSummary(source.text) || source.text === target.text) continue
-          setFullText(target, source.text, source.text_raw)
+          setFullText(target, source.text, source.text_raw, source.isMarkdown)
         }
       })
     }
@@ -123,8 +112,12 @@ export default class FetchCustomer {
       if (needsLongText(current)) {
         await load(current, 'longtext', current.bid, async () => {
           const detail = await this.api.longText(uid, current.bid, options.signal)
-          const text = detail.isMarkdown ? await renderMarkdown(detail.longTextContent) : detail.longTextContent
-          setFullText(current, text, detail.longTextContent_raw)
+          if (detail.isMarkdown || current.isMarkdown) {
+            const source = markdownSource(detail.longTextContent, detail.longTextContent_raw)
+            setFullText(current, `<div class="markdown-body">${renderMarkdown(source)}</div>`, source, true)
+          } else {
+            setFullText(current, detail.longTextContent, detail.longTextContent_raw)
+          }
         })
       }
       if (needsArticle(current)) {

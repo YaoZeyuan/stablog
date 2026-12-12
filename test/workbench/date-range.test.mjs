@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeFetchRange, planYearRanges, splitRange } from '../../dist/workbench/date-range.js'
+import { normalizeFetchRange, planInitialRanges, planYearRanges, splitRange } from '../../dist/workbench/date-range.js'
 
 function dates(ranges) {
   return ranges.map(({ startDate, endDate }) => [startDate, endDate])
 }
 
 function leaves(range) {
-  const children = splitRange(range)
+  const children = splitRange(range, 13)
   return children.length ? children.flatMap(leaves) : [range]
 }
 
@@ -39,11 +39,11 @@ test('rejects invalid, reversed and out-of-bounds fetch dates', () => {
 test('clips years, months and seven-day segments without gaps at leap day or midnight', () => {
   const years = planYearRanges({ startDate: '2019-12-30', endDate: '2020-03-02' })
   assert.deepEqual(dates(years), [['2019-12-30', '2019-12-31'], ['2020-01-01', '2020-03-02']])
-  const months = splitRange(years[1])
+  const months = splitRange(years[1], 13)
   assert.deepEqual(dates(months), [
     ['2020-01-01', '2020-01-31'], ['2020-02-01', '2020-02-29'], ['2020-03-01', '2020-03-02'],
   ])
-  assert.deepEqual(dates(splitRange(months[1])), [
+  assert.deepEqual(dates(splitRange(months[1], 13)), [
     ['2020-02-01', '2020-02-07'], ['2020-02-08', '2020-02-14'], ['2020-02-15', '2020-02-21'],
     ['2020-02-22', '2020-02-28'], ['2020-02-29', '2020-02-29'],
   ])
@@ -58,14 +58,55 @@ test('clips years, months and seven-day segments without gaps at leap day or mid
 
 test('skips identical parent and child queries for short ranges', () => {
   const [day] = planYearRanges({ startDate: '2024-03-01', endDate: '2024-03-01' })
-  assert.deepEqual(splitRange(day), [])
+  assert.deepEqual(splitRange(day, 13), [])
   assert.equal(day.endAt - day.startAt + 1, 86400)
   const [week] = planYearRanges({ startDate: '2024-03-08', endDate: '2024-03-14' })
-  assert.deepEqual(splitRange(week), [])
+  assert.deepEqual(splitRange(week, 13), [])
   const [partial] = planYearRanges({ startDate: '2024-03-06', endDate: '2024-03-09' })
-  const segments = splitRange(partial)
+  const segments = splitRange(partial, 13)
   assert.deepEqual(dates(segments), [['2024-03-06', '2024-03-07'], ['2024-03-08', '2024-03-09']])
   assert.ok(segments.every(range => range.kind === 'segment'))
+})
+
+test('从最新自然年向前合并，最多十年，稀疏区间不拆，密集时跳过不必要的层级', () => {
+  const ranges = planInitialRanges({ startDate: '2009-09-01', endDate: '2026-12-12' })
+  assert.deepEqual(dates(ranges), [['2009-09-01', '2016-12-31'], ['2017-01-01', '2026-12-12']])
+  assert.deepEqual(splitRange(ranges[1], 0), [])
+  assert.deepEqual(splitRange(ranges[1], 12), [])
+  const groups = splitRange(ranges[1], 13)
+  assert.deepEqual(dates(groups), [
+    ['2017-01-01', '2017-12-31'], ['2018-01-01', '2020-12-31'],
+    ['2021-01-01', '2023-12-31'], ['2024-01-01', '2026-12-12'],
+  ])
+  assert.deepEqual(groups.map(r => r.kind), ['year', 'threeYear', 'threeYear', 'threeYear'])
+  assert.equal(splitRange(groups[1], 13).length, 3)
+  assert.deepEqual(splitRange(ranges[1], 49), planYearRanges(ranges[1]))
+  const partial = planInitialRanges({ startDate: '2023-12-31', endDate: '2024-01-01' })
+  assert.equal(partial.length, 1)
+  assert.equal(partial[0].kind, 'threeYear')
+  const all = ranges.flatMap(leaves)
+  assert.equal(all[0].startDate, '2009-09-01')
+  assert.equal(all.at(-1).endDate, '2026-12-12')
+  assert.equal(new Set(all.map(r => r.startAt)).size, all.length)
+  for (let i = 1; i < all.length; i++) assert.equal(all[i - 1].endAt + 1, all[i].startAt)
+})
+
+test('整年按页数选择半年、季度或月份，裁剪后保持自然月边界，避免重复查询', () => {
+  const [year] = planInitialRanges({ startDate: '2024-01-01', endDate: '2024-12-31' })
+  const halves = splitRange(year, 24)
+  assert.deepEqual(dates(halves), [['2024-01-01', '2024-06-30'], ['2024-07-01', '2024-12-31']])
+  assert.ok(halves.every(r => r.kind === 'halfYear'))
+  const quarters = splitRange(year, 25)
+  assert.deepEqual(quarters, halves.flatMap(r => splitRange(r, 13)))
+  assert.ok(quarters.every(r => r.kind === 'quarter'))
+  const months = splitRange(year, 49)
+  assert.equal(months.length, 12)
+  assert.equal(months[1].endDate, '2024-02-29')
+  assert.deepEqual(months, quarters.flatMap(r => splitRange(r, 13)))
+  const [clipped] = planInitialRanges({ startDate: '2024-02-29', endDate: '2024-08-10' })
+  assert.deepEqual(dates(splitRange(clipped, 25)), [
+    ['2024-02-29', '2024-03-31'], ['2024-04-01', '2024-06-30'], ['2024-07-01', '2024-08-10'],
+  ])
 })
 
 test('Beijing boundaries stay fixed across host time zones and daylight saving changes', t => {

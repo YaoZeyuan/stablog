@@ -36,6 +36,7 @@ export type TypeMblog = {
   }>
   state?: number
   isLongText?: boolean
+  isMarkdown?: boolean
   edit_count?: number
   longTextLoaded?: boolean
   reposts_count?: number

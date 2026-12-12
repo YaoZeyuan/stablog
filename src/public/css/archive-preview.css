@@ -62,7 +62,7 @@
 #archive-preview .weibo-video-container .video-info-container { font-size: 13px }
 #archive-preview .main_editor .title { font-size: 20px; line-height: 28px; margin: 14px 0 }
 #archive-preview .main_editor .article-content { font-size: 15px; line-height: 24px }
-#archive-preview .markdown-body { font-size: inherit; line-height: inherit; white-space: normal }
+#archive-preview .weibo-markdown-copy { display: inline-block }
 #archive-preview .m-ctrl-box { height: 40px; font-size: 13px; border-color: #f1f1f1 }
 #archive-preview .m-ctrl-box h4 { font-size: inherit }
 #archive-preview .m-ctrl-box .m-font,

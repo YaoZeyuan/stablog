@@ -6,7 +6,7 @@ import { needsLongText, setFullText } from '../library/weibo-long-text.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 import { detailProgress, recordDetails, registerDetails } from './detail-progress.js'
-import { datesInPeriod, planDailyRanges, rangeBounds, splitRange, type DateRange } from './date-range.js'
+import { datesInPeriod, planDailyRanges, rangeBounds, splitRange, trimCoveredRanges, type DateRange } from './date-range.js'
 import { planWithHistory, saveHistory } from './range-history.js'
 
 type RangeRow = {
@@ -55,7 +55,9 @@ function countedRanges<T extends RangeRow>(ranges: T[]) {
   })
 }
 
-const planOrder = "CASE WHEN next_page = 1 AND kind = 'year' THEN 0 WHEN next_page = 1 AND kind = 'month' THEN 1 ELSE 2 END"
+const planningKinds: DateRange['kind'][] = ['decade', 'threeYear', 'year', 'halfYear', 'quarter', 'month']
+const planOrder = `CASE ${planningKinds.map((kind, i) =>
+  `WHEN next_page = 1 AND kind = '${kind}' THEN ${i}`).join(' ')} ELSE ${planningKinds.length} END`
 
 type ReportRange = RangeRow & {
   retry_job_id: string | null
@@ -75,12 +77,15 @@ function rangeProgress(ranges: ReportRange[]) {
   const parents = new Set(ranges.map(row => row.parent_id))
   return ranges.map(range => {
     const expected = range.expected
-    const pages = range.reused ? 0 : range.next_page - Number(range.state === 'pending')
+    // 首批覆盖的子段没有单独查过总数。它和沿用历史的时段都不消耗列表请求。
+    const fromParent = !range.reused && range.parent_id !== null && range.state === 'verified' && expected === null
+    const pages = range.reused || fromParent ? 0 : range.next_page - Number(range.state === 'pending')
     return {
       id: range.id, parentId: range.parent_id, kind: range.kind, state: range.state,
       startDate: range.start_date, endDate: range.end_date, pages,
-      totalPages: range.reused ? 0 : expected === null ? null : parents.has(range.id) ? 1 : Math.max(1, Math.ceil(expected / SEARCH_PROFILE_PAGE_SIZE)),
+      totalPages: range.reused || fromParent ? 0 : expected === null ? null : parents.has(range.id) ? 1 : Math.max(1, Math.ceil(expected / SEARCH_PROFILE_PAGE_SIZE)),
       expected, observed: range.observed, issue: range.issue,
+      ...(fromParent && { fromParent: true }),
       ...(range.checked_at && { checkedAt: range.checked_at }),
       ...(range.reused && { reused: true }),
       ...(range.failure && { failure: range.failure }),
@@ -103,6 +108,28 @@ export async function rangeReport(db: Knex, jobId: string, uid: string) {
 
 type LocalDay = { date: string; count: number; texts: number | null; articles: number | null; pending: number | null }
 
+// 旧版普通备份把父子总数差异也记为核对失败。只在日历读取时还原已完整核对的子段，
+// 即使只查看一个月，也要检查同一父段下其他月份的状态和去重数。
+async function calendarSummaries(db: Knex, ranges: ReportRange[], verifyDaily: boolean) {
+  const resolved: ReportRange[] = []
+  if (verifyDaily) return resolved
+  const parents = ranges.filter(row => row.state === 'mismatch' && !row.failure && row.issue.startsWith('分段合计 '))
+  if (!parents.length) return resolved
+  const children = await reportQuery(db, parents[0].job_id, parents[0].account_uid)
+    .whereIn('parent_id', parents.map(row => row.id))
+  for (const parent of parents) {
+    const parts = children.filter(row => row.parent_id === parent.id).sort((a, b) => a.start_date.localeCompare(b.start_date))
+    if (parts.length < 2 || parts[0].start_date !== parent.start_date || parts.at(-1).end_date !== parent.end_date) continue
+    if (parts.some((part, i) => part.failure || part.expected === null || !['verified', 'limited', 'merged'].includes(part.state)
+      || (i > 0 && Date.parse(part.start_date) !== Date.parse(parts[i - 1].end_date) + 86400000))) continue
+    const expected = parts.reduce((sum, part) => sum + part.expected, 0)
+    const observed = parts.reduce((sum, part) => sum + part.observed, 0)
+    if (observed === parent.observed && expected !== parent.expected &&
+        parent.issue === `分段合计 ${expected} 条，与首次查询的 ${parent.expected} 条不一致`) resolved.push(parent)
+  }
+  return resolved
+}
+
 export async function dailyReport(db: Knex, jobId: string, uid: string, period: string) {
   const job = await reportTarget(db, jobId, uid)
   const config: BackupTaskConfig = JSON.parse(job.config)
@@ -113,7 +140,7 @@ export async function dailyReport(db: Knex, jobId: string, uid: string, period: 
   const last = dates.at(-1)
   const { startAt, endAt } = rangeBounds(first, last)
   const key = { job_id: jobId, account_uid: uid }
-  const { local, stats, ranges } = await db.transaction(async trx => {
+  const { local, stats, ranges, summaries } = await db.transaction(async trx => {
     // 同一条转发可能有多层详情失败。按主微博归并后再关联，避免把本机条数重复计入。
     const details = trx('backup_detail').where(key)
       .where(query => query.whereIn('long_text', ['failed', 'pending']).orWhereIn('article', ['failed', 'pending']))
@@ -127,11 +154,13 @@ export async function dailyReport(db: Knex, jobId: string, uid: string, period: 
       .groupBy('date')
     const stats = await trx<DayCounts>('backup_day').where(key).whereBetween('date', [first, last])
     const ranges = await reportQuery(trx, jobId, uid).where('start_date', '<=', last).where('end_date', '>=', first)
-    return { local, stats, ranges }
+    const summaries = await calendarSummaries(trx, ranges, config.verifyDaily)
+    return { local, stats, ranges, summaries }
   })
   const localCounts = new Map(local.map(row => [row.date, row]))
   const byDay = new Map(stats.map(row => [row.date, row]))
-  const leaves = countedRanges(ranges).sort((a, b) => a.start_date.localeCompare(b.start_date))
+  const calendar = ranges.map(row => summaries.includes(row) ? { ...row, state: 'merged' as const } : row)
+  const leaves = countedRanges(calendar).sort((a, b) => a.start_date.localeCompare(b.start_date))
   let index = 0
   const days = dates.map((date): ReportDay => {
     while (index < leaves.length && leaves[index].end_date < date) index++
@@ -155,6 +184,8 @@ export async function dailyReport(db: Knex, jobId: string, uid: string, period: 
     if (yearly) {
       if (range?.checked_at != null) result.checkedAt = range.checked_at
       if (range?.reused) result.reused = true
+    }
+    if (yearly || summaries.some(parent => parent.start_date <= date && date <= parent.end_date)) {
       // 只标记有请求错误或详情失败记录的日期。任务中断不代表剩余时段都失败。
       const errors: string[] = []
       if (range?.failure) errors.push(range.failure)
@@ -229,7 +260,7 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
         rangeEnd: current?.end_date,
         nextPage: current?.next_page,
         endPage: current?.expected ? Math.ceil(current.expected / SEARCH_PROFILE_PAGE_SIZE) : undefined,
-        planning: list.some(row => row.state === 'pending' && row.next_page === 1 && ['year', 'month'].includes(row.kind)),
+        planning: list.some(row => row.state === 'pending' && row.next_page === 1 && planningKinds.includes(row.kind)),
         plannedRanges: list.length,
         verifiedRanges: verified.length,
         reusedRanges: verified.filter(row => row.reused).length,
@@ -287,16 +318,31 @@ async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblo
 }
 
 // 正常翻完所有页后，单纯的数量缺口只作提示。保留父子计划，完成的节点释放临时 ID 集合。
-async function finishRange(db: Knex, range: RangeRow, total: number, issue = '', mergedCount?: number): Promise<string> {
+async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily: boolean, issue = '',
+  merged?: { expected: number | null; observed: number }): Promise<string> {
   const seen = db('backup_seen').where({ range_id: range.id })
   const count = Number((await seen.clone().count({ count: '*' }).first()).count)
-  if (!issue && mergedCount !== undefined && count !== mergedCount) issue = '首次查询与分段抓取的微博 ID 不一致'
-  if (!issue && count > total) issue = `已读取 ${count} 条，超过微博显示的 ${total} 条`
-  const state = issue ? 'mismatch' : mergedCount !== undefined ? 'merged' : count < total ? 'limited' : 'verified'
+  let note = ''
+  if (merged) {
+    // 同一时间段按年和按月查询，微博给出的总数可能不同。只有全部子段成功，
+    // 且子段去重后覆盖了父段的首批 ID，普通备份才允许用子段合计结算。
+    const difference = merged.expected === null || merged.expected === total
+      ? '' : `分段合计 ${merged.expected} 条，与首次查询的 ${total} 条不一致`
+    if (count !== merged.observed) {
+      issue = [difference, '首次查询与分段抓取的微博 ID 不一致'].filter(Boolean).join('，')
+    } else if (difference && verifyDaily) {
+      issue = difference
+    } else if (difference) {
+      note = difference + '。已核对首批微博，按分段合计显示。'
+      total = merged.expected
+    } else if (merged.expected === null && count !== total) {
+      note = `整段查询显示 ${total} 条，实际找到 ${count} 条。首批已覆盖的日期没有单独查询总数。`
+    }
+  }
+  if (!issue && !merged && count > total) issue = `已读取 ${count} 条，超过微博显示的 ${total} 条`
+  const state = issue ? 'mismatch' : merged ? 'merged' : count < total ? 'limited' : 'verified'
   const span = range.start_date === range.end_date ? range.start_date : `${range.start_date} 至 ${range.end_date}`
-  const note = count < total
-    ? `${span} 已抓完全部列表页，差 ${total - count} 条，可能受可见范围影响。`
-    : ''
+  if (!merged && count < total) note = `${span} 已抓完全部列表页，差 ${total - count} 条，可能受可见范围影响。`
   await db('backup_range').where({ id: range.id }).update({
     state, expected: total, observed: count, issue: issue || note,
   })
@@ -311,9 +357,29 @@ async function finishRange(db: Knex, range: RangeRow, total: number, issue = '',
   const siblings = await children.select('state', 'expected', 'observed')
   if (!siblings.every(child => ['verified', 'limited', 'merged'].includes(child.state))) return ''
   const parent = await db<RangeRow>('backup_range').where({ id: range.parent_id }).first()
-  const sum = siblings.reduce((n, child) => n + child.expected, 0)
-  const difference = sum === parent.expected ? '' : `分段合计 ${sum} 条，与首次查询的 ${parent.expected} 条不一致`
-  return finishRange(db, parent, parent.expected, difference, siblings.reduce((n, child) => n + child.observed, 0))
+  return finishRange(db, parent, parent.expected, verifyDaily, '', {
+    // 首批覆盖的部分没有独立的微博总数，此时沿用整段查询给出的总数。
+    expected: siblings.some(child => child.expected === null)
+      ? null : siblings.reduce((n, child) => n + child.expected, 0),
+    observed: siblings.reduce((n, child) => n + child.observed, 0),
+  })
+}
+
+function descendingPage(posts: TypeMblog[]) {
+  // 只有时间确实递减的列表才用于推断覆盖。过滤后不足 50 条也不能视为末页。
+  return posts.length >= 2 && posts[0].created_timestamp_at > posts.at(-1).created_timestamp_at &&
+    posts.every((post, i) => !('isTop' in post && post.isTop) && !('is_top' in post && post.is_top) &&
+      (!i || posts[i - 1].created_timestamp_at >= post.created_timestamp_at))
+}
+
+async function saveCoveredRange(db: Knex, parent: RangeRow, covered: DateRange, posts: TypeMblog[], checkedAt: number) {
+  // ID、每日条数和详情队列已由父段首批写入，不再重复登记，也不推算不可见微博的数量。
+  const [{ id }] = await db('backup_range').insert({
+    job_id: parent.job_id, account_uid: parent.account_uid, parent_id: parent.id,
+    kind: covered.kind, start_date: covered.startDate, end_date: covered.endDate, state: 'verified',
+    observed: posts.filter(post => post.created_timestamp_at >= covered.startAt).length,
+  }).returning('id')
+  await db('backup_range_check').insert({ account_uid: parent.account_uid, range_id: id, checked_at: checkedAt })
 }
 
 async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, options: FetchOptions, verifyDaily: boolean) {
@@ -352,9 +418,10 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   const rows = [...unique.values()].filter(post => !saved.has(post.id)).map(post => archiveRow(uid, post))
   options.assertAccount()
   const pageCount = Math.ceil(total / SEARCH_PROFILE_PAGE_SIZE)
-  const children = page === 1 && total > 0 && (verifyDaily || pageCount > 1) ? splitRange(dates, verifyDaily) : []
-  // 首屏已经入库。每个子区间至少还要一次查询，直接翻完更省时就保留当前区间。
-  const split = children.length > 0 && (verifyDaily || pageCount - 1 > children.length)
+  const children = page === 1 && !issue ? splitRange(dates, pageCount, verifyDaily) : []
+  const { remaining, covered } = children.length && !verifyDaily && descendingPage(posts)
+    ? trimCoveredRanges(children, posts.at(-1).created_timestamp_at)
+    : { remaining: children, covered: undefined }
   await db.transaction(async trx => {
     // Save summaries and the detail queue with the page. Slow article requests
     // can then be resumed without re-reading the timeline or losing this page.
@@ -376,19 +443,21 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
       await trx('backup_range_check').where({ range_id: range.id }).update({ failure: '' })
     }
     if (issue) {
-      await finishRange(trx, range, total, issue)
-    } else if (split) {
+      await finishRange(trx, range, total, verifyDaily, issue)
+    } else if (children.length) {
       await current.update({ state: 'split', expected: total, observed: added })
-      await insertRanges(trx, job_id, uid, children, range.id)
+      await insertRanges(trx, job_id, uid, remaining, range.id)
+      if (covered) await saveCoveredRange(trx, range, covered, posts, checkedAt)
     } else if (page < pageCount) {
       await current.update({ next_page: page + 1, expected: total, observed: range.observed + added })
     } else {
-      issue = await finishRange(trx, range, total)
+      issue = await finishRange(trx, range, total, verifyDaily)
     }
     options.assertAccount()
   })
   options.onEvent?.({ event: 'page_committed', ...event, total, received: posts.length, added: rows.length, issue,
-    plannedRanges: split && !issue ? children.length : 0, pageCount })
+    plannedRanges: issue ? 0 : remaining.length, pageCount,
+    ...(covered && { coveredStartDate: covered.startDate, coveredEndDate: covered.endDate }) })
 }
 
 // 同一条原文可以先后出现在多个转发里，也可以独立入库。主键和 archived_quote 索引
@@ -407,7 +476,7 @@ async function reuseLongText(db: Knex, post: TypeMblog, options: FetchOptions) {
       if (saved.id !== current.id || saved.bid !== current.bid || saved.user?.id !== current.user.id ||
           saved.edit_count !== current.edit_count || !saved.text || needsLongText(saved)) continue
       if (prefix && !saved.raw_text?.startsWith(prefix)) continue
-      setFullText(current, saved.text, saved.raw_text)
+      setFullText(current, saved.text, saved.raw_text, saved.isMarkdown)
       options.onEvent?.({ event: 'longtext_reused', uid: post.user.id, postId: post.id, detailPostId: current.id })
       break
     }
@@ -496,7 +565,7 @@ export async function scanTarget(db: Knex, target: ScanTarget, config: BackupTas
   }
   if (target.stage !== 'details') {
     while (true) {
-      // 先探测各年，再探测需要拆分的月份。空段、第一页和后续页都与断点一起提交。
+      // 先查大段的首批，再查细分段和后续页。空段和有内容的页面都与断点一起提交。
       const range = await db<RangeRow>('backup_range').where({ ...key, state: 'pending' })
         .orderByRaw(planOrder)
         .orderBy('end_date', 'desc').first()

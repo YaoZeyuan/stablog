@@ -139,7 +139,7 @@ test('跨页重复时只重扫异常日期，保留跨年正常段和已生成�
     if (query.endAt < boundary) return response([post('prev', boundary - 1)])
     return response([post('1', boundary)], 51)
   })
-  const { id } = await jobs.create({ ...config, fetchStartDate: '2023-12-31', fetchEndDate: '2024-01-01' })
+  const { id } = await jobs.create({ ...config, fetchStartDate: '2023-12-31', fetchEndDate: '2024-01-01', verifyDaily: true })
   const result = await state(jobs, 'needs_rescan')
   assert.match(result.error, /重复/)
   assert.equal(result.targets[0].pendingRanges, 1)
@@ -258,27 +258,27 @@ test('按数据量拆分月份和周，子区间总数需与首次查询一致',
   const f = await fixture(t)
   const jobs = await f.open()
   const startAt = Date.parse('2024-02-01T00:00:00+08:00') / 1000
-  const early = Array.from({ length: 350 }, (_, i) => post(String(i + 1), startAt))
+  const early = Array.from({ length: 650 }, (_, i) => post(String(i + 1), startAt))
   const calls = []
   const matching = query => {
     calls.push(query)
-    if (query.startAt === startAt && query.endAt >= midnight) return response(early.slice(0, 50), 351)
-    if (query.startAt === startAt) return response(early.slice((query.page - 1) * 50, query.page * 50), 350)
-    if (query.startAt === midnight) return response([post('351')])
+    if (query.startAt === startAt && query.endAt >= midnight) return response(early.slice(0, 50), 651)
+    if (query.startAt === startAt) return response(early.slice((query.page - 1) * 50, query.page * 50), 650)
+    if (query.startAt === midnight) return response([post('651')])
     return response([])
   }
   f.pages(matching)
   const dates = { ...config, fetchStartDate: '2024-02-01', fetchEndDate: '2024-03-01' }
   await jobs.create(dates)
   const result = await state(jobs, 'complete')
-  assert.equal(calls.length, 14)
-  assert.equal(result.targets[0].verifiedPosts, 351)
-  assert.equal(result.targets[0].addedPosts, 351)
+  assert.equal(calls.length, 20)
+  assert.equal(result.targets[0].verifiedPosts, 651)
+  assert.equal(result.targets[0].addedPosts, 651)
   assert.equal((await f.db()('backup_seen')).length, 0)
 
   // 另一个登录账号的可见范围可能不同，必须独立抓取和核对。
   f.identity({ state: 'authenticated', uid: '999' })
-  f.pages(query => query.startAt === startAt && query.endAt >= midnight ? response(early.slice(0, 50), 351) : response([]))
+  f.pages(query => query.startAt === startAt && query.endAt >= midnight ? response(early.slice(0, 50), 651) : response([]))
   const { id } = await jobs.create(dates)
   const held = await state(jobs, 'needs_rescan', id)
   assert.match(held.error, /分段合计 0 条/)
@@ -293,7 +293,7 @@ test('按数据量拆分月份和周，子区间总数需与首次查询一致',
   await assert.rejects(jobs.retryRange(id, '123', feb.parentId), { code: 'RANGE_NOT_RETRYABLE' })
   f.pages(matching)
   await jobs.resume(id)
-  assert.equal((await state(jobs, 'complete', id)).targets[0].verifiedPosts, 351)
+  assert.equal((await state(jobs, 'complete', id)).targets[0].verifiedPosts, 651)
   const restored = (await rangeReport(f.db(), id, '123')).ranges
   assert.equal(restored.find(row => row.id === feb.id).state, 'merged')
   assert.equal(restored.filter(row => row.parentId === feb.id).length, 5)
@@ -302,38 +302,38 @@ test('按数据量拆分月份和周，子区间总数需与首次查询一致',
 test('拆分后各段报告总数相符，个别日期实收较少仍能完成且不重复计算父段', async t => {
   const f = await fixture(t)
   const jobs = await f.open()
-  const february = Array.from({ length: 149 }, (_, i) => post(String(i + 1)))
+  const february = Array.from({ length: 599 }, (_, i) => post(String(i + 1)))
   f.pages(({ page, startAt, endAt }) => {
     if (startAt > midnight) return response([post('next', startAt)])
-    if (endAt >= midnight + 86400) return response(firstPage, 151)
-    return response(february.slice((page - 1) * 50, page * 50), 150)
+    if (endAt >= midnight + 86400) return response(firstPage, 601)
+    return response(february.slice((page - 1) * 50, page * 50), 600)
   })
   const { id } = await jobs.create({ ...config, fetchEndDate: '2024-03-01' })
   const result = await state(jobs, 'complete')
-  assert.partialDeepStrictEqual(result.targets[0], { reportedPosts: 151, receivedPosts: 150, verifiedPosts: 150 })
+  assert.partialDeepStrictEqual(result.targets[0], { reportedPosts: 601, receivedPosts: 600, verifiedPosts: 600 })
   const { days, ranges } = await dailyReport(f.db(), id, '123', '2024-02')
-  assert.partialDeepStrictEqual(days[0], { status: 'limited', expected: 150, observed: 149 })
+  assert.partialDeepStrictEqual(days[0], { status: 'limited', expected: 600, observed: 599 })
   const parent = ranges.find(range => range.state === 'merged')
   assert.ok(parent)
   assert.partialDeepStrictEqual(ranges.find(range => range.parentId === parent.id), {
-    state: 'limited', expected: 150, observed: 149, pages: 3,
+    state: 'limited', expected: 600, observed: 599, pages: 12,
   })
 })
 
-test('先探测所有年份再翻页，规划中断后直接复用已保存的首页', async t => {
+test('先查各多年时段再翻页，规划中断后直接复用已保存的首页', async t => {
   const f = await fixture(t)
   let jobs = await f.open()
   const queries = []
-  const boundary = Date.parse('2024-01-01T00:00:00+08:00') / 1000
+  const boundary = Date.parse('2015-01-01T00:00:00+08:00') / 1000
   f.pages(({ startAt, page }) => {
     queries.push([startAt, page])
     if (startAt < boundary) throw problem('WEIBO_RATE_LIMITED')
     return response(firstPage, 51)
   })
-  const { id } = await jobs.create({ ...config, fetchStartDate: '2023-12-31' })
+  const { id } = await jobs.create({ ...config, fetchStartDate: '2014-12-31' })
   const held = await state(jobs, 'waiting_network')
   assert.partialDeepStrictEqual(held.targets[0], {
-    rangeStart: '2023-12-31', planning: true, plannedRanges: 2, receivedPosts: 50, reportedPosts: 51,
+    rangeStart: '2014-12-31', planning: true, plannedRanges: 2, receivedPosts: 50, reportedPosts: 51,
   })
   jobs = await f.open()
   f.pages(({ startAt, page }) => {

@@ -5,6 +5,7 @@ import CommonUtil from '../library/util/common'
 import { renderWeiboText } from '../library/archive-image-markup'
 import { weiboDay } from '../library/weibo-date'
 import { needsLongText, summaryText } from '../library/weibo-long-text'
+import { markdownPost } from '../library/weibo-markdown'
 import _ from 'lodash'
 
 function PostText({ post, className, sharedLinks }: {
@@ -13,6 +14,28 @@ function PostText({ post, className, sharedLinks }: {
   sharedLinks?: TypeWeibo.TypeMblog['url_struct']
 }) {
   const pending = needsLongText(post)
+  const markdown = !pending && markdownPost(post)
+  if (markdown) {
+    // 同一条原文可出现在多条转发中。每张卡片独立切换，离线打开也无需执行脚本。
+    const toggle = 'markdown-' + CommonUtil.getUuid()
+    const body = renderWeiboText(markdown.html, false, post.url_struct, sharedLinks)
+    return <div className={className}>
+      <div className="weibo-markdown">
+        {markdown.source && <input className="weibo-markdown-switch" type="checkbox" id={toggle} />}
+        <div className="weibo-markdown-header">
+          <span className="weibo-markdown-label">Markdown博文</span>
+          {markdown.source && <div className="weibo-markdown-actions">
+            <label htmlFor={toggle} className="weibo-markdown-toggle">
+              <span className="show-source">查看原文</span><span className="show-rendered">查看排版</span>
+            </label>
+            <button className="weibo-markdown-copy" type="button" title="复制 Markdown 原文" aria-live="polite">复制</button>
+          </div>}
+        </div>
+        <div className="markdown-body weibo-markdown-body" dangerouslySetInnerHTML={{ __html: body }} />
+        {markdown.source && <pre className="weibo-markdown-source">{markdown.source}</pre>}
+      </div>
+    </div>
+  }
   const text = pending ? summaryText(post.text) : post.text
   const plain = !pending && post.longTextLoaded && text === post.raw_text
   const markup = { __html: renderWeiboText(text, plain, post.url_struct, sharedLinks) }

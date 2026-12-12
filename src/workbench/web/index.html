@@ -167,6 +167,13 @@
           <span>微博账号</span>
           <select id="archive-user"><option value="">正在读取账号</option></select>
         </label>
+        <fieldset id="archive-order" disabled>
+          <legend>发布时间</legend>
+          <div>
+            <label class="check"><input type="radio" name="archiveOrder" value="asc" checked>从旧到新</label>
+            <label class="check"><input type="radio" name="archiveOrder" id="archive-desc" value="desc">从新到旧</label>
+          </div>
+        </fieldset>
       </div>
       <div id="archive-list"></div>
       <div class="archive-paging">
@@ -294,6 +301,7 @@
     <div id="calendar-legend" hidden>
       <span data-state="done">已完成 <b id="days-done"></b></span>
       <span data-state="pending">待抓取 <b id="days-pending"></b></span>
+      <span data-state="details" title="已保存微博，仍有长文或文章等待补全">待补全 <b id="days-details"></b></span>
       <span data-state="failed">失败 <b id="days-failed"></b></span>
       <span data-state="outside">范围外</span>
     </div>

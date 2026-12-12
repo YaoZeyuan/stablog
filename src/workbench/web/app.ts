@@ -60,7 +60,8 @@ type DailyCount = QueryInfo & {
 type RangeProgress = QueryInfo & {
   id: number
   parentId: number | null
-  kind: 'year' | 'month' | 'segment' | 'day'
+  fromParent?: true
+  kind: 'decade' | 'threeYear' | 'year' | 'halfYear' | 'quarter' | 'month' | 'segment' | 'day'
   startDate: string
   endDate: string
   state: 'pending' | 'verified' | 'limited' | 'mismatch' | 'split' | 'merged'
@@ -153,6 +154,7 @@ const pendingRetries = new Set<string>()
 const copyFetchRange = element<HTMLButtonElement>('copy-fetch-range')
 const rangeButtons = form.querySelectorAll<HTMLButtonElement>('button[data-range]')
 const archiveSelect = element<HTMLSelectElement>('archive-user')
+const archiveOrder = element<HTMLFieldSetElement>('archive-order')
 const archiveList = element('archive-list')
 const archivePage = element<HTMLInputElement>('archive-page')
 const archiveJump = element<HTMLButtonElement>('archive-jump')
@@ -305,24 +307,37 @@ function readableDate(date: string) {
   return `${year} 年 ${month} 月 ${day} 日`
 }
 
-function rangeDates(range: RangeProgress, nested: boolean) {
+function rangeDates(range: RangeProgress, parent: RangeProgress | null) {
   const [year, month, day] = range.startDate.split('-').map(Number)
-  const [, lastMonth, lastDay] = range.endDate.split('-').map(Number)
-  const prefix = nested ? '' : `${year} 年 `
-  if (range.startDate === range.endDate) return [prefix + `${month} 月 ${day} 日`]
-  if (month !== lastMonth) {
-    const full = range.startDate.endsWith('-01-01') && range.endDate.endsWith('-12-31')
-    return [`${year} 年`, full ? '' : `${month} 月 ${day} 日至 ${lastMonth} 月 ${lastDay} 日`]
+  const [lastYear, lastMonth, lastDay] = range.endDate.split('-').map(Number)
+  const fullYears = month === 1 && day === 1 && lastMonth === 12 && lastDay === 31
+  if (year !== lastYear) {
+    return [`${year}–${lastYear} 年`, fullYears ? '' : dateRange(range.startDate, range.endDate)]
   }
-  const full = day === 1 && lastDay === new Date(Date.UTC(year, month, 0)).getUTCDate()
-  return [prefix + `${month} 月` + (full ? '' : ` ${day}–${lastDay} 日`)]
+  if (fullYears) return [`${year} 年`]
+  // A multi-year parent can split straight into months or shorter ranges.
+  // Omit the year only when the parent already fixes it unambiguously.
+  const prefix = parent && parent.startDate.slice(0, 4) === parent.endDate.slice(0, 4) ? '' : `${year} 年 `
+  if (range.startDate === range.endDate) return [prefix + `${month} 月 ${day} 日`]
+  const fullMonths = day === 1 && lastDay === new Date(Date.UTC(year, lastMonth, 0)).getUTCDate()
+  if (month === lastMonth) return [prefix + `${month} 月` + (fullMonths ? '' : ` ${day}–${lastDay} 日`)]
+  const dates = `${month} 月 ${day} 日至 ${lastMonth} 月 ${lastDay} 日`
+  if (range.kind === 'year' && !range.fromParent) return [`${year} 年`, dates]
+  return [prefix + `${month}–${lastMonth} 月`, fullMonths ? '' : dates]
 }
 
 function rangeMethod(range: RangeProgress, children?: RangeProgress[]) {
   if (range.reused) return '沿用历史结果'
-  if (children) {
+  if (range.fromParent) return '首批已覆盖'
+  if (children?.length) {
     if (range.state === 'split') return '已读首批'
-    return children[0].kind === 'month' ? '按月汇总' : children[0].kind === 'day' ? '按天汇总' : '分段汇总'
+    const kind = children[0].kind
+    if (children.every(child => child.kind === kind)) {
+      if (kind === 'year') return '按年汇总'
+      if (kind === 'month') return '按月汇总'
+      if (kind === 'day') return '按天汇总'
+    }
+    return `${children.length} 段汇总`
   }
   if (!range.pages) return '—'
   if (range.totalPages > 1) return `已读 ${range.pages} / ${range.totalPages} 页`
@@ -390,8 +405,8 @@ function rangeEntries(task: TaskDetails) {
     group.push(range)
     children.set(parent, group)
   }
-  function appendChildren(parentId: number | null, depth: number) {
-    for (const range of children.get(parentId) ?? []) {
+  function appendChildren(parent: RangeProgress | null, depth: number) {
+    for (const range of children.get(parent?.id ?? null) ?? []) {
       const row = node('tr')
       row.dataset.key = String(range.id)
       const running = !range.failure && active && range.state === 'pending' &&
@@ -399,11 +414,13 @@ function rangeEntries(task: TaskDetails) {
       row.dataset.status = range.failure ? 'failed' : running ? 'running' : range.state
       if (running) row.setAttribute('aria-current', 'step')
       row.dataset.depth = String(depth)
+      row.style.setProperty('--range-depth', String(depth))
       const probe = children.has(range.id)
       const span = node('th')
       span.scope = 'row'
-      const [label, spanDates] = rangeDates(range, depth > 0)
+      const [label, spanDates] = rangeDates(range, parent)
       const dates = dateRange(range.startDate, range.endDate)
+      span.title = dates
       const expanded = task.expanded.get(range.id) ?? task.expandAll ??
         (range.startDate <= task.focusDate && task.focusDate <= range.endDate)
       if (probe) {
@@ -419,10 +436,9 @@ function rangeEntries(task: TaskDetails) {
       } else span.append(node('strong', label))
       if (spanDates) span.append(node('span', spanDates))
       const method = node('td', rangeMethod(range, children.get(range.id)), 'range-method')
-      if (range.checkedAt) {
-        method.title = '最近查询 ' + queryTime(range.checkedAt) + '（北京时间）'
-        if (range.reused) method.append(node('small', queryTime(range.checkedAt)))
-      }
+      const checked = range.checkedAt ? '最近查询 ' + queryTime(range.checkedAt) + '（北京时间）' : ''
+      method.title = range.fromParent ? '上一级时段的首批微博已覆盖这一时段，无需单独查询。' + checked : checked
+      if (range.reused && range.checkedAt) method.append(node('small', queryTime(range.checkedAt)))
       const controls = node('td', undefined, 'range-actions')
       if (!probe && canRetryRanges(task) && ['verified', 'limited', 'mismatch'].includes(range.state)) {
         const sending = pendingRetries.has(retryUrl(task, range))
@@ -438,14 +454,14 @@ function rangeEntries(task: TaskDetails) {
         controls.append(retry)
       }
       const status = range.failure ? '抓取失败' : running ? '抓取中' : rangeLabels[range.state]
-      const found = range.pages || range.reused ? String(range.observed) : '—'
+      const found = range.pages || range.reused || range.fromParent ? String(range.observed) : '—'
       row.append(span, method, node('td', String(range.expected ?? '—')), node('td', found),
         node('td', status, 'range-status'), controls)
       entries.append(row)
-      if (range.failure || range.issue && (!probe || range.state === 'mismatch')) {
+      if (range.failure || range.issue && (!probe || range.state === 'mismatch' || range.state === 'merged')) {
         entries.append(issueRow(range.failure || range.issue, !!range.failure || range.state === 'mismatch', canRetryRanges(task) ? 6 : 5))
       }
-      if (probe && expanded) appendChildren(range.id, depth + 1)
+      if (probe && expanded) appendChildren(range, depth + 1)
     }
   }
   appendChildren(null, 0)
@@ -454,6 +470,7 @@ function rangeEntries(task: TaskDetails) {
 
 function dayState(day: DailyCount) {
   if (day.status === 'failed' || day.status === 'mismatch') return 'failed'
+  if (day.pendingDetails) return 'details'
   return day.status === 'pending' ? 'pending' : 'done'
 }
 
@@ -539,7 +556,7 @@ function renderCalendar(task: TaskDetails, days: DailyCount[]) {
     task.buttons = buttons
     calendar.replaceChildren(entries)
   }
-  const totals = { done: 0, failed: 0, pending: 0 }
+  const totals = { done: 0, failed: 0, pending: 0, details: 0 }
   for (const day of days) {
     const button = task.buttons.get(day.date)
     const state = dayState(day)
@@ -600,7 +617,7 @@ function renderRanges(task: TaskDetails) {
   element('range-count').textContent = count + (target?.reusedRanges ? ` · 沿用 ${target.reusedRanges} 段` : '')
   element('expand-all').hidden = element('collapse-all').hidden = !probes
   element('range-guide').textContent = probes
-    ? '先读首批微博，再分段抓取。展开可看明细，汇总时每条微博只算一次。'
+    ? '先读首批微博，再按需细分日期。展开可看明细，汇总时每条微博只算一次。'
     : canRetryRanges(task) ? '补查只会为所选时段新建任务，保留原任务和导出文件。' : '抓取进度自动更新。'
   const latest = task.ranges.reduce((ms, range) => Math.max(ms, range.checkedAt || 0), 0)
   element('range-latest').textContent = latest ? '最近查询 ' + queryTime(latest) : ''
@@ -1083,10 +1100,35 @@ async function updateArchiveDetails(page: OpenArchive) {
   }
 }
 
+async function copyMarkdown(button: HTMLButtonElement) {
+  const card = button.closest('.weibo-markdown')
+  const source = card?.querySelector<HTMLElement>('.weibo-markdown-source')
+  if (!source || button.disabled) return
+  button.disabled = true
+  try {
+    await navigator.clipboard.writeText(source.textContent)
+    button.textContent = '已复制'
+  } catch {
+    // DSH 内嵌页面可能没有剪贴板权限，切到原文并选中，方便用系统快捷键复制。
+    if (!button.isConnected) return
+    const toggle = card.querySelector<HTMLInputElement>('.weibo-markdown-switch')
+    if (toggle) toggle.checked = true
+    source.ownerDocument.getSelection()?.selectAllChildren(source)
+    button.textContent = '请手动复制'
+  } finally {
+    window.setTimeout(() => { button.textContent = '复制'; button.disabled = false }, 1800)
+  }
+}
+
 function openArchiveLink(event: MouseEvent | KeyboardEvent) {
   // The target belongs to the iframe's realm. Delegating from its body also
   // covers links in cards that replace a summary after a background fetch.
   const target = event.target as Element
+  const copy = target?.closest?.<HTMLButtonElement>('button.weibo-markdown-copy')
+  if (copy) {
+    if (event.type === 'click' && event.isTrusted && navigator.userActivation?.isActive) void copyMarkdown(copy)
+    return
+  }
   const link = target?.closest?.('a[href]')
   const image = !link && target?.closest?.('img[role="button"][aria-haspopup="dialog"]')
   if (!link && !image) return
@@ -1172,7 +1214,7 @@ function updateArchivePaging(loading = false) {
 async function listArchives() {
   const current = startArchiveRequest()
   const wasDisabled = archiveSelect.disabled
-  archiveSelect.disabled = true
+  archiveOrder.disabled = archiveSelect.disabled = true
   showArchiveStatus('正在读取本地档案…')
   updateArchivePaging(true)
   try {
@@ -1191,10 +1233,10 @@ async function listArchives() {
       offset = shownTotal = 0
     }
     if (!archiveSelect.options.length) archiveSelect.append(node('option', '暂无本地账号'))
-    archiveSelect.disabled = !users.length
+    archiveOrder.disabled = archiveSelect.disabled = !users.length
   } catch (error) {
     if (current.signal.aborted) return
-    archiveSelect.disabled = wasDisabled
+    archiveOrder.disabled = archiveSelect.disabled = wasDisabled
     showArchiveStatus('读取本地账号失败。')
     updateArchivePaging()
     throw error
@@ -1212,11 +1254,12 @@ async function loadPosts(current = startArchiveRequest()) {
   }
   showArchiveStatus('正在读取微博档案…')
   updateArchivePaging(true)
+  const order = element<HTMLInputElement>('archive-desc').checked ? 'desc' : 'asc'
   try {
     while (!current.signal.aborted) {
       const progress = detailProgress(user)
       const { html, total } = await read<ArchivePage>(
-        `/api/archives/${encodeURIComponent(user)}/preview?offset=${offset}&limit=${pageSize}`, current.signal)
+        `/api/archives/${encodeURIComponent(user)}/preview?offset=${offset}&limit=${pageSize}&order=${order}`, current.signal)
       if (current.signal.aborted) return
       shownTotal = total
       const lastOffset = Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize
@@ -1708,7 +1751,9 @@ logout.addEventListener('click', () => {
     await refreshState()
   })
 })
-archiveSelect.addEventListener('change', () => { offset = shownTotal = 0; void loadPosts().catch(onError) })
+for (const control of [archiveSelect, archiveOrder]) {
+  control.addEventListener('change', () => { offset = shownTotal = 0; void loadPosts().catch(onError) })
+}
 previousPosts.addEventListener('click', () => { offset = Math.max(0, offset - pageSize); void loadPosts().catch(onError) })
 nextPosts.addEventListener('click', () => { offset += pageSize; void loadPosts().catch(onError) })
 element<HTMLFormElement>('archive-page-form').addEventListener('submit', event => {

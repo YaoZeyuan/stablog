@@ -48,6 +48,13 @@ test('event list puts the latest record first and keeps all original data availa
   assert.equal(previous.children[1].textContent, old)
 })
 
+test('运行日志标出首批已覆盖的日期', () => {
+  const list = container()
+  renderLogEvents(list, events({ ...saved, page: 1, startDate: '2024-01-01', endDate: '2024-12-31',
+    coveredStartDate: '2024-11-01', coveredEndDate: '2024-12-31' }), false)
+  assert.match(summary(list.children[0]), /首批已覆盖 2024-11-01 至 2024-12-31/)
+})
+
 const first = '11111111-1111-4111-8111-111111111111'
 const second = '22222222-2222-4222-8222-222222222222'
 const filename = '33333333-3333-4333-8333-333333333333.txt'

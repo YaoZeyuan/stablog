@@ -88,6 +88,118 @@ async function fixture(t) {
   return f
 }
 
+test('2009 至 2026 年仅 2015 年有零星微博，两次列表请求完成，重新备份只查未命中日期', async t => {
+  const f = await fixture(t)
+  const config = task('2009-09-01', '2026-12-12')
+  const only = post('1', '2015-05-04')
+  f.page = ({ startAt, endAt }) => list(startAt <= only.created_timestamp_at && only.created_timestamp_at <= endAt ? [only] : [])
+  const job = await f.run(config)
+  assert.deepEqual(f.calls, [query('2017-01-01', '2026-12-12'), query('2009-09-01', '2016-12-31')])
+  assert.partialDeepStrictEqual(job.targets[0], { verifiedPosts: 1, verifiedRanges: 2, pagesCommitted: 2 })
+  const { days } = await dailyReport(f.db, job.id, '123', '2015')
+  assert.equal(days.find(d => d.date === '2015-05-04').observed, 1)
+  await f.open()
+  f.calls.length = 0
+  const reused = await f.run(task('2009-09-01', '2024-12-31'))
+  assert.deepEqual(f.calls, [])
+  assert.equal(reused.targets[0].verifiedPosts, 1)
+})
+
+test('全年 834 条只查两个半年，首批 ID 全部覆盖时保留总数差异提示，无需重扫', async t => {
+  const f = await fixture(t)
+  const records = Array.from({ length: 12 }, (_, month) =>
+    Array.from({ length: month < 6 ? 70 : 69 }, (_, i) =>
+      post(String(month * 70 + i + 1), '2024-' + String(month + 1).padStart(2, '0') + '-15', i))).flat().reverse()
+  f.page = ({ startAt, endAt, page }) => {
+    const posts = records.filter(p => p.created_timestamp_at >= startAt && p.created_timestamp_at <= endAt)
+    return list(posts.slice((page - 1) * 50, page * 50), posts.length === 834 ? 807 : posts.length)
+  }
+  const job = await f.run(task('2024-01-01', '2024-12-31'))
+  assert.equal(f.calls.length, 19)
+  assert.equal(new Set(f.calls.map(call => JSON.stringify(call))).size, 19)
+  assert.partialDeepStrictEqual(job.targets[0], { reportedPosts: 834, verifiedPosts: 834, addedPosts: 834 })
+  const [year, first, second] = await f.ranges(job)
+  assert.equal(year.state, 'merged')
+  assert.match(year.issue, /834.*807/)
+  assert.deepEqual([first.kind, first.pages, second.kind, second.pages], ['halfYear', 9, 'halfYear', 9])
+})
+
+test('倒序首批止于十月时跳过十一、十二月，十月同秒跨页仍读全，恢复和复用不重复计数', async t => {
+  const f = await fixture(t)
+  const config = task('2024-01-01', '2024-12-31')
+  const recent = [post('dec', '2024-12-31'), post('nov', '2024-11-01')]
+  const oct = Array.from({ length: 300 }, (_, i) => post('o' + i, '2024-10-31', 86399))
+  const early = Array.from({ length: 300 }, (_, i) => post('e' + i, '2024-02-29'))
+  const records = [...recent, ...oct, ...early]
+  let interrupted = true
+  f.page = ({ startAt, endAt, page }) => {
+    if (interrupted && startAt === midnight('2024-07-01')) {
+      throw Object.assign(new Error('中断'), { code: 'WEIBO_UNAVAILABLE' })
+    }
+    const posts = records.filter(p => p.created_timestamp_at >= startAt && p.created_timestamp_at <= endAt)
+    return list(posts.slice((page - 1) * 50, page * 50), posts.length === records.length ? 605 : posts.length)
+  }
+  const job = await f.run(config, 'waiting_network')
+  const ranges = await f.ranges(job)
+  const covered = ranges.find(r => r.fromParent)
+  assert.partialDeepStrictEqual(covered, {
+    startDate: '2024-11-01', endDate: '2024-12-31', checkedAt: ranges[0].checkedAt,
+    pages: 0, totalPages: 0, observed: 2, expected: null, state: 'verified',
+  })
+  await f.open()
+  interrupted = false
+  await f.jobs.resume(job.id)
+  const done = await f.wait(job.id)
+  assert.partialDeepStrictEqual(done.targets[0], { pagesCommitted: 13, reportedPosts: 605, verifiedPosts: 602, addedPosts: 602 })
+  assert.match((await f.ranges(done))[0].issue, /整段查询显示 605 条，实际找到 602 条/)
+  assert.deepEqual(f.calls[0], query('2024-01-01', '2024-12-31'))
+  assert.ok(f.calls.slice(1).every(call => call.endAt < midnight('2024-11-01')))
+  const { days } = await dailyReport(f.db, job.id, '123', '2024')
+  assert.equal(days.find(d => d.date === '2024-10-31').observed, 300)
+  assert.equal(days.reduce((sum, d) => sum + d.observed, 0), 602)
+  assert.deepEqual(await f.db('backup_seen'), [])
+  f.calls.length = 0
+  const cached = await f.run(config)
+  assert.equal(cached.targets[0].verifiedPosts, 602)
+  assert.deepEqual(f.calls, [])
+})
+
+test('首批跨过多年后中断，新任务按已存的三年边界续查，跳过首批已覆盖的月份', async t => {
+  const f = await fixture(t)
+  const config = task('2015-01-01', '2024-12-31')
+  f.page = ({ endAt }) => {
+    if (endAt === midnight('2025-01-01') - 1) return list([post('1', '2024-08-01'), post('2', '2019-10-10')], 701)
+    throw Object.assign(new Error('中断'), { code: 'WEIBO_UNAVAILABLE' })
+  }
+  await f.run(config, 'waiting_network')
+  await f.open()
+  f.calls.length = 0
+  f.page = ({ endAt }) => endAt < midnight('2019-10-10') ? list() : list([post('2', '2019-10-10')])
+  const next = await f.run(config)
+  assert.deepEqual(f.calls.toSorted((a, b) => a.startAt - b.startAt), [
+    query('2015-01-01', '2015-12-31'), query('2016-01-01', '2018-12-31'), query('2019-01-01', '2019-10-31'),
+  ])
+  assert.partialDeepStrictEqual(next.targets[0], { reusedRanges: 1, verifiedPosts: 2 })
+})
+
+test('时间乱序、置顶、同秒或只返回一条时不能跳过后面的月份', async t => {
+  const f = await fixture(t)
+  const feb = post('1', '2024-02-01')
+  const jan = post('2', '2024-01-01')
+  const samples = [[feb, jan, post('3', '2024-01-15')], [{ ...feb, isTop: 1 }, jan], [feb, post('4', '2024-02-01')], [feb]]
+  for (const posts of samples) {
+    f.login += '1'
+    f.calls.length = 0
+    f.page = ({ startAt, endAt }) => {
+      if (startAt >= midnight('2024-07-01')) return list()
+      return list(posts, endAt >= midnight('2024-07-01') ? 601 : posts.length)
+    }
+    const job = await f.run(task('2024-01-01', '2024-12-31'))
+    assert.deepEqual(f.calls[1], query('2024-07-01', '2024-12-31'))
+    assert.equal((await f.ranges(job)).some(r => r.fromParent), false)
+  }
+})
+
 test('跨重启裁剪已完成大段，3 月 31 日回溯到闰日当天，沿用段不续期且每日只计一次', async t => {
   const f = await fixture(t)
   f.page = () => list([
@@ -249,7 +361,7 @@ test('已按月拆分的年份中断后，新任务跳过年度首批，只查�
   const config = task('2023-01-01', '2023-12-31')
   f.page = ({ startAt, endAt }) => {
     if (startAt === midnight('2023-01-01') && endAt === midnight('2024-01-01') - 1) {
-      return list([post('1', '2023-02-01')], 801)
+      return list([post('1', '2023-02-01')], 3001)
     }
     if (startAt === midnight('2023-02-01')) throw Object.assign(new Error('连接中断'), { code: 'WEIBO_UNAVAILABLE' })
     return list()

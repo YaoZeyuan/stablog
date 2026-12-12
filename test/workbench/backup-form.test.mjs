@@ -100,6 +100,57 @@ test('task filter keeps recoverable failures and unfinished details under 需处
   assert.equal(group('complete'), 'complete')
 })
 
+test('本地档案默认从旧到新，切换排序回到首页，翻页和换账号保留当前顺序', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  const radios = markup.match(/<input\b[^>]*name="archiveOrder"[^>]*>/g)
+  assert.equal(radios.length, 2)
+  assert.ok(radios.every(input => input.includes('type="radio"')))
+  assert.match(radios.find(input => input.includes('value="asc"')), /\bchecked\b/)
+  const desc = radios.find(input => input.includes('value="desc"'))
+  assert.match(desc, /id="archive-desc"/)
+  assert.doesNotMatch(desc, /\bchecked\b/)
+
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const account = field('archive-user')
+  const order = field('archive-order')
+  const page = field('archive-page')
+  account.replaceChildren = (...options) => { account.options = options; account.value = options[0].value }
+  field('archive-list').replaceChildren = field('archive-list').append = () => {}
+  browser.showArchivePreview = () => {}
+  const calls = []
+  browser.fetch = async path => {
+    if (path === '/api/archives') return Response.json({ users: [{ id: '123' }, { id: '456' }] })
+    calls.push(path)
+    return Response.json({ html: 'preview', total: 55 })
+  }
+  await browser.listArchives()
+  assert.equal(order.disabled, false)
+  assert.equal(page.value, '1')
+  async function act(handler, expectedPage) {
+    handler()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(page.disabled, false)
+    assert.equal(page.value, expectedPage)
+  }
+  await act(field('next-posts').click, '2')
+  field('archive-desc').checked = true
+  await act(order.change, '1')
+  await act(field('next-posts').click, '2')
+  account.value = '456'
+  await act(account.change, '1')
+  field('archive-desc').checked = false
+  await act(order.change, '1')
+  assert.deepEqual(calls, [
+    '/api/archives/123/preview?offset=0&limit=20&order=asc',
+    '/api/archives/123/preview?offset=20&limit=20&order=asc',
+    '/api/archives/123/preview?offset=0&limit=20&order=desc',
+    '/api/archives/123/preview?offset=20&limit=20&order=desc',
+    '/api/archives/456/preview?offset=0&limit=20&order=desc',
+    '/api/archives/456/preview?offset=0&limit=20&order=asc',
+  ])
+})
+
 test('archive anchors require a real user gesture and open safely outside the preview', async () => {
   const { browser } = await loadForm()
   const opened = []
@@ -131,6 +182,36 @@ test('archive anchors require a real user gesture and open safely outside the pr
   click(url, { type: 'auxclick', button: 1 })
   assert.deepEqual(forwarded, [[{ type: 'stablog:open-link', url }, 'http://127.0.0.1:8989']])
   assert.equal(opened.length, 1)
+})
+
+test('Markdown 仅响应用户点击复制原文，剪贴板不可用时切换并选中原文', async () => {
+  const { browser } = await loadForm()
+  const copied = []
+  let selected, reset
+  browser.window.setTimeout = handler => { reset = handler }
+  browser.navigator = { userActivation: { isActive: true }, clipboard: { writeText: async text => copied.push(text) } }
+  const toggle = { checked: false }
+  const source = {
+    textContent: '# 标题\n\n> 引用',
+    ownerDocument: { getSelection: () => ({ selectAllChildren: node => { selected = node } }) },
+  }
+  const card = { querySelector: selector => ({ '.weibo-markdown-source': source, '.weibo-markdown-switch': toggle })[selector] }
+  const button = { isConnected: true, closest: selector => selector === '.weibo-markdown' && card }
+  const target = { closest: selector => selector === 'button.weibo-markdown-copy' && button }
+  const click = isTrusted => browser.openArchiveLink({ type: 'click', isTrusted, target })
+  click(false)
+  assert.deepEqual(copied, [])
+  click(true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(copied, [source.textContent])
+  assert.equal(button.textContent, '已复制')
+  assert.equal(toggle.checked, false)
+  reset()
+  delete browser.navigator.clipboard
+  click(true)
+  assert.equal(toggle.checked, true)
+  assert.equal(selected, source)
+  assert.equal(button.textContent, '请手动复制')
 })
 
 test('archive preview becomes interactive before images load without attaching to about:blank', async () => {
@@ -243,6 +324,7 @@ test('archive changes only pending cards by ID, retries failed reads and ignores
 function enableMarkup(browser) {
   function element() {
     return {
+      style: { setProperty(key, value) { this[key] = value } },
       dataset: {}, children: [], setAttribute(name, value) { this[name] = value },
       addEventListener(event, handler) { this[event] = handler },
       append(...children) { this.children.push(...children) },
@@ -326,6 +408,90 @@ test('range rows nest probes above their children and distinguish limited result
   assert.equal(interrupted[0].dataset.status, 'failed')
   assert.equal(interrupted[0].children[4].textContent, '抓取失败')
   assert.equal(interrupted[1].children[0].textContent, '请求超时')
+})
+
+test('months covered by the parent first page show actual counts without claiming a new request or history hit', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const checkedAt = Date.parse('2025-02-01T16:20:00Z')
+  const covered = {
+    parentId: 1, kind: 'month', state: 'verified', fromParent: true, checkedAt, pages: 0, totalPages: 0, expected: null,
+  }
+  const task = { jobId: 'covered', uid: '123', status: 'running', expanded: new Map(), expandAll: true, ranges: [
+    { id: 1, parentId: null, kind: 'year', startDate: '2024-01-01', endDate: '2024-12-31',
+      state: 'split', pages: 1, expected: 60, observed: 20, checkedAt },
+    { ...covered, id: 2, startDate: '2024-11-01', endDate: '2024-11-30', observed: 7 },
+    { ...covered, id: 3, startDate: '2024-12-01', endDate: '2024-12-31', observed: 0 },
+  ] }
+  const [parent, november, december] = browser.rangeEntries(task).children
+  assert.equal(parent.children[1].textContent, '已读首批')
+  assert.deepEqual(november.children.slice(1, 5).map(cell => cell.textContent), ['首批已覆盖', '—', '7', '已完成'])
+  assert.match(november.children[1].title, /上一级时段.*无需单独查询.*2025-02-02 00:20/)
+  assert.equal(december.children[3].textContent, '0')
+})
+
+test('multi-year range trees use actual clipped dates and preserve the year when a split skips levels', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const range = (id, parentId, kind, startDate, endDate) => ({
+    id, parentId, kind, startDate, endDate, state: 'merged', pages: 1, expected: 32, observed: 32,
+  })
+  const task = { jobId: 'multi', uid: '123', status: 'complete', expanded: new Map(), expandAll: true, ranges: [
+    range(1, null, 'decade', '2015-09-16', '2024-09-25'),
+    range(2, 1, 'threeYear', '2015-09-16', '2017-12-31'),
+    range(3, 1, 'threeYear', '2018-01-01', '2020-12-31'),
+    range(4, 1, 'threeYear', '2021-01-01', '2023-12-31'),
+    range(5, 1, 'threeYear', '2024-01-01', '2024-09-25'),
+    range(6, 2, 'quarter', '2015-09-16', '2015-09-30'),
+    range(7, 2, 'quarter', '2015-10-01', '2015-12-31'),
+    range(8, 2, 'month', '2016-02-01', '2016-02-29'),
+    range(9, 3, 'year', '2018-01-01', '2018-12-31'),
+    range(10, 9, 'halfYear', '2018-01-01', '2018-06-30'),
+    range(11, 10, 'quarter', '2018-04-01', '2018-06-30'),
+    range(12, 11, 'month', '2018-06-01', '2018-06-30'),
+    range(13, 12, 'segment', '2018-06-22', '2018-06-28'),
+    range(14, 13, 'day', '2018-06-25', '2018-06-25'),
+  ] }
+  const rows = browser.rangeEntries(task).children
+  const row = id => rows.find(item => item.dataset.key === String(id))
+  const dates = id => row(id).children[0].children.map(part => part.textContent)
+  assert.deepEqual(dates(1), ['2015–2024 年', '2015-09-16 至 2024-09-25'])
+  assert.deepEqual(dates(2), ['2015–2017 年', '2015-09-16 至 2017-12-31'])
+  assert.deepEqual(dates(3), ['2018–2020 年'])
+  assert.deepEqual(dates(5), ['2024 年 1–9 月', '1 月 1 日至 9 月 25 日'])
+  assert.deepEqual(dates(6), ['2015 年 9 月 16–30 日'])
+  assert.deepEqual(dates(7), ['2015 年 10–12 月'])
+  assert.deepEqual(dates(8), ['2016 年 2 月'])
+  assert.deepEqual(dates(9), ['2018 年'])
+  assert.deepEqual(dates(10), ['1–6 月'])
+  assert.deepEqual(dates(11), ['4–6 月'])
+  assert.deepEqual(dates(12), ['6 月'])
+  assert.deepEqual(dates(13), ['6 月 22–28 日'])
+  assert.deepEqual(dates(14), ['6 月 25 日'])
+  assert.equal(row(1).children[1].textContent, '4 段汇总')
+  assert.equal(row(2).children[1].textContent, '3 段汇总')
+  assert.equal(row(3).children[1].textContent, '按年汇总')
+  assert.equal(row(11).children[1].textContent, '按月汇总')
+  assert.equal(row(14).style['--range-depth'], '7')
+  assert.equal(row(14).children[0].title, '2018-06-25')
+})
+
+test('a merged parent with a count discrepancy stays complete and explains the difference even when collapsed', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const base = { startDate: '2024-01-01', endDate: '2024-12-31', pages: 1, expected: 51, observed: 50 }
+  const issue = '年度总数和各月合计不同，首批微博均已找到。'
+  const task = { jobId: 'multi', uid: '123', status: 'complete', expanded: new Map(), expandAll: false, ranges: [
+    { ...base, id: 1, parentId: null, kind: 'year', state: 'merged', issue },
+    { ...base, id: 2, parentId: 1, kind: 'month', state: 'verified', endDate: '2024-01-31' },
+  ] }
+  const rows = browser.rangeEntries(task).children
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].children[4].textContent, '已完成')
+  assert.equal(rows[0].children.at(-1).children.length, 0)
+  assert.equal(rows[1].children[0].className, 'daily-difference')
+  assert.equal(rows[1].children[0].textContent, issue)
+  assert.equal(rows[1].children[0].colSpan, 6)
 })
 
 test('detail polling follows the selected account and keeps the same row focused through tree changes', async () => {
@@ -439,6 +605,7 @@ test('annual calendar places leap days Monday-first and separates failures, part
   assert.equal(task.buttons.size, 7)
   assert.equal(field('days-done').textContent, '4 天')
   assert.equal(field('days-pending').textContent, '1 天')
+  assert.equal(field('days-details').textContent, '0 天')
   assert.equal(field('days-failed').textContent, '2 天')
   assert.equal(task.selectedDate, '2024-02-27')
   assert.equal(field('day-detail').dataset.state, 'failed')
@@ -450,7 +617,12 @@ test('annual calendar places leap days Monday-first and separates failures, part
   assert.equal(field('day-issue').textContent, days[5].issue)
   days[5].status = 'verified'
   days[5].issue = ''
+  days[3].pendingDetails = 3
   browser.renderCalendar(task, days)
+  assert.equal(field('days-pending').textContent, '0 天')
+  assert.equal(field('days-details').textContent, '1 天')
+  assert.equal(task.buttons.get('2024-02-26').dataset.state, 'details')
+  assert.match(task.buttons.get('2024-02-26').title, /待补全 3 条微博/)
   assert.equal(task.buttons.get('2024-02-28'), original)
   assert.equal(task.selectedDate, '2024-02-28')
   assert.equal(original.tabIndex, 0)

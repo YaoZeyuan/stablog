@@ -132,6 +132,7 @@ const detailText = z.object({
   mblogid: z.string().min(1),
   text: z.string().optional(),
   text_raw: z.string().nullish(),
+  isMarkdown: z.boolean().nullish(),
 })
 
 export const showResponse = detailText.extend({

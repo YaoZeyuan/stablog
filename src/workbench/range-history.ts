@@ -1,7 +1,7 @@
 import dayjs from 'dayjs'
 import type { Knex } from 'knex'
 import { weiboDay } from '../library/weibo-date.js'
-import { planYearRanges, rangeBounds, splitRange, type DateRange } from './date-range.js'
+import { planInitialRanges, rangeBounds, type DateRange } from './date-range.js'
 
 type Key = { job_id: string; account_uid: string }
 type Span = Pick<DateRange, 'startDate' | 'endDate'>
@@ -9,11 +9,12 @@ type Source = Key & {
   id: number
   parent_id: number | null
   checked_at: number | null
+  check_id: number | null
   kind: DateRange['kind']
   start_date: string
   end_date: string
   state: string
-  expected: number
+  expected: number | null
   observed: number
   issue: string
 }
@@ -32,15 +33,16 @@ function historyEnd(checkedAt: number) {
 async function history(db: Knex, key: Key, span: Span) {
   const job = await db('backup_job').where({ id: key.job_id }).first('login_uid')
   if (!job?.login_uid) return []
-  // 同一作者对不同登录账号的可见范围可能不同。只读实际发过请求的原记录，
-  // 防止反复使用缓存把查询时间向后推，或在后续查询中层层累加。
+  // 登录账号影响可见范围。排除沿用结果，避免刷新缓存时间。
+  // 未发请求的子段只用来恢复原有分段边界。
   return db('backup_range AS r')
     .join('backup_job AS j', 'j.id', 'r.job_id')
-    .join('backup_range_check AS c', 'c.range_id', 'r.id')
-    .where({ 'j.login_uid': job.login_uid, 'r.account_uid': key.account_uid, 'c.reused': 0 })
+    .leftJoin('backup_range_check AS c', 'c.range_id', 'r.id')
+    .where({ 'j.login_uid': job.login_uid, 'r.account_uid': key.account_uid })
+    .where(q => q.where('c.reused', 0).orWhereNull('c.range_id'))
     .whereNot('r.job_id', key.job_id)
     .where('r.end_date', '>=', span.startDate).where('r.start_date', '<=', span.endDate)
-    .select<Source[]>('r.*', 'c.checked_at')
+    .select<Source[]>('r.*', 'c.checked_at', 'c.range_id AS check_id')
     .orderByRaw('coalesce(c.checked_at, j.created_at), r.id')
 }
 
@@ -48,14 +50,21 @@ export async function planWithHistory(db: Knex, key: Key, span: Span) {
   const rows = await history(db, key, span)
   const fresh: DateRange[] = []
   const cached: Cached[] = []
-  if (!rows.length) return { fresh: planYearRanges(span), cached }
+  if (!rows.length) return { fresh: planInitialRanges(span), cached }
 
   const first = dayNumber(span.startDate)
   const length = dayNumber(span.endDate) - first + 1
   const coverage = new Array<Source | undefined>(length)
   const byId = new Map(rows.map(row => [row.id, row]))
+  const byParent = new Map<number, Source[]>()
   // 新查询覆盖同一天的旧查询。父子统计冲突时，不能把子段单独算作成功。
   for (const row of rows) {
+    if (row.parent_id !== null) {
+      const children = byParent.get(row.parent_id) ?? []
+      children.push(row)
+      byParent.set(row.parent_id, children)
+    }
+    if (row.check_id === null) continue
     let parent = byId.get(row.parent_id)
     while (parent && parent.state !== 'mismatch') parent = byId.get(parent.parent_id)
     if (parent || row.state === 'merged') continue
@@ -84,16 +93,12 @@ export async function planWithHistory(db: Knex, key: Key, span: Span) {
     const endDate = isoDate(first + end - 1)
     const part = { startDate, endDate }
     if (!source) {
-      fresh.push(...planYearRanges(part))
+      fresh.push(...planInitialRanges(part))
     } else if (source.state === 'split') {
-      // 先按原始边界还原分段，再取未完成的交集。若全年只剩一个月，
-      // 不应把它误判为原先就要继续拆成多段的月份。
-      const range = { startDate: source.start_date, endDate: source.end_date, kind: source.kind,
-        ...rangeBounds(source.start_date, source.end_date) }
-      const children = splitRange(range)
-      for (const child of children.length ? children : [range]) {
-        const from = child.startDate < startDate ? startDate : child.startDate
-        const to = child.endDate > endDate ? endDate : child.endDate
+      // 直接读取首次查询时选定的子段。按页数跳级后，仅凭父段日期无法还原边界。
+      for (const child of byParent.get(source.id) ?? [source]) {
+        const from = child.start_date < startDate ? startDate : child.start_date
+        const to = child.end_date > endDate ? endDate : child.end_date
         if (from <= to) fresh.push({ kind: child.kind, startDate: from, endDate: to, ...rangeBounds(from, to) })
       }
     } else {

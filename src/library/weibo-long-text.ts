@@ -15,7 +15,8 @@ export function summaryText(text: string) {
   return text.replace(expandControl, '')
 }
 
-export function setFullText(post: TypeMblog, text: string, raw?: string) {
+export function setFullText(post: TypeMblog, text: string, raw?: string, isMarkdown?: boolean) {
+  if (isMarkdown) post.isMarkdown = true
   post.text = text
   post.raw_text = post.text_raw = raw
   post.longTextLoaded = true

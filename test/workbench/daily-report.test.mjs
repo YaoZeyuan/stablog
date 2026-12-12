@@ -64,7 +64,7 @@ test('年度日历接口按北京时间和当前任务读取单日数量、复�
   })
   const db = new Database(join(dir, 'stablog.sqlite'))
   try { db.transaction(seed)(db) } finally { db.close() }
-  const request = (query, uid = '42') => fetch(`http://127.0.0.1:${service.port}/api/jobs/${jobId}/daily/${uid}?${query}`, {
+  const request = (query, uid = '42', id = jobId) => fetch(`http://127.0.0.1:${service.port}/api/jobs/${id}/daily/${uid}?${query}`, {
     headers: { 'x-stablog-session': session },
   })
   const year = async value => {
@@ -111,5 +111,62 @@ test('年度日历接口按北京时间和当前任务读取单日数量、复�
       assert.equal((await request(query)).status, 400)
     }
     assert.equal((await request('year=2024', '99')).status, 404)
+  })
+
+  await t.test('旧任务只有年度总数冲突时按月展示，保留详情状态和原始核对记录', async t => {
+    const id = randomUUID()
+    const legacy = new Database(join(dir, 'stablog.sqlite'))
+    t.after(() => legacy.close())
+    const config = { fetchStartDate: '2024-01-01', fetchEndDate: '2024-12-31', verifyDaily: false }
+    const issue = '分段合计 834 条，与首次查询的 807 条不一致'
+    legacy.prepare(`INSERT INTO backup_job (id, status, phase, config, created_at, updated_at)
+      VALUES (?, 'needs_rescan', 'html', ?, 1, 2)`).run(id, JSON.stringify(config))
+    legacy.prepare(`INSERT INTO backup_target (job_id, account_uid, sequence, stage)
+      VALUES (?, '42', 0, 'complete')`).run(id)
+    const add = legacy.prepare(`INSERT INTO backup_range
+      (job_id, account_uid, parent_id, kind, start_date, end_date, state, expected, observed, issue)
+      VALUES (?, '42', ?, ?, ?, ?, ?, ?, ?, ?)`)
+    const parent = add.run(id, null, 'year', config.fetchStartDate, config.fetchEndDate, 'mismatch', 807, 810, issue).lastInsertRowid
+    for (let month = 1; month <= 12; month++) {
+      const start = '2024-' + String(month).padStart(2, '0') + '-01'
+      const end = new Date(Date.UTC(2024, month, 0)).toISOString().slice(0, 10)
+      if (month <= 6) add.run(id, parent, 'month', start, end, 'verified', 70, 70, '')
+      else add.run(id, parent, 'month', start, end, 'limited', 69, 65, '当月少 4 条')
+    }
+    legacy.prepare(`INSERT INTO backup_detail (job_id, account_uid, post_id, depth, long_text)
+      VALUES (?, '42', 'old', 0, 'pending'), (?, '42', 'repost', 0, 'failed')`).run(id, id)
+    const report = async period => {
+      const result = await request(period, '42', id)
+      assert.equal(result.status, 200)
+      return result.json()
+    }
+    const { days } = await report('year=2024')
+    assert.equal(days.filter(d => d.status === 'mismatch').length, 0)
+    assert.equal(days[0].status, 'pending')
+    assert.equal(days[1].status, 'grouped')
+    assert.equal(days[59].status, 'failed')
+    assert.equal(days.at(-1).status, 'grouped_limited')
+    assert.equal(days.at(-1).issue, '当月少 4 条')
+    const feb = await report('month=2024-02')
+    assert.equal(feb.days[0].status, 'grouped')
+    assert.equal(feb.days.at(-1).status, 'failed')
+    assert.equal((await report('month=2024-01')).days[0].status, 'pending')
+    assert.partialDeepStrictEqual(feb.ranges.find(r => r.id === parent), { state: 'mismatch', issue })
+    assert.equal(legacy.prepare('SELECT state FROM backup_range WHERE id = ?').get(parent).state, 'mismatch')
+
+    const februaryStatus = async () => (await report('month=2024-02')).days[0].status
+    const update = legacy.prepare('UPDATE backup_range SET issue = ?, observed = ? WHERE id = ?')
+    update.run(issue + '，首次查询与分段抓取的微博 ID 不一致', 810, parent)
+    assert.equal(await februaryStatus(), 'mismatch')
+    update.run(issue, 811, parent)
+    assert.equal(await februaryStatus(), 'mismatch')
+    update.run(issue, 810, parent)
+    const mode = legacy.prepare('UPDATE backup_job SET config = ? WHERE id = ?')
+    mode.run(JSON.stringify({ ...config, verifyDaily: true }), id)
+    assert.equal(await februaryStatus(), 'mismatch')
+    mode.run(JSON.stringify(config), id)
+    legacy.prepare(`UPDATE backup_range SET state = 'mismatch', issue = '跨页重复'
+      WHERE parent_id = ? AND start_date = '2024-12-01'`).run(parent)
+    assert.equal(await februaryStatus(), 'mismatch')
   })
 })

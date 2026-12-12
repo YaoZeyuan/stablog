@@ -22,6 +22,8 @@ type LogEvent = {
   postId?: string
   startDate?: string
   endDate?: string
+  coveredStartDate?: string
+  coveredEndDate?: string
   page?: number
   received?: number
   reusedRanges?: number
@@ -131,6 +133,9 @@ function summarize(entry: LogEvent) {
   if (name === 'ranges_reused') metric.push(`沿用 ${entry.reusedRanges} 个时段`)
   if (name === 'page_committed') {
     if (!entry.issue && entry.received !== undefined) description.push(`本页 ${entry.received} 条，共 ${entry.total} 条`)
+    if (entry.coveredStartDate && entry.coveredEndDate) {
+      description.push(`首批已覆盖 ${entry.coveredStartDate} 至 ${entry.coveredEndDate}`)
+    }
     if (entry.added !== undefined) metric.push(`新增 ${entry.added} 条`)
   }
   if (name === 'service_started' && entry.version) description.push('稳部落 v' + entry.version)

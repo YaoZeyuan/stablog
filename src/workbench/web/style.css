@@ -89,7 +89,7 @@ button.secondary:hover:enabled { background: var(--surface); border-color: var(-
 button.text-action { padding: 2px 0; min-height: 24px; font-size: 13px; background: none; color: var(--accent) }
 button.text-action:hover:enabled { background: none; text-decoration: underline; text-underline-offset: 3px }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-input:not([type="checkbox"]), textarea, select {
+input:not([type="checkbox"], [type="radio"]), textarea, select {
   border: 1px solid var(--border);
   border-radius: 8px;
   min-width: 0;
@@ -98,7 +98,7 @@ input:not([type="checkbox"]), textarea, select {
   background: var(--card);
   font-size: 13px;
 }
-input:not([type="checkbox"]):focus, textarea:focus, select:focus {
+input:not([type="checkbox"], [type="radio"]):focus, textarea:focus, select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--soft);
@@ -279,7 +279,13 @@ progress::-webkit-progress-value { background: var(--status); border-radius: 8px
 
 /* Archive and diagnostics */
 .archive-toolbar .field { flex: 1 1 180px }
-.archive-toolbar { align-items: end; margin-bottom: 14px }
+.archive-toolbar { align-items: end; gap: 12px 20px; margin-bottom: 14px }
+#archive-order { padding: 0 }
+#archive-order legend { padding: 0 0 6px; border: 0 }
+#archive-order > div { display: flex; align-items: center; flex-wrap: wrap; gap: 0 18px }
+#archive-order .check { min-height: 36px; margin: 0 }
+#archive-order .check:has(:checked) { color: var(--accent); font-weight: 600 }
+#archive-order:disabled { opacity: .55 }
 .archive-preview { display: block; width: 100%; border: none; border-radius: 8px }
 .archive-paging { justify-content: center; margin-top: 15px }
 .archive-paging > span, .archive-page-form { color: var(--muted); font-size: 13px }
@@ -458,19 +464,24 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 }
 #daily-dialog :is(td.daily-issue, td.daily-difference) { text-align: left; padding-inline: 10px; overflow-wrap: anywhere }
 #range-table { table-layout: fixed; overflow-wrap: anywhere }
-#range-table thead th:first-child { width: 25%; text-align: left; padding-left: 12px }
-#range-table thead th:nth-child(2) { width: 21% }
+#range-table thead th:first-child { width: 29%; text-align: left; padding-left: 12px }
+#range-table thead th:nth-child(2) { width: 18% }
 #range-table[data-retry="false"] :is(thead th:last-child, .range-actions) { display: none }
-#daily-dialog #range-rows th { text-align: left; padding-left: 12px; font-weight: 400 }
+#daily-dialog #range-rows th {
+  --inset: calc(12px + var(--range-depth, 0) * clamp(6px, 1.3vw, 13px));
+  position: relative; text-align: left; padding-left: var(--inset); font-weight: 400;
+}
+#range-rows tr:not([data-depth="0"]) th::before {
+  content: ""; position: absolute; left: calc(var(--inset) - 8px); top: 0;
+  width: 5px; height: 50%; border: solid var(--border); border-width: 0 0 1px 1px;
+}
 #range-rows th strong { font-weight: 550 }
-#daily-dialog #range-rows [data-depth="1"] th { padding-left: 26px }
-#daily-dialog #range-rows [data-depth="2"] th { padding-left: 40px }
 #range-rows th span { display: block; font-size: 12px; color: var(--muted); text-wrap: balance }
 #range-rows :is([data-status="split"], [data-status="merged"]) { background: color-mix(in srgb, var(--surface) 75%, transparent) }
 #range-rows [aria-current="step"] { background: var(--soft) }
 #daily-dialog #range-rows [aria-current="step"] .range-status { color: var(--accent); font-weight: 600 }
-#daily-dialog #range-rows .range-toggle { gap: 7px; min-height: 24px; font-weight: 600; background: transparent; padding: 0 3px }
-.range-toggle::before { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg) }
+#daily-dialog #range-rows .range-toggle { gap: 7px; max-width: 100%; min-height: 24px; text-align: left; font-weight: 600; background: transparent; padding: 0 3px }
+.range-toggle::before { content: ""; flex: none; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg) }
 .range-toggle[aria-expanded="true"]::before { transform: rotate(45deg); margin-top: -3px }
 @media (max-width: 650px) {
   #daily-dialog .panel-heading { align-items: start }
@@ -483,6 +494,8 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
   #daily-dialog #range-rows tr :is(th, td) { border: 0; padding-block: 6px }
   #range-rows .range-method small { font-size: 11px }
   #range-rows th { grid-column: 1/4 }
+  #range-rows th:has(.range-toggle) { grid-column: 1/-1 }
+  #range-rows th:has(.range-toggle) ~ .range-actions { display: none }
   #range-rows .range-actions { grid-column: 4; grid-row: 1 }
   #range-table[data-retry="false"] #range-rows th, #range-rows .issue-row td { grid-column: 1/-1 }
   #range-rows tr:not(.issue-row) td:not(.range-actions) { grid-row: 2; align-self: stretch }
@@ -514,6 +527,10 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 #daily-dialog [data-state="pending"] {
   --day-bg: light-dark(#e6eaeb, #344044);
   --day-text: light-dark(#485659, #d2dde2);
+}
+#daily-dialog [data-state="details"] {
+  --day-bg: light-dark(#d9eaff, #244263);
+  --day-text: light-dark(#215785, #d5eaff);
 }
 #daily-dialog [data-state="failed"] {
   --day-bg: light-dark(#ffd7ce, #663631);

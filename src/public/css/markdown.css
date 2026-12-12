@@ -1,0 +1,202 @@
+/* 微博桌面版 Markdown 博文卡片，工作台和离线电子书共用。
+   2026-12-12 对照 weibo-pro-next/assets/index-CsUz15TC.css 的 .weibo-markdown-body、
+   .md-code-card、.md-table-card。将站点变量替换为浅色值，避免依赖原站的全局主题。 */
+.weibo-markdown {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 10px 8px;
+  border-radius: 8px;
+  background: #f9f9f9;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.weibo-rp .weibo-markdown {
+  margin-top: 6px;
+}
+.weibo-markdown-header,
+.weibo-markdown-label,
+.weibo-markdown-actions {
+  display: flex;
+  align-items: center;
+}
+.weibo-markdown-header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  min-height: 36px;
+  padding: 8px 10px;
+  color: #636363;
+  font-size: 12px;
+  line-height: 19px;
+  white-space: nowrap;
+}
+.weibo-markdown-label {
+  gap: 5px;
+}
+.weibo-markdown-label::before {
+  content: "M";
+  width: 13px;
+  border-radius: 3px;
+  background: #5986d8;
+  color: #fff;
+  font: 900 11px/13px Arial, sans-serif;
+  text-align: center;
+}
+.weibo-markdown-actions {
+  gap: 23px;
+  margin-left: auto;
+}
+.weibo-markdown-copy { display: none }
+.weibo-markdown-toggle,
+.weibo-markdown-copy {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #546992;
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+.weibo-markdown-toggle:hover,
+.weibo-markdown-copy:hover {
+  color: #31568b;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* 离线阅读不依赖脚本。保留原生复选框的键盘操作，把焦点绘制在文字开关上。 */
+.weibo-markdown-switch {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.weibo-markdown-switch:focus-visible ~ .weibo-markdown-header .weibo-markdown-toggle,
+.weibo-markdown-copy:focus-visible {
+  outline: 2px solid #546992;
+  outline-offset: 2px;
+}
+.weibo-markdown-switch:checked ~ .markdown-body,
+.weibo-markdown-switch:checked ~ .weibo-markdown-header .show-source,
+.weibo-markdown-switch:not(:checked) ~ .weibo-markdown-source,
+.weibo-markdown-switch:not(:checked) ~ .weibo-markdown-header .show-rendered {
+  display: none;
+}
+.weibo-markdown-source,
+.weibo-markdown .markdown-body {
+  margin: 0;
+  padding: 8px 10px;
+  color: #333;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 24px;
+}
+.weibo-markdown-source {
+  background: none;
+  border: 0;
+  white-space: pre-wrap;
+  tab-size: 4;
+  user-select: text;
+}
+
+/* 保留微博的紧凑排版，区分段落、列表项和引文的间距。 */
+.markdown-body :is(p, ol, ul, blockquote) {
+  margin: 0;
+}
+.weibo-markdown-body > p + p {
+  margin-top: 10px;
+}
+.weibo-markdown-body a,
+.weibo-markdown-body a:visited {
+  color: #546992 !important;
+  text-decoration: underline;
+  text-underline-offset: .2rem;
+}
+.markdown-body :is(ol, ul) {
+  padding-left: 1.5em;
+}
+.markdown-body li + li {
+  margin-top: .25em;
+}
+.markdown-body blockquote {
+  border-left: .25em solid #ddd;
+  padding: 0 1em;
+  color: #666;
+  font-size: inherit;
+}
+.weibo-markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: 20px 0 10px;
+  padding: 0;
+  border-bottom: 0;
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 24px;
+}
+.weibo-markdown-body :is(h1, h2) { font-size: 16px; line-height: 26px }
+.weibo-markdown-body :is(h5, h6) { font-weight: 400 }
+.weibo-markdown-body h6 { font-size: 14px; line-height: 22px }
+.weibo-markdown-body input[type="checkbox"] { width: 14px; height: 14px; margin: 0 6px 0 0 }
+.markdown-body code {
+  padding: .2em .4em;
+  border-radius: 6px;
+  background: #eee;
+  font: 85%/1.5 Consolas, Menlo, monospace;
+  white-space: break-spaces;
+}
+.markdown-body :is(pre, table) {
+  margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 2px;
+  background: #fff;
+  scrollbar-width: thin;
+}
+.markdown-body pre {
+  padding: 9px 16px;
+  border: .5px solid #ddd;
+  white-space: pre;
+  tab-size: 4;
+}
+.markdown-body pre code {
+  padding: 0;
+  background: none;
+  font-size: 12px;
+  line-height: 34px;
+  white-space: pre;
+}
+.markdown-body table {
+  display: block;
+  width: max-content;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 19px;
+}
+.markdown-body :is(th, td) {
+  height: 40px;
+  padding: 0 12px;
+  border: .5px solid #ddd;
+  white-space: nowrap;
+  text-align: left;
+}
+.markdown-body th { font-weight: 500 }
+.markdown-body > :first-child { margin-top: 0 }
+.markdown-body > :last-child { margin-bottom: 0 }
+.weibo-markdown .markdown-body hr {
+  display: block;
+  margin: 8px 0;
+  border: 0;
+  border-top: .5px solid #ddd;
+}
+.weibo-text .weibo-markdown .markdown-body img:not(.wb-emoticon):not(.icon-link) {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+@media (max-width: 360px) {
+  .weibo-markdown { padding-inline: 4px }
+  .weibo-markdown-header { gap: 4px 8px }
+  .weibo-markdown-actions { gap: 12px }
+}
