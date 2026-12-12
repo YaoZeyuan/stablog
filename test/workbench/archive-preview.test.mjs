@@ -32,8 +32,8 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
   const emotion = 'https://face.t.sinajs.cn/t4/appstyle/expression/ext/normal/65/201810_ybnew_mobile.png'
   const timestamp = Date.parse('2025-01-01T00:00:00+08:00') / 1000
   try {
-    const insertUser = db.prepare('INSERT INTO total_user (author_uid, raw_json) VALUES (?, ?)')
-    const insertPost = db.prepare('INSERT INTO total_mblog (id, author_uid, post_publish_at, raw_json) VALUES (?, ?, ?, ?)')
+    const insertUser = db.prepare('INSERT INTO total_user (account_uid, raw_json) VALUES (?, ?)')
+    const insertPost = db.prepare('INSERT INTO total_mblog (id, account_uid, post_publish_at, raw_json) VALUES (?, ?, ?, ?)')
     for (const post of [{
       id: '4201', user, pics: [{ large: { url: image } }],
       text: `<a href="https://example.test/link">合成微博</a><script>window.fixture = 1</script>

@@ -24,7 +24,7 @@ function response(posts, total = posts.length) {
 const firstPage = Array.from({ length: 50 }, (_, index) => post(String(index + 1)))
 
 function row(record) {
-  return { id: record.id, author_uid: record.user.id, post_publish_at: record.created_timestamp_at, raw_json: JSON.stringify(record), complete: true }
+  return { id: record.id, account_uid: record.user.id, post_publish_at: record.created_timestamp_at, raw_json: JSON.stringify(record), complete: true }
 }
 
 function problem(code) {
@@ -69,7 +69,7 @@ async function fixture(t) {
         knex: db, schemaSql, requestIntervalMs: 0,
         auth: { status: () => identity, check: async () => identity, requireLogin: () => { identity = { state: 'login_required' } } },
         createFetcher: () => ({
-          fetchWorkbenchUser: async uid => ({ user: { author_uid: uid, raw_json: '{}' } }),
+          fetchWorkbenchUser: async uid => ({ user: { account_uid: uid, raw_json: '{}' } }),
           fetchWorkbenchPage: async (uid, query, options) => fetchPage(query, options, uid),
           fetchDetail: async (_uid, post) => fetchDetail(post),
         }),
@@ -110,7 +110,7 @@ test('按北京时间查询，补入两条旧记录间的遗漏项并保留完�
     assert.equal(result.targets[0].verifiedPosts, 3)
     assert.equal(result.artifacts[0].filename, '微博归档.zip')
   }
-  assert.deepEqual(calls, Array(2).fill({ page: 1, startAt: midnight, endAt: midnight + 86399 }))
+  assert.deepEqual(calls, [{ page: 1, startAt: midnight, endAt: midnight + 86399 }])
   const posts = await f.db()('total_mblog').orderBy('id')
   assert.deepEqual(posts.map(p => p.id), ['3', original.id, missing.id])
   assert.equal(JSON.parse(posts[1].raw_json).text, '完整长文')
@@ -122,7 +122,7 @@ test('数量相同仍核对每个 ID，保留未返回的本地微博', async t 
   const jobs = await f.open()
   for (const ids of [['1', '3'], ['1', '2']]) {
     f.pages(() => response(ids.map(id => post(id))))
-    const { id } = await jobs.create(config)
+    const { id } = await jobs.create({ ...config, verifyDaily: true })
     const result = await state(jobs, 'complete', id)
     assert.equal(result.targets[0].verifiedPosts, 2)
   }
@@ -210,7 +210,9 @@ test('单段补查只查选定账号和日期，沿用登录账号及输出配�
   assert.equal(duplicate.reason?.code, 'RANGE_RETRY_ACTIVE')
   const retry = one.value
   assert.notEqual(retry.id, id)
-  assert.equal(retry.accountUid, original.accountUid)
+  assert.equal(retry.loginUid, original.loginUid)
+  assert.equal(original.accountUid, null)
+  assert.equal(retry.accountUid, '123')
   assert.deepEqual(retry.config, { ...original.config, configList: [original.config.configList[0]], fetchEndDate: feb.endDate })
   await state(jobs, 'waiting_login', retry.id)
   assert.deepEqual(calls, [])
@@ -274,6 +276,8 @@ test('按数据量拆分月份和周，子区间总数需与首次查询一致',
   assert.equal(result.targets[0].addedPosts, 351)
   assert.equal((await f.db()('backup_seen')).length, 0)
 
+  // 另一个登录账号的可见范围可能不同，必须独立抓取和核对。
+  f.identity({ state: 'authenticated', uid: '999' })
   f.pages(query => query.startAt === startAt && query.endAt >= midnight ? response(early.slice(0, 50), 351) : response([]))
   const { id } = await jobs.create(dates)
   const held = await state(jobs, 'needs_rescan', id)
@@ -529,7 +533,7 @@ test('跨任务复用转发中已补全的原文，摘要变更后重新读取',
     if (id === '52') jobs = await f.open()
     if (id === '53') original.raw_text = '第二版 ...'
     f.pages(() => response([{ ...post(id), retweeted_status: original }]))
-    const created = await jobs.create(config)
+    const created = await jobs.create({ ...config, verifyDaily: true })
     assert.equal((await state(jobs, 'complete', created.id)).pendingErrors, 0)
   }
   assert.deepEqual(calls, ['1234', '1234'])
@@ -625,7 +629,8 @@ test('从数据库恢复时要求重新登录为原账号', async t => {
   jobs = await f.open()
   await jobs.resume(id)
   const held = await state(jobs, 'waiting_login')
-  assert.equal(held.accountUid, '888')
+  assert.equal(held.loginUid, '888')
+  assert.equal(held.accountUid, '123')
   assert.match(held.error, /切回/)
   assert.equal(held.targets[0].nextPage, 2)
   f.identity({ state: 'authenticated', uid: '888' })

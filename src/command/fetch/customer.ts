@@ -1,4 +1,4 @@
-import WeiboApi, { type SearchPage, type WeiboRequest } from '../../api/weibo.js'
+import WeiboApi, { type SearchPage, type WeiboRequest, type WeiboTrace } from '../../api/weibo.js'
 import { isSummary, needsLongText, setFullText } from '../../library/weibo-long-text.js'
 import type { TypeMblog } from '../../type/namespace/weibo.js'
 
@@ -12,7 +12,7 @@ export type FetchOptions = {
 
 export type ArchiveRow = {
   id: string
-  author_uid: string
+  account_uid: string
   is_retweet: number
   is_article: number
   raw_json: string
@@ -34,7 +34,7 @@ export function isComplete(post: TypeMblog) {
 export function archiveRow(uid: string, post: TypeMblog): ArchiveRow {
   return {
     id: post.id,
-    author_uid: uid,
+    account_uid: uid,
     is_retweet: Number(!!post.retweeted_status),
     is_article: Number(!!post.article),
     raw_json: JSON.stringify(post),
@@ -72,14 +72,14 @@ async function renderMarkdown(content: string) {
 export default class FetchCustomer {
   private readonly api: WeiboApi
 
-  constructor(request: WeiboRequest) {
-    this.api = new WeiboApi(request)
+  constructor(request: WeiboRequest, trace?: WeiboTrace) {
+    this.api = new WeiboApi(request, trace)
   }
 
   async fetchWorkbenchUser(uid: string, options: FetchOptions) {
     await options.beforeRequest()
     const user = await this.api.profile(uid, options.signal)
-    return { user: { author_uid: uid, raw_json: JSON.stringify(user) } }
+    return { user: { account_uid: uid, raw_json: JSON.stringify(user) } }
   }
 
   async fetchWorkbenchPage(uid: string, page: SearchPage, options: FetchOptions) {

@@ -90,10 +90,10 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     <img src="${inlineImage}" alt="内联图片">
     <img src="${missingUrl}" alt="缺失配图">`
   await knex.transaction(async database => {
-    await database('total_user').insert({ author_uid: user.id, raw_json: JSON.stringify(user) })
+    await database('total_user').insert({ account_uid: user.id, raw_json: JSON.stringify(user) })
     await database('total_mblog').insert([user, user, missingAvatar, defaultAvatar].map((author, index) => {
       const id = `420${index}`
-      return { id, author_uid: user.id, post_publish_at: timestamp, raw_json: JSON.stringify({
+      return { id, account_uid: user.id, post_publish_at: timestamp, raw_json: JSON.stringify({
         id, mid: id, user: author, text: index === 0 ? text : '合成微博', created_timestamp_at: timestamp,
       }) }
     }))
@@ -161,7 +161,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     })
     const previous = { id: '4199', user, text: '跨年前一秒', created_timestamp_at: timestamp - 1 }
     await knex('total_mblog').insert({
-      id: previous.id, author_uid: user.id, post_publish_at: timestamp - 1, raw_json: JSON.stringify(previous),
+      id: previous.id, account_uid: user.id, post_publish_at: timestamp - 1, raw_json: JSON.stringify(previous),
     })
     const config = {
       configList: [{ uid: user.id }], imageQuilty: 'none', postAtOrderBy: 'asc',

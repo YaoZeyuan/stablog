@@ -77,7 +77,7 @@ const hiddenRepost = z.object({
 const post: z.ZodType<TypeMblog> = z.looseObject({
   created_at: z.string(),
   idstr: id,
-  mid: z.union([id, z.number().nonnegative().refine(Number.isInteger)]),
+  mid: z.union([id, z.number().nonnegative().refine(Number.isInteger), z.literal([-1, '-1'])]),
   mblogid: z.string().min(1),
   text: z.string(),
   text_raw: z.string().optional(),
@@ -100,11 +100,13 @@ const post: z.ZodType<TypeMblog> = z.looseObject({
     const preview = info.bmiddle ?? info.thumbnail ?? large
     return [{ pid: info.pic_id ?? key, url: preview.url, large }]
   })
+  // 微博会用 -1 占位。占位或数字超出安全整数范围时，使用已校验的完整 idstr。
+  const useIdstr = item.mid === '-1' || item.mid === -1 || (typeof item.mid === 'number' && !Number.isSafeInteger(item.mid))
   return {
     ...item,
     id: item.idstr,
     user: item.user,
-    mid: typeof item.mid === 'number' && !Number.isSafeInteger(item.mid) ? item.idstr : String(item.mid),
+    mid: useIdstr ? item.idstr : String(item.mid),
     bid: item.mblogid,
     raw_text: item.text_raw,
     created_timestamp_at: parseCreatedAt(item.created_at),

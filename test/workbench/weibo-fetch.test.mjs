@@ -31,7 +31,7 @@ test('desktop requests use the chosen interval and normalize profiles, IDs, pict
     return Response.json(fixture(responses.shift()))
   })
   const { user } = await client.fetchWorkbenchUser(uid, options)
-  assert.equal(user.author_uid, uid)
+  assert.equal(user.account_uid, uid)
   assert.equal(JSON.parse(user.raw_json).profile_url, `https://weibo.com/u/${uid}`)
   assert.equal(calls[0].href, `https://weibo.com/ajax/profile/info?uid=${uid}&scene=profile`)
 
@@ -52,7 +52,7 @@ test('desktop requests use the chosen interval and normalize profiles, IDs, pict
   assert.equal(row.complete, true)
   assert.equal(row.is_retweet, 1)
   assert.equal(row.is_article, 0)
-  assert.equal(row.author_uid, uid)
+  assert.equal(row.account_uid, uid)
   assert.equal(row.post_publish_at, posts[0].created_timestamp_at)
   const nested = JSON.parse(row.raw_json).retweeted_status
   assert.match(nested.text, /<h1>Fixture title<\/h1>/)

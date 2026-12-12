@@ -6,12 +6,13 @@ import { needsLongText, setFullText } from '../library/weibo-long-text.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 import { detailProgress, recordDetails, registerDetails } from './detail-progress.js'
-import { datesInMonth, planDailyRanges, planYearRanges, rangeBounds, splitRange, type DateRange } from './date-range.js'
+import { datesInPeriod, planDailyRanges, rangeBounds, splitRange, type DateRange } from './date-range.js'
+import { planWithHistory, saveHistory } from './range-history.js'
 
 type RangeRow = {
   id: number
   job_id: string
-  uid: string
+  account_uid: string
   parent_id: number | null
   kind: DateRange['kind']
   start_date: string
@@ -21,22 +22,26 @@ type RangeRow = {
   expected: number | null
   observed: number
   issue: string
+  reused?: number
 }
 
 export type ScanTarget = {
   job_id: string
-  uid: string
+  account_uid: string
   stage: 'pending' | 'fetch' | 'details' | 'complete'
 }
 
 type DayCounts = { date: string; expected: number | null; observed: number }
 type ReportDay = DayCounts & {
   localCount: number
-  status: 'verified' | 'mismatch' | 'pending' | 'grouped' | 'limited' | 'grouped_limited'
+  status: 'verified' | 'mismatch' | 'pending' | 'grouped' | 'limited' | 'grouped_limited' | 'failed'
+  checkedAt?: number
+  reused?: true
+  pendingDetails?: number
   issue?: string
 }
 
-function countedRanges(ranges: RangeRow[]) {
+function countedRanges<T extends RangeRow>(ranges: T[]) {
   const leaves = ranges.filter(row => row.state !== 'split' && row.state !== 'merged')
   if (!leaves.some(row => row.state === 'mismatch')) return leaves
   // A mismatched parent still owns its dates. Keep the subtree visible in the
@@ -52,24 +57,33 @@ function countedRanges(ranges: RangeRow[]) {
 
 const planOrder = "CASE WHEN next_page = 1 AND kind = 'year' THEN 0 WHEN next_page = 1 AND kind = 'month' THEN 1 ELSE 2 END"
 
-type ReportRange = RangeRow & { retry_job_id: string | null }
+type ReportRange = RangeRow & {
+  retry_job_id: string | null
+  checked_at: number | null
+  failure: string | null
+}
 
 function reportQuery(db: Knex, jobId: string, uid: string) {
-  return db<ReportRange>('backup_range').where({ job_id: jobId, uid })
+  return db<ReportRange>('backup_range').where({ job_id: jobId }).where('backup_range.account_uid', uid)
     .leftJoin('backup_range_retry', 'backup_range_retry.range_id', 'backup_range.id')
-    .select<ReportRange[]>('backup_range.*', 'backup_range_retry.retry_job_id').orderBy('id')
+    .leftJoin('backup_range_check', 'backup_range_check.range_id', 'backup_range.id')
+    .select<ReportRange[]>('backup_range.*', 'backup_range_retry.retry_job_id',
+      'backup_range_check.checked_at', 'backup_range_check.reused', 'backup_range_check.failure').orderBy('id')
 }
 
 function rangeProgress(ranges: ReportRange[]) {
   const parents = new Set(ranges.map(row => row.parent_id))
   return ranges.map(range => {
     const expected = range.expected
-    const pages = range.next_page - Number(range.state === 'pending')
+    const pages = range.reused ? 0 : range.next_page - Number(range.state === 'pending')
     return {
       id: range.id, parentId: range.parent_id, kind: range.kind, state: range.state,
       startDate: range.start_date, endDate: range.end_date, pages,
-      totalPages: expected === null ? null : parents.has(range.id) ? 1 : Math.max(1, Math.ceil(expected / SEARCH_PROFILE_PAGE_SIZE)),
+      totalPages: range.reused ? 0 : expected === null ? null : parents.has(range.id) ? 1 : Math.max(1, Math.ceil(expected / SEARCH_PROFILE_PAGE_SIZE)),
       expected, observed: range.observed, issue: range.issue,
+      ...(range.checked_at && { checkedAt: range.checked_at }),
+      ...(range.reused && { reused: true }),
+      ...(range.failure && { failure: range.failure }),
       ...(range.retry_job_id && { retryJobId: range.retry_job_id }),
     }
   })
@@ -77,7 +91,7 @@ function rangeProgress(ranges: ReportRange[]) {
 
 async function reportTarget(db: Knex, jobId: string, uid: string) {
   const job = await db('backup_target').join('backup_job', 'backup_job.id', 'backup_target.job_id')
-    .where({ job_id: jobId, uid }).first('config')
+    .where({ job_id: jobId, 'backup_target.account_uid': uid }).first('config')
   if (!job) throw Object.assign(new Error('备份任务或微博账号不存在'), { status: 404 })
   return job
 }
@@ -87,35 +101,47 @@ export async function rangeReport(db: Knex, jobId: string, uid: string) {
   return { ranges: rangeProgress(await reportQuery(db, jobId, uid)) }
 }
 
-export async function dailyReport(db: Knex, jobId: string, uid: string, month: string) {
+type LocalDay = { date: string; count: number; texts: number | null; articles: number | null; pending: number | null }
+
+export async function dailyReport(db: Knex, jobId: string, uid: string, period: string) {
   const job = await reportTarget(db, jobId, uid)
   const config: BackupTaskConfig = JSON.parse(job.config)
-  const dates = datesInMonth({ startDate: config.fetchStartDate, endDate: config.fetchEndDate }, month)
-  if (!dates.length) return { days: [], ranges: [] }
+  const dates = datesInPeriod({ startDate: config.fetchStartDate, endDate: config.fetchEndDate }, period)
+  const yearly = period.length === 4
+  if (!dates.length) return yearly ? { days: [] } : { days: [], ranges: [] }
   const first = dates[0]
   const last = dates.at(-1)
   const { startAt, endAt } = rangeBounds(first, last)
-  const key = { job_id: jobId, uid }
-  // Limit the indexed timestamp scan to one month. Counts include older backups,
-  // whereas expected and observed describe only this particular run.
+  const key = { job_id: jobId, account_uid: uid }
   const { local, stats, ranges } = await db.transaction(async trx => {
-    const local = await trx('total_mblog').where({ author_uid: uid }).whereBetween('post_publish_at', [startAt, endAt])
-      .select<{ date: string; count: number }[]>(trx.raw("date(post_publish_at, 'unixepoch', '+8 hours') AS date, count(*) AS count"))
+    // 同一条转发可能有多层详情失败。按主微博归并后再关联，避免把本机条数重复计入。
+    const details = trx('backup_detail').where(key)
+      .where(query => query.whereIn('long_text', ['failed', 'pending']).orWhereIn('article', ['failed', 'pending']))
+      .select('post_id', trx.raw("sum(long_text = 'failed') AS texts, sum(article = 'failed') AS articles, " +
+        "max(long_text = 'pending' OR article = 'pending') AS pending"))
+      .groupBy('post_id')
+    const local = await trx('total_mblog').where({ account_uid: uid }).whereBetween('post_publish_at', [startAt, endAt])
+      .leftJoin(details.as('details'), 'details.post_id', 'total_mblog.id')
+      .select<LocalDay[]>(trx.raw("date(post_publish_at, 'unixepoch', '+8 hours') AS date, count(*) AS count, " +
+        "sum(details.texts) AS texts, sum(details.articles) AS articles, sum(details.pending) AS pending"))
       .groupBy('date')
     const stats = await trx<DayCounts>('backup_day').where(key).whereBetween('date', [first, last])
     const ranges = await reportQuery(trx, jobId, uid).where('start_date', '<=', last).where('end_date', '>=', first)
     return { local, stats, ranges }
   })
-  const localCounts = new Map(local.map(row => [row.date, row.count]))
+  const localCounts = new Map(local.map(row => [row.date, row]))
   const byDay = new Map(stats.map(row => [row.date, row]))
-  const leaves = countedRanges(ranges)
+  const leaves = countedRanges(ranges).sort((a, b) => a.start_date.localeCompare(b.start_date))
+  let index = 0
   const days = dates.map((date): ReportDay => {
-    const range = leaves.find(row => row.start_date <= date && row.end_date >= date)
+    while (index < leaves.length && leaves[index].end_date < date) index++
+    const range = leaves[index]?.start_date <= date ? leaves[index] : undefined
     const stat = byDay.get(date)
+    const counts = localCounts.get(date)
     const empty = range?.state === 'verified' && range.expected === 0
     const expected = empty ? 0 : stat?.expected ?? null
     const result: ReportDay = {
-      date, expected, observed: stat?.observed ?? 0, localCount: localCounts.get(date) ?? 0, status: 'pending',
+      date, expected, observed: stat?.observed ?? 0, localCount: counts?.count ?? 0, status: 'pending',
     }
     if (range?.state === 'verified') result.status = expected === null ? 'grouped' : 'verified'
     if (range?.state === 'limited') {
@@ -126,16 +152,34 @@ export async function dailyReport(db: Knex, jobId: string, uid: string, month: s
       result.status = 'mismatch'
       result.issue = range.issue
     }
+    if (yearly) {
+      if (range?.checked_at != null) result.checkedAt = range.checked_at
+      if (range?.reused) result.reused = true
+      // 只标记有请求错误或详情失败记录的日期。任务中断不代表剩余时段都失败。
+      const errors: string[] = []
+      if (range?.failure) errors.push(range.failure)
+      if (counts?.texts) errors.push('长文补全失败 ' + counts.texts + ' 条')
+      if (counts?.articles) errors.push('文章补全失败 ' + counts.articles + ' 篇')
+      if (errors.length) {
+        result.status = 'failed'
+        result.issue = [...errors, result.issue].filter(Boolean).join('，')
+      } else if (counts?.pending && result.status !== 'mismatch') {
+        result.status = 'pending'
+        result.pendingDetails = counts.pending
+      }
+    }
     return result
   })
-  return { days, ranges: rangeProgress(ranges) }
+  return yearly ? { days } : { days, ranges: rangeProgress(ranges) }
 }
 
-function insertRanges(db: Knex, jobId: string, uid: string, ranges: DateRange[], parentId: number | null = null) {
-  return db('backup_range').insert(ranges.map(range => ({
-    job_id: jobId, uid, parent_id: parentId, kind: range.kind,
-    start_date: range.startDate, end_date: range.endDate,
-  })))
+async function insertRanges(db: Knex, jobId: string, uid: string, ranges: DateRange[], parentId: number | null = null) {
+  for (let index = 0; index < ranges.length; index += 150) {
+    await db('backup_range').insert(ranges.slice(index, index + 150).map(range => ({
+      job_id: jobId, account_uid: uid, parent_id: parentId, kind: range.kind,
+      start_date: range.startDate, end_date: range.endDate,
+    })))
+  }
 }
 
 function detailQuery(db: Knex, config: BackupTaskConfig) {
@@ -148,26 +192,28 @@ function detailQuery(db: Knex, config: BackupTaskConfig) {
 
 export async function scanProgress(db: Knex, jobId: string, config: BackupTaskConfig) {
   const ranges = await db<RangeRow>('backup_range').where({ job_id: jobId })
+    .leftJoin('backup_range_check', 'backup_range_check.range_id', 'backup_range.id')
+    .select<RangeRow[]>('backup_range.*', 'backup_range_check.reused')
     .orderByRaw(planOrder).orderBy('end_date', 'desc')
   const byUid = new Map<string, RangeRow[]>()
   for (const range of ranges) {
-    const list = byUid.get(range.uid) ?? []
+    const list = byUid.get(range.account_uid) ?? []
     list.push(range)
-    byUid.set(range.uid, list)
+    byUid.set(range.account_uid, list)
   }
   const details = await detailProgress(db, jobId)
   // 只有本任务登记的未补项才会影响其状态，后来的备份不会把已完成的任务改成失败。
   const pending = [...details.values()].some(info => info.pendingPosts)
     ? await detailQuery(db, config).whereExists(db('backup_detail').where({ job_id: jobId })
         .whereRaw('backup_detail.post_id = pending_detail.post_id')
-        .whereRaw('backup_detail.uid = total_mblog.author_uid'))
+        .whereRaw('backup_detail.account_uid = total_mblog.account_uid'))
       .count({ count: '*' }).first()
     : undefined
   // 细分过程中已保存探测页。子时段逐步接管这些日期的计数，避免进度突然回到零。
   const planningCounts = new Map<string, number>()
   if (ranges.some(row => row.state === 'split')) {
-    const totals = await db('backup_day').where({ job_id: jobId }).select('uid').sum({ received: 'observed' }).groupBy('uid')
-    for (const row of totals) planningCounts.set(row.uid, Number(row.received))
+    const totals = await db('backup_day').where({ job_id: jobId }).select('account_uid').sum({ received: 'observed' }).groupBy('account_uid')
+    for (const row of totals) planningCounts.set(row.account_uid, Number(row.received))
   }
   return {
     pendingErrors: Number(pending?.count ?? 0),
@@ -186,6 +232,8 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
         planning: list.some(row => row.state === 'pending' && row.next_page === 1 && ['year', 'month'].includes(row.kind)),
         plannedRanges: list.length,
         verifiedRanges: verified.length,
+        reusedRanges: verified.filter(row => row.reused).length,
+        reportedIncomplete: verified.some(row => row.reused && row.expected === null),
         verifiedPosts: verified.reduce((total, row) => total + row.observed, 0),
         receivedPosts: planningCounts.get(uid) ?? list.reduce((total, row) => total + row.observed, 0),
         reportedPosts: plan.reduce((total, row) => total + (row.parent_id === null ? row.expected ?? 0 : 0), 0),
@@ -199,28 +247,29 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
 
 export async function resetMismatches(db: Knex, jobId: string) {
   const mismatches = db('backup_range').where({ job_id: jobId, state: 'mismatch' })
-  await db('backup_target').where({ job_id: jobId }).whereIn('uid', mismatches.clone().select('uid'))
+  await db('backup_target').where({ job_id: jobId }).whereIn('account_uid', mismatches.clone().select('account_uid'))
     .update({ stage: 'fetch' })
   await db('backup_day').where({ job_id: jobId }).whereExists(mismatches.clone().select('id')
-    .whereRaw('backup_range.uid = backup_day.uid')
+    .whereRaw('backup_range.account_uid = backup_day.account_uid')
     .whereRaw('backup_day.date BETWEEN backup_range.start_date AND backup_range.end_date')).delete()
   // Only an in-place rescan replaces a conflicting subtree. A single-range
   // retry always writes to a new job and never resets the original plan.
   await db('backup_range').whereIn('parent_id', mismatches.clone().select('id')).delete()
+  await db('backup_range_check').whereIn('range_id', mismatches.clone().select('id')).delete()
   await mismatches.update({ state: 'pending', next_page: 1, expected: null, observed: 0, issue: '' })
 }
 
 async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblog>, total: number) {
-  const { job_id, uid, start_date, end_date } = range
+  const { job_id, account_uid: uid, start_date, end_date } = range
   // Child queries supersede the parent probe. Within a paged range SQLite's
   // RETURNING yields only newly inserted IDs, even after a restart.
   if (range.parent_id && range.next_page === 1) {
-    await db('backup_day').where({ job_id, uid }).whereBetween('date', [start_date, end_date]).delete()
+    await db('backup_day').where({ job_id, account_uid: uid }).whereBetween('date', [start_date, end_date]).delete()
   }
   const counts = new Map<string, number>()
   let added = 0
   if (posts.size) {
-    const seen = await db('backup_seen').insert([...posts.keys()].map(post_id => ({ range_id: range.id, post_id })))
+    const seen = await db('backup_seen').insert([...posts.keys()].map(post_id => ({ account_uid: uid, range_id: range.id, post_id })))
       .onConflict(['range_id', 'post_id']).ignore().returning('post_id')
     added = seen.length
     for (const { post_id } of seen) {
@@ -232,8 +281,8 @@ async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblo
   if (singleDay && !counts.size) counts.set(start_date, 0)
   if (!counts.size) return added
   const expected = singleDay || total === 0 ? total : null
-  await db('backup_day').insert([...counts].map(([date, observed]) => ({ job_id, uid, date, observed, expected })))
-    .onConflict(['job_id', 'uid', 'date']).merge({ observed: db.raw('observed + excluded.observed'), expected })
+  await db('backup_day').insert([...counts].map(([date, observed]) => ({ job_id, account_uid: uid, date, observed, expected })))
+    .onConflict(['job_id', 'account_uid', 'date']).merge({ observed: db.raw('observed + excluded.observed'), expected })
   return added
 }
 
@@ -241,8 +290,8 @@ async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblo
 async function finishRange(db: Knex, range: RangeRow, total: number, issue = '', mergedCount?: number): Promise<string> {
   const seen = db('backup_seen').where({ range_id: range.id })
   const count = Number((await seen.clone().count({ count: '*' }).first()).count)
-  if (!issue && mergedCount !== undefined && count !== mergedCount) issue = '探测页与分段查询返回的微博 ID 不一致'
-  if (!issue && count > total) issue = `实际取得 ${count} 条，超过接口报告的 ${total} 条`
+  if (!issue && mergedCount !== undefined && count !== mergedCount) issue = '首次查询与分段抓取的微博 ID 不一致'
+  if (!issue && count > total) issue = `已读取 ${count} 条，超过微博显示的 ${total} 条`
   const state = issue ? 'mismatch' : mergedCount !== undefined ? 'merged' : count < total ? 'limited' : 'verified'
   const span = range.start_date === range.end_date ? range.start_date : `${range.start_date} 至 ${range.end_date}`
   const note = count < total
@@ -252,8 +301,8 @@ async function finishRange(db: Knex, range: RangeRow, total: number, issue = '',
     state, expected: total, observed: count, issue: issue || note,
   })
   if (range.parent_id && !issue) {
-    await db.raw(`INSERT OR IGNORE INTO backup_seen (range_id, post_id)
-      SELECT ?, post_id FROM backup_seen WHERE range_id = ?`, [range.parent_id, range.id])
+    await db.raw(`INSERT OR IGNORE INTO backup_seen (account_uid, range_id, post_id)
+      SELECT account_uid, ?, post_id FROM backup_seen WHERE range_id = ?`, [range.parent_id, range.id])
   }
   await seen.delete()
   if (!range.parent_id || issue) return issue
@@ -268,7 +317,7 @@ async function finishRange(db: Knex, range: RangeRow, total: number, issue = '',
 }
 
 async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, options: FetchOptions, verifyDaily: boolean) {
-  const { job_id, uid, next_page: page } = range
+  const { job_id, account_uid: uid, next_page: page } = range
   const dates: DateRange = {
     kind: range.kind, startDate: range.start_date, endDate: range.end_date,
     ...rangeBounds(range.start_date, range.end_date),
@@ -278,6 +327,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   const { posts, total } = await fetcher.fetchWorkbenchPage(uid, {
     page, startAt: dates.startAt, endAt: dates.endAt,
   }, options)
+  const checkedAt = Date.now()
   options.assertAccount()
   const unique = new Map<string, TypeMblog>()
   let issue = ''
@@ -296,7 +346,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
 
   const ids = [...unique.keys()]
   const saved = new Map<string, TypeMblog>()
-  for (const row of await db('total_mblog').where({ author_uid: uid }).whereIn('id', ids).select('id', 'raw_json')) {
+  for (const row of await db('total_mblog').where({ account_uid: uid }).whereIn('id', ids).select('id', 'raw_json')) {
     saved.set(row.id, JSON.parse(row.raw_json))
   }
   const rows = [...unique.values()].filter(post => !saved.has(post.id)).map(post => archiveRow(uid, post))
@@ -313,12 +363,18 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
     }
     const archived = ids.map(id => saved.get(id) ?? unique.get(id))
     await registerDetails(trx, job_id, uid, archived)
-    const pending = archived.filter(post => !isComplete(post)).map(post => ({ post_id: post.id }))
+    const pending = archived.filter(post => !isComplete(post)).map(post => ({ account_uid: uid, post_id: post.id }))
     if (pending.length) await trx('pending_detail').insert(pending).onConflict('post_id').ignore()
     const added = await recordPage(trx, range, unique, total)
     if (!issue && added !== unique.size) issue = `第 ${page} 页与之前的页存在重复的微博 ID`
-    await trx('backup_target').where({ job_id, uid }).increment({ pages_committed: 1, added_posts: rows.length })
+    await trx('backup_target').where({ job_id, account_uid: uid }).increment({ pages_committed: 1, added_posts: rows.length })
     const current = trx('backup_range').where({ id: range.id })
+    if (page === 1) {
+      await trx('backup_range_check').insert({ account_uid: uid, range_id: range.id, checked_at: checkedAt })
+        .onConflict('range_id').merge({ checked_at: checkedAt, failure: '' })
+    } else {
+      await trx('backup_range_check').where({ range_id: range.id }).update({ failure: '' })
+    }
     if (issue) {
       await finishRange(trx, range, total, issue)
     } else if (split) {
@@ -359,13 +415,13 @@ async function reuseLongText(db: Knex, post: TypeMblog, options: FetchOptions) {
 }
 
 async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskConfig, fetcher: WorkbenchFetcher, options: FetchOptions) {
-  const { job_id, uid } = target
+  const { job_id, account_uid: uid } = target
   // 仅补详情的任务没有列表阶段。先登记该时段尚未纳入本任务的待补项，再按任务表执行。
   let cursor = ''
   while (true) {
     options.assertAccount()
-    const missing = await detailQuery(db, config).where({ author_uid: uid }).where('post_id', '>', cursor)
-      .whereNotExists(db('backup_detail').select('post_id').where({ job_id, uid })
+    const missing = await detailQuery(db, config).where({ 'total_mblog.account_uid': uid }).where('post_id', '>', cursor)
+      .whereNotExists(db('backup_detail').select('post_id').where({ job_id, account_uid: uid })
         .whereRaw('backup_detail.post_id = pending_detail.post_id'))
       .orderBy('post_id').limit(100).select('post_id', 'raw_json')
     if (!missing.length) break
@@ -374,8 +430,8 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
   }
   cursor = ''
   while (true) {
-    const pending = await detailQuery(db, config).where({ author_uid: uid }).where('post_id', '>', cursor)
-      .whereExists(db('backup_detail').select('post_id').where({ job_id, uid })
+    const pending = await detailQuery(db, config).where({ 'total_mblog.account_uid': uid }).where('post_id', '>', cursor)
+      .whereExists(db('backup_detail').select('post_id').where({ job_id, account_uid: uid })
         .whereRaw('backup_detail.post_id = pending_detail.post_id'))
       .orderBy('post_id').limit(50).select('post_id', 'raw_json')
     if (!pending.length) return
@@ -402,7 +458,7 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
         await recordDetails(trx, job_id, uid, JSON.parse(row.raw_json))
         if (row.complete) {
           await trx('pending_detail').where({ post_id: record.post_id }).delete()
-          await trx('backup_target').where({ job_id, uid }).increment('details_completed')
+          await trx('backup_target').where({ job_id, account_uid: uid }).increment('details_completed')
         }
       })
       if (!row.complete) options.onEvent?.({ event: 'detail_pending', uid, postId: record.post_id })
@@ -413,16 +469,29 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
 
 export async function scanTarget(db: Knex, target: ScanTarget, config: BackupTaskConfig,
   fetcher: WorkbenchFetcher, options: FetchOptions) {
-  const { job_id, uid } = target
-  const key = { job_id, uid }
+  const { job_id, account_uid: uid } = target
+  const key = { job_id, account_uid: uid }
   if (target.stage === 'pending') {
-    const { user } = await fetcher.fetchWorkbenchUser(uid, options)
+    const span = { startDate: config.fetchStartDate, endDate: config.fetchEndDate }
+    // 手动补查由 jobs 直接从 fetch 开始。逐日核对也必须按操作意图重新查微博。
+    const { fresh, cached } = config.verifyDaily
+      ? { fresh: planDailyRanges(span), cached: [] }
+      : await planWithHistory(db, key, span)
+    options.assertAccount()
+    const user = fresh.length || !await db('total_user').where({ account_uid: uid }).first('account_uid')
+      ? (await fetcher.fetchWorkbenchUser(uid, options)).user : undefined
     options.assertAccount()
     await db.transaction(async trx => {
-      await trx('total_user').insert(user).onConflict('author_uid').merge()
-      const span = { startDate: config.fetchStartDate, endDate: config.fetchEndDate }
-      await insertRanges(trx, job_id, uid, config.verifyDaily ? planDailyRanges(span) : planYearRanges(span))
+      if (user) await trx('total_user').insert(user).onConflict('account_uid').merge()
+      await saveHistory(trx, key, cached)
+      await insertRanges(trx, job_id, uid, fresh)
       await trx('backup_target').where(key).update({ stage: 'fetch' })
+      options.assertAccount()
+    })
+    if (cached.length) options.onEvent?.({
+      event: 'ranges_reused', uid, ...span, reusedRanges: cached.length,
+      checkedAt: Math.max(...cached.map(item => item.source.checked_at)),
+      remaining: fresh.map(({ startDate, endDate }) => ({ startDate, endDate })),
     })
   }
   if (target.stage !== 'details') {
@@ -433,7 +502,16 @@ export async function scanTarget(db: Knex, target: ScanTarget, config: BackupTas
         .orderBy('end_date', 'desc').first()
       if (!range) break
       options.assertAccount()
-      await scanPage(db, range, fetcher, options, config.verifyDaily)
+      try {
+        await scanPage(db, range, fetcher, options, config.verifyDaily)
+      } catch (error) {
+        if (!options.signal.aborted && error.code !== 'LOGIN_REQUIRED') {
+          const failure = error.message || '读取微博列表失败'
+          await db('backup_range_check').insert({ account_uid: uid, range_id: range.id, failure })
+            .onConflict('range_id').merge({ failure })
+        }
+        throw error
+      }
     }
     await db('backup_target').where(key).update({ stage: 'details' })
   }

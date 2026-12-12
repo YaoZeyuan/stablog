@@ -1,3 +1,4 @@
+import { prepareArchiveSchema } from './archive-schema.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Knex } from 'knex'
@@ -14,6 +15,7 @@ type BackupJobRow = {
   status: BackupStatus
   phase: 'fetch' | 'html'
   config: string
+  login_uid: string | null
   account_uid: string | null
   error: string
   created_at: number
@@ -38,6 +40,7 @@ type JobOptions = {
   renderHtml: typeof renderBackupHtml
   runtimeDirectory?: string
   schemaSql: string
+  dataDir?: string
   onEvent?(jobId: string, event: { event: string; [key: string]: unknown }): void
   requestIntervalMs?: number
 }
@@ -127,18 +130,9 @@ function fetchProblem(error: { code?: string; reason?: string; httpStatus?: numb
   return `${reason}，已保留进度。可点「排查问题」查看原因`
 }
 
-export async function createJobs({ knex, auth, createFetcher, renderHtml, runtimeDirectory, schemaSql, onEvent,
+export async function createJobs({ knex, auth, createFetcher, renderHtml, runtimeDirectory, schemaSql, dataDir, onEvent,
   requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS }: JobOptions) {
-  await knex.transaction(async database => {
-    for (const sql of schemaSql.split(';').map(sql => sql.trim()).filter(Boolean)) await database.raw(sql)
-    if (!await database.schema.hasColumn('backup_range', 'observed')) {
-      await database.schema.alterTable('backup_range', table => table.integer('observed').notNullable().defaultTo(0))
-      await database.raw(`UPDATE backup_range AS r SET observed = (
-        SELECT coalesce(sum(d.observed), 0) FROM backup_day AS d
-        WHERE d.job_id = r.job_id AND d.uid = r.uid AND d.date BETWEEN r.start_date AND r.end_date
-      ) WHERE r.expected IS NOT NULL`)
-    }
-  })
+  await prepareArchiveSchema(knex, schemaSql, dataDir)
   await knex(JOBS).where({ status: 'running' }).update({ status: 'interrupted', updated_at: Date.now() })
 
   let work: Promise<void> | undefined
@@ -179,7 +173,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
             END
           END AS screen_name
         `))
-        .leftJoin('total_user', 'total_user.author_uid', `${TARGETS}.uid`)
+        .leftJoin('total_user', 'total_user.account_uid', `${TARGETS}.account_uid`)
         .where(`${TARGETS}.job_id`, job.id)
         .orderBy(`${TARGETS}.sequence`),
       database(ARTIFACTS).select('id', 'filename').where({ job_id: job.id }).orderBy('id'),
@@ -187,11 +181,11 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     ])
     return {
       id: job.id, status: job.status, phase: job.phase, config,
-      accountUid: job.account_uid, error: job.error, createdAt: job.created_at, updatedAt: job.updated_at,
+      accountUid: job.account_uid, loginUid: job.login_uid, error: job.error, createdAt: job.created_at, updatedAt: job.updated_at,
       targets: targets.map(target => ({
-        uid: target.uid, screenName: target.screen_name?.trim() || undefined, stage: target.stage,
+        uid: target.account_uid, screenName: target.screen_name?.trim() || undefined, stage: target.stage,
         pagesCommitted: target.pages_committed, addedPosts: target.added_posts,
-        detailsCompleted: target.details_completed, ...progress.target(target.uid),
+        detailsCompleted: target.details_completed, ...progress.target(target.account_uid),
       })),
       artifacts, pendingErrors: progress.pendingErrors,
     }
@@ -205,7 +199,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
 
   async function retryPlan(database: Knex, { jobId, uid, rangeId }: RetryRange) {
     const original = await getJob(jobId, database)
-    const range = await database('backup_range').where({ id: rangeId, job_id: jobId, uid }).first()
+    const range = await database('backup_range').where({ id: rangeId, job_id: jobId, account_uid: uid }).first()
     if (!range) throw new JobError('RANGE_NOT_FOUND', '任务中没有该账号或时段', 404)
     if (!['complete', 'needs_rescan'].includes(original.status)) {
       throw new JobError('JOB_NOT_FINISHED', '任务结束后才能单独重查时段')
@@ -223,7 +217,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         ...config, configList: config.configList.filter(target => target.uid === uid),
         fetchStartDate: range.start_date, fetchEndDate: range.end_date, onlyRetry: false, isSkipFetch: false,
       }),
-      accountUid: original.account_uid, range,
+      loginUid: original.login_uid, range,
     }
   }
 
@@ -231,26 +225,27 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     if (shutdown) throw new JobError('SHUTDOWN', '稳部落服务正在停止')
     const { job, config } = await knex.transaction(async database => {
       const account = auth.status()
-      const { config, accountUid, range } = 'input' in request
-        ? { config: normalizeConfig(request.input), accountUid: account.state === 'authenticated' ? account.uid ?? null : null, range: undefined }
+      const { config, loginUid, range } = 'input' in request
+        ? { config: normalizeConfig(request.input), loginUid: account.state === 'authenticated' ? account.uid ?? null : null, range: undefined }
         : await retryPlan(database, request)
       const now = Date.now()
       const job: BackupJobRow = { id: randomUUID(), status: 'queued', phase: config.isSkipFetch ? 'html' : 'fetch',
-        config: JSON.stringify(config), account_uid: accountUid, error: '', created_at: now, updated_at: now }
+        config: JSON.stringify(config), login_uid: loginUid,
+        account_uid: config.configList.length === 1 ? config.configList[0].uid : null, error: '', created_at: now, updated_at: now }
       await database(JOBS).insert(job)
       const stage = range ? 'fetch' : config.isSkipFetch ? 'complete' : config.onlyRetry ? 'details' : 'pending'
-      await database(TARGETS).insert(config.configList.map(({ uid }, sequence) => ({ job_id: job.id, uid, sequence, stage })))
+      await database(TARGETS).insert(config.configList.map(({ uid }, sequence) => ({ job_id: job.id, account_uid: uid, sequence, stage })))
       if (range) {
         // 原账号的资料已保存，直接从选中时段第一页开始，独立保存断点和导出文件。
-        const { uid, kind, start_date, end_date } = range
-        await database('backup_range').insert({ job_id: job.id, uid, kind, start_date, end_date })
-        await database('backup_range_retry').insert({ range_id: range.id, retry_job_id: job.id })
+        const { account_uid, kind, start_date, end_date } = range
+        await database('backup_range').insert({ job_id: job.id, account_uid, kind, start_date, end_date })
+        await database('backup_range_retry').insert({ account_uid, range_id: range.id, retry_job_id: job.id })
           .onConflict('range_id').merge()
       }
       return { job, config }
     })
     const result = await snapshot(job)
-    onEvent?.(job.id, { event: 'job_created', config, accountUid: job.account_uid, ...('jobId' in request && { retryOf: request }) })
+    onEvent?.(job.id, { event: 'job_created', config, loginUid: job.login_uid, ...('jobId' in request && { retryOf: request }) })
     kick()
     return result
   }
@@ -264,19 +259,19 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     let phase = job.phase
     try {
       const config: BackupTaskConfig = JSON.parse(job.config)
-      onEvent?.(job.id, { event: 'job_started', phase, config, accountUid: job.account_uid })
+      onEvent?.(job.id, { event: 'job_started', phase, config, loginUid: job.login_uid })
       if (job.phase === 'fetch' && !config.isSkipFetch) {
         const verified = await auth.check()
         onEvent?.(job.id, { event: 'login_checked', ...verified })
         signal.throwIfAborted()
         if (verified.state !== 'authenticated' || !verified.uid) throw authFailure(verified.state)
         const uid = String(verified.uid)
-        if (job.account_uid && uid !== job.account_uid) {
+        if (job.login_uid && uid !== job.login_uid) {
           throw new JobError('LOGIN_REQUIRED', '请切回开始备份时使用的微博账号')
         }
-        if (!job.account_uid) {
-          await setJob(job.id, { account_uid: uid })
-          job.account_uid = uid
+        if (!job.login_uid) {
+          await setJob(job.id, { login_uid: uid })
+          job.login_uid = uid
         }
         const fetcher = createFetcher(job.id)
         const targets = await knex(TARGETS).where({ job_id: job.id }).orderBy('sequence')
@@ -284,9 +279,9 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         for (const target of targets) {
           signal.throwIfAborted()
           if (target.stage === 'complete') continue
-          onEvent?.(job.id, { event: 'target_started', uid: target.uid, stage: target.stage })
+          onEvent?.(job.id, { event: 'target_started', uid: target.account_uid, stage: target.stage })
           await scanTarget(knex, target, config, fetcher, options)
-          onEvent?.(job.id, { event: 'target_complete', uid: target.uid })
+          onEvent?.(job.id, { event: 'target_complete', uid: target.account_uid })
         }
       }
       signal.throwIfAborted()
@@ -294,8 +289,8 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       await setJob(job.id, { phase })
       onEvent?.(job.id, { event: 'html_started' })
       const artifacts = await renderHtml({ config, jobId: job.id, signal, runtimeDirectory,
-        onVolumePublished: async ({ id, filename, archivePath }) => {
-          await knex(ARTIFACTS).insert({ job_id: job.id, id, filename, archive_path: archivePath })
+        onVolumePublished: async ({ id, filename, archivePath, accountUid }) => {
+          await knex(ARTIFACTS).insert({ job_id: job.id, account_uid: accountUid ?? id.split('-')[0], id, filename, archive_path: archivePath })
             .onConflict(['job_id', 'id']).merge()
           onEvent?.(job.id, { event: 'volume_saved', id, filename, archivePath })
         },
@@ -320,7 +315,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         status = shutdown ? 'interrupted' : 'paused'
         message = ''
       } else if (error?.code === 'LOGIN_REQUIRED') {
-        if (!(error instanceof JobError) && job.account_uid) auth.requireLogin(job.account_uid)
+        if (!(error instanceof JobError) && job.login_uid) auth.requireLogin(job.login_uid)
         status = 'waiting_login'
         message = error instanceof JobError ? error.message : '微博登录已失效，请登录后继续'
       } else if (NETWORK_ERRORS.has(error?.code)) {
@@ -415,7 +410,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       const current = auth.status()
       if (current.state === 'authenticated' && current.uid) {
         await knex(JOBS).where({ status: 'waiting_login' })
-          .andWhere(query => query.where({ account_uid: String(current.uid) }).orWhereNull('account_uid'))
+          .andWhere(query => query.where({ login_uid: String(current.uid) }).orWhereNull('login_uid'))
           .update({ status: 'queued', updated_at: Date.now() })
       }
       kick()

@@ -7,7 +7,7 @@ async function loadForm() {
   const app = await readFile(new URL('../../dist/workbench/web/app.js', import.meta.url), 'utf8')
   const fields = new Map()
   function field(id) {
-    if (!fields.has(id)) fields.set(id, { dataset: {}, addEventListener() {}, querySelectorAll: () => [] })
+    if (!fields.has(id)) fields.set(id, { dataset: {}, addEventListener(event, handler) { this[event] = handler }, querySelectorAll: () => [] })
     return fields.get(id)
   }
   const start = field('fetch-start')
@@ -246,6 +246,7 @@ function enableMarkup(browser) {
       dataset: {}, children: [], setAttribute(name, value) { this[name] = value },
       addEventListener(event, handler) { this[event] = handler },
       append(...children) { this.children.push(...children) },
+      closest() { return null },
     }
   }
   browser.document.createElement = element
@@ -261,7 +262,7 @@ test('task tables show list differences only after retrieval, keeping incomplete
     longText: { completed: 3, total: 4, failed: 1 }, article: { completed: 2, total: 2, failed: 0 },
   }
   const [labels, values] = browser.progressTable(target, false).children.map(group => group.children[0].children)
-  assert.deepEqual(labels.map(cell => cell.textContent), ['时段完成', '列表页数', '接口报告', '实际取得', '差额', '新增', '长文完成', '文章完成'])
+  assert.deepEqual(labels.map(cell => cell.textContent), ['时段完成', '已读页数', '微博显示', '实际找到', '差额', '新增', '长文完成', '文章完成'])
   assert.deepEqual(values.map(cell => cell.textContent), ['6 / 6', '14', '101', '99', '2', '2', '3 / 4', '2 / 2'])
   assert.equal(values[6].children[0].textContent, '失败 1')
   const running = { ...target, stage: 'fetch', planning: true, rangeStart: '2024-01-01', rangeEnd: '2024-02-29' }
@@ -269,6 +270,13 @@ test('task tables show list differences only after retrieval, keeping incomplete
   assert.match(planning.children[1].textContent, /正在规划日期范围/)
   assert.equal(planning.children[0].children[1].children[0].children[4].textContent, '—')
   assert.equal(browser.progressTable(target, true).children[0].children[0].children.length, 2)
+  const cached = { ...target, reusedRanges: 6, pagesCommitted: 0 }
+  const cells = browser.progressTable(cached, false).children[1].children[0].children
+  assert.deepEqual(cells.slice(1, 5).map(cell => cell.textContent), ['0', '101', '99', '2'])
+  const partial = browser.jobProgress({ ...cached, reportedIncomplete: true }, { targets: [cached], config: {} })
+  assert.deepEqual(partial.children[0].children[1].children[0].children.slice(2, 5).map(c => c.textContent), ['—', '99', '—'])
+  assert.match(partial.children[1].textContent, /微博未单独提供/)
+  assert.equal(partial.children.some(c => c.className === 'count-difference'), false)
 
   const config = { ...browser.taskConfig(), verifyDaily: true }
   const job = { id: 'example', status: 'complete', targets: [target], artifacts: [], config, pendingErrors: 1 }
@@ -293,26 +301,31 @@ test('range rows nest probes above their children and distinguish limited result
     { ...range, id: 2, parentId: 1, kind: 'month', state: 'split' },
     { ...range, id: 3, parentId: 2, kind: 'segment', state: 'limited', pages: 3, issue: '本时段有差额' },
     { ...range, id: 1, parentId: null, kind: 'year', state: 'mismatch', startDate: '2024-01-01' },
-    { ...range, id: 4, parentId: 1, kind: 'month', state: 'verified', startDate: '2024-01-01', endDate: '2024-01-31' },
+    { ...range, id: 4, parentId: 1, kind: 'month', state: 'verified', startDate: '2024-01-01', endDate: '2024-01-31',
+      reused: true, pages: 0, totalPages: 0, checkedAt: Date.parse('2024-03-03T16:30:00Z') },
   ] }
   const rows = browser.rangeEntries(task).children
   assert.deepEqual(rows.slice(0, 3).map(row => row.dataset.depth), ['0', '1', '2'])
-  assert.equal(rows[0].children[0].children[0].textContent, '年探测')
+  assert.equal(rows[0].children[0].children[0].textContent, '2024 年')
+  assert.equal(rows[0].children[0].children[1].textContent, '1 月 1 日至 2 月 29 日')
   assert.equal(rows[0].children.at(-1).children.length, 0)
-  assert.equal(rows[1].children[1].textContent, '1')
-  assert.deepEqual(rows[2].children.slice(1, 5).map(cell => cell.textContent), ['3 / 3', '45', '20', '有差额'])
+  assert.equal(rows[1].children[1].textContent, '已读首批')
+  assert.deepEqual(rows[2].children.slice(1, 5).map(cell => cell.textContent), ['已读 3 / 3 页', '45', '20', '有差额'])
   assert.equal(rows[2].children.at(-1).children[0].textContent, '补查此段')
   assert.equal(rows[3].children[0].className, 'daily-difference')
   assert.equal(rows[4].dataset.key, '4')
+  assert.equal(rows[4].children[1].textContent, '沿用历史结果')
+  assert.equal(rows[4].children[1].children[0].textContent, '2024-03-04 00:30')
   task.expanded.set(2, false)
   assert.deepEqual(browser.rangeEntries(task).children.map(row => row.dataset.key), ['1', '2', '4'])
   task.expanded.set(1, false)
   assert.equal(browser.rangeEntries(task).children.length, 1)
-  const daily = browser.dailyEntries('123', [
-    { date: '2024-02-01', status: 'limited', localCount: 6, observed: 3, expected: 5 },
-    { date: '2024-02-02', status: 'grouped_limited', localCount: 6, observed: 3, expected: null },
-  ]).children
-  assert.deepEqual(daily.map(row => row.children.at(-1).textContent), ['单日有差额', '整段有差额'])
+  const interrupted = browser.rangeEntries({ ...task, ranges: [
+    { ...range, id: 8, parentId: null, kind: 'month', state: 'pending', failure: '请求超时' },
+  ] }).children
+  assert.equal(interrupted[0].dataset.status, 'failed')
+  assert.equal(interrupted[0].children[4].textContent, '抓取失败')
+  assert.equal(interrupted[1].children[0].textContent, '请求超时')
 })
 
 test('detail polling follows the selected account and keeps the same row focused through tree changes', async () => {
@@ -401,22 +414,103 @@ test('a range retry posts once with no body, preserves the original task and ide
   assert.equal(button['aria-disabled'], 'true')
 })
 
-test('daily rows distinguish a confirmed zero from a missing daily total and group repeated range errors', async () => {
-  const { browser } = await loadForm()
+test('annual calendar places leap days Monday-first and separates failures, partial totals and unchecked days', async () => {
+  const { browser, field } = await loadForm()
   enableMarkup(browser)
-  const day = { localCount: 5, observed: 0, expected: null }
-  const issue = '时段总数发生变化'
-  const rows = browser.dailyEntries('123', [
-    { ...day, date: '2024-02-26', status: 'verified', expected: 0 },
-    { ...day, date: '2024-02-27', status: 'grouped' },
-    { ...day, date: '2024-02-28', status: 'mismatch', issue },
-    { ...day, date: '2024-02-29', status: 'mismatch', issue },
-  ]).children
-  const counts = row => row.children.slice(1).map(cell => cell.textContent)
-  assert.deepEqual(counts(rows[0]), ['5', '0', '0', '确认无记录'])
-  assert.deepEqual(counts(rows[1]), ['5', '0', '—', '整段通过'])
-  assert.equal(rows.length, 5)
-  assert.equal(rows[3].children[0].textContent, issue)
+  const calendar = field('year-calendar')
+  calendar.replaceChildren = fragment => { calendar.months = fragment.children }
+  field('daily-year').value = '2024'
+  const task = { uid: '123', jobId: 'backup', daily: true }
+  const counts = { localCount: 5, observed: 0, expected: null }
+  const days = ['verified', 'limited', 'grouped_limited', 'pending', 'mismatch', 'failed', 'grouped'].map((status, i) => ({
+    ...counts, date: '2024-02-' + (23 + i), status,
+  }))
+  days[0].expected = 0
+  days[0].reused = true
+  days[0].checkedAt = Date.parse('2025-05-30T18:00:00Z')
+  days[5].issue = '长文补全失败 1 条'
+  browser.renderCalendar(task, days)
+  assert.equal(calendar.months.length, 12)
+  const february = calendar.months[1].children[1].children
+  assert.deepEqual(february.slice(0, 7).map(item => item.textContent), [...'一二三四五六日'])
+  assert.equal(february[10].textContent, '1')
+  assert.equal(february[10].className, 'outside')
+  assert.equal(february.at(-1).dataset.date, '2024-02-29')
+  assert.equal(task.buttons.size, 7)
+  assert.equal(field('days-done').textContent, '4 天')
+  assert.equal(field('days-pending').textContent, '1 天')
+  assert.equal(field('days-failed').textContent, '2 天')
+  assert.equal(task.selectedDate, '2024-02-27')
+  assert.equal(field('day-detail').dataset.state, 'failed')
+  assert.deepEqual([...task.buttons.values()].map(btn => btn.dataset.state),
+    ['done', 'done', 'done', 'pending', 'failed', 'failed', 'done'])
+  const original = task.buttons.get('2024-02-28')
+  assert.match(original.title, /长文补全失败/)
+  browser.selectDay(task, '2024-02-28')
+  assert.equal(field('day-issue').textContent, days[5].issue)
+  days[5].status = 'verified'
+  days[5].issue = ''
+  browser.renderCalendar(task, days)
+  assert.equal(task.buttons.get('2024-02-28'), original)
+  assert.equal(task.selectedDate, '2024-02-28')
+  assert.equal(original.tabIndex, 0)
+  assert.equal(field('day-issue').hidden, true)
+  assert.equal(field('days-done').textContent, '5 天')
+  browser.selectDay(task, '2024-02-23')
+  assert.match(field('day-counts').textContent, /微博显示 0 条/)
+  assert.match(field('day-source').textContent, /沿用历史结果.*2025-05-31 02:00/)
+  browser.selectDay(task, '2024-02-24')
+  assert.doesNotMatch(field('day-counts').textContent, /微博显示/)
+})
+
+test('year requests ignore late results, preserve keyboard selection and reflect failed detail downloads', async () => {
+  const { browser, field, start } = await loadForm()
+  enableMarkup(browser)
+  const calendar = field('year-calendar')
+  calendar.replaceChildren = () => {}
+  field('daily-dialog').open = true
+  field('daily-dialog').close = () => { field('daily-dialog').open = false }
+  field('notice').scrollIntoView = () => {}
+  start.focus = () => {}
+  const year = field('daily-year')
+  const task = { jobId: 'demo', uid: '456', daily: true }
+  const target = { uid: task.uid, stage: 'details', pagesCommitted: 1, longText: { failed: 0 } }
+  browser.jobs = [{ id: task.jobId, status: 'running', targets: [target] }]
+  browser.task = task
+  new Script('details = task; currentJobs = jobs').runInContext(browser)
+  const old = Promise.withResolvers()
+  const paths = []
+  browser.fetch = async url => {
+    paths.push(url)
+    if (url.endsWith('=2023')) return old.promise
+    const count = { localCount: 6, observed: 3, expected: null, status: 'grouped' }
+    return Response.json({ days: [
+      { ...count, date: '2024-02-29' },
+      { ...count, date: '2024-03-01', status: target.longText.failed ? 'failed' : 'grouped' },
+    ] })
+  }
+  year.value = '2023'
+  const previous = browser.loadDetails()
+  year.value = '2024'
+  await browser.loadDetails()
+  old.resolve(Response.json({ days: [] }))
+  await previous
+  assert.deepEqual(paths, ['/api/jobs/demo/daily/456?year=2023', '/api/jobs/demo/daily/456?year=2024'])
+  const date = task.buttons.get('2024-03-01')
+  date.focus = () => calendar.focusin({ target: date })
+  calendar.keydown({ key: 'ArrowRight', target: task.buttons.get('2024-02-29'), preventDefault() {} })
+  assert.equal(task.selectedDate, '2024-03-01')
+  await browser.loadDetails(true)
+  assert.equal(paths.length, 2)
+  target.longText.failed++
+  await browser.loadDetails(true)
+  assert.equal(paths.length, 3)
+  assert.equal(date.dataset.state, 'failed')
+  assert.equal(task.selectedDate, date.dataset.date)
+  field('fill-day').click()
+  assert.equal(browser.taskConfig().configList[0].uid, '456')
+  assert.equal(browser.taskConfig().fetchStartDate, '2024-03-01')
+  assert.equal(browser.taskConfig().verifyDaily, true)
 })
 
 test('log switching ignores delayed reads and keeps analyses scoped to the selected task', async () => {
@@ -453,6 +547,92 @@ test('log switching ignores delayed reads and keeps analyses scoped to the selec
   await running
   assert.equal(field('analysis-text').textContent, 'service 分析')
   assert.equal(field('analyze-log').disabled, false)
+})
+
+const responseJob = '11111111-1111-4111-8111-111111111111'
+const responseName = '22222222-2222-4222-8222-222222222222.txt'
+
+async function responseViewer() {
+  const { browser, field } = await loadForm()
+  const dialog = field('response-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  const body = field('response-body')
+  body.focus = () => {}
+  body.select = () => { body.selected = true }
+  const scope = field('log-scope')
+  scope.value = responseJob
+  const copied = []
+  browser.navigator = { clipboard: { writeText: async text => copied.push(text) } }
+  return { browser, field, body, dialog, scope, copied }
+}
+
+test('opening the raw reply is scoped, authenticated and preserves large IDs, duplicate keys and untrusted text', async () => {
+  const { browser, field, body, dialog, copied } = await responseViewer()
+  const raw = '{"id":12345678999999999999,"id":2,"t":"</textarea><img src=x>","list":[1.00e-8,"a, b",{}]}\r\n'
+  const requests = []
+  browser.fetch = async (path, options) => {
+    requests.push(path)
+    assert.ok(options.headers.has('x-stablog-session'))
+    assert.equal(options.redirect, 'error')
+    return new Response(raw)
+  }
+  await browser.viewResponse('service', responseName)
+  await browser.viewResponse(responseJob, '../' + responseName)
+  await browser.viewResponse(responseJob, 'events.jsonl')
+  assert.deepEqual(requests, [])
+  await browser.viewResponse(responseJob, responseName)
+  assert.deepEqual(requests, [`/api/diagnostics/${responseJob}/responses/${responseName}`])
+  assert.equal(dialog.open, true)
+  assert.equal(body.value, raw)
+  assert.equal(field('format-response').hidden, false)
+  field('format-response').click()
+  assert.match(body.value, /\n  "id": 12345678999999999999,\n  "id": 2/)
+  assert.match(body.value, /1\.00e-8,\n    "a, b"/)
+  await browser.copyResponseText()
+  assert.deepEqual(copied, [raw])
+  browser.navigator = {}
+  await browser.copyResponseText()
+  assert.equal(body.value, raw)
+  assert.equal(body.selected, true)
+  assert.match(field('response-status').textContent, /手动复制/)
+})
+
+test('single-event reports include the complete unchanged raw reply, support manual copy and work without a body', async () => {
+  const { browser, field, body, copied } = await responseViewer()
+  const raw = '{"uid":12345678999999999999}\r\n'
+  const context = { query: { uid: '123' }, error: { field: 'data.list' }, environment: { platform: 'win32' } }
+  let requests = 0
+  browser.fetch = async () => { requests++; return new Response(raw) }
+  await browser.viewResponse(responseJob, responseName, JSON.stringify(context))
+  assert.deepEqual(JSON.parse(copied[0]), { ...context, rawBody: raw })
+  assert.match(field('response-status').textContent, /已复制排障信息.*微博正文/)
+  assert.equal(field('format-response').hidden, true)
+  browser.navigator = {}
+  await browser.viewResponse(responseJob, '', JSON.stringify(context))
+  assert.equal(requests, 1)
+  assert.equal(body.selected, true)
+  assert.deepEqual(JSON.parse(body.value), { ...context, rawBody: null })
+  assert.match(field('response-status').textContent, /已选中排障信息/)
+})
+
+test('late response reads cannot overwrite another scope or copy anything after the dialog closes', async () => {
+  const { browser, field, body, dialog, scope, copied } = await responseViewer()
+  const previous = Promise.withResolvers()
+  browser.fetch = async path => path.startsWith('/api/log') ? Response.json({ text: 'service' }) : previous.promise
+  const loading = browser.viewResponse(responseJob, responseName, '{}')
+  scope.value = 'service'
+  await browser.selectLog()
+  previous.resolve(new Response('late'))
+  await loading
+  assert.equal(body.value, '')
+  assert.equal(dialog.open, false)
+  assert.deepEqual(copied, [])
+  browser.fetch = async () => Response.json({ error: '文件不存在' }, { status: 404 })
+  await browser.viewResponse('service', responseName)
+  assert.equal(field('response-status').textContent, '文件不存在')
+  assert.equal(field('copy-response').disabled, true)
+  assert.equal(body.hidden, true)
 })
 
 test('developer controls require a specific log and offer manual copying without calling the model', async () => {

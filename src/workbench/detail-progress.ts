@@ -52,7 +52,7 @@ function mergeState(previous: State, current: State) {
 }
 
 async function updateBatch(db: Knex, jobId: string, uid: string, rows: DetailRow[]) {
-  const key = { job_id: jobId, uid }
+  const key = { job_id: jobId, account_uid: uid }
   const ids = [...new Set(rows.map(row => row.post_id))]
   const previous = await db<DetailRow>('backup_detail').where(key).whereIn('post_id', ids)
   const byLayer = new Map(previous.map(row => [`${row.post_id}:${row.depth}`, row]))
@@ -72,12 +72,12 @@ async function updateBatch(db: Knex, jobId: string, uid: string, rows: DetailRow
   // The queue and the counters are part of the same page/detail transaction.
   // Only these posts affect the delta, including a post with several missing fields.
   const updates = [...changed.values()].map(row => ({ ...key, ...row }))
-  await db('backup_detail').insert(updates).onConflict(['job_id', 'uid', 'post_id', 'depth'])
+  await db('backup_detail').insert(updates).onConflict(['job_id', 'account_uid', 'post_id', 'depth'])
     .merge(['long_text', 'article'])
   const before = totals(previous)
   const after = totals(byLayer.values())
   const delta = Object.fromEntries(Object.keys(after).map(column => [column, after[column] - before[column]]))
-  await db('backup_detail_progress').insert(key).onConflict(['job_id', 'uid']).ignore()
+  await db('backup_detail_progress').insert(key).onConflict(['job_id', 'account_uid']).ignore()
   await db('backup_detail_progress').where(key).increment(delta)
 }
 
@@ -105,9 +105,9 @@ export async function recordDetails(db: Knex, jobId: string, uid: string, post: 
 export async function detailProgress(db: Knex, jobId: string) {
   const rows = await db('backup_target AS target')
     .leftJoin('backup_detail_progress AS progress', function () {
-      this.on('progress.job_id', 'target.job_id').andOn('progress.uid', 'target.uid')
+      this.on('progress.job_id', 'target.job_id').andOn('progress.account_uid', 'target.account_uid')
     })
-    .where('target.job_id', jobId).select('target.uid AS target_uid', 'progress.*')
+    .where('target.job_id', jobId).select('target.account_uid AS target_uid', 'progress.*')
   const result = new Map<string, DetailProgress>()
   for (const row of rows) {
     result.set(row.target_uid, {

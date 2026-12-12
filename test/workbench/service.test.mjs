@@ -37,8 +37,8 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const timestamp = 1735689600
   try {
     database.transaction(() => {
-      database.prepare('INSERT INTO total_user (author_uid, raw_json) VALUES (?, ?)').run(user.id, JSON.stringify(user))
-      database.prepare('INSERT INTO total_mblog (id, author_uid, post_publish_at, raw_json) VALUES (?, ?, ?, ?)')
+      database.prepare('INSERT INTO total_user (account_uid, raw_json) VALUES (?, ?)').run(user.id, JSON.stringify(user))
+      database.prepare('INSERT INTO total_mblog (id, account_uid, post_publish_at, raw_json) VALUES (?, ?, ?, ?)')
         .run('4200', user.id, timestamp, JSON.stringify({
           id: '4200', mid: '4200', user, text: '合成微博', created_timestamp_at: timestamp,
         }))

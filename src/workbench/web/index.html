@@ -70,7 +70,7 @@
           </div>
           <div id="daily-option">
             <label class="check"><input type="checkbox" name="verifyDaily" id="verify-daily" aria-describedby="daily-cost"><span>逐日核对</span></label>
-            <p id="daily-cost" class="date-hint">每天单独查询。</p>
+            <p id="daily-cost" class="date-hint">默认沿用已查完的历史记录，从上次查询往前一个月起重查。</p>
           </div>
           <label class="check"><input type="checkbox" name="onlyRetry" id="only-retry"><span>只补抓已记录的失败项</span></label>
         </fieldset>
@@ -187,7 +187,7 @@
         <h2 id="log-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>运行日志</h2>
         <label class="log-switch">开发者模式<input type="checkbox" role="switch" id="developer-mode" aria-describedby="developer-hint" disabled></label>
       </div>
-      <p id="developer-hint" class="log-note">开启后会在本机完整记录后续抓取响应。只有点击「让 DSH 排障」时，才会将日志原文交给 DSH 默认模型分析。</p>
+      <p id="developer-hint" class="log-note">默认记录请求参数和返回摘要，失败时保存返回原文。开启开发者模式后还会保存成功请求的返回原文。</p>
       <div class="log-toolbar">
         <label class="field">
           <span>日志范围</span>
@@ -229,6 +229,19 @@
       <pre id="log" hidden>暂无日志</pre>
     </section>
   </main>
+  <dialog id="response-dialog" aria-labelledby="response-title">
+    <div class="panel-heading">
+      <h2 id="response-title">返回原文</h2>
+      <form method="dialog" class="job-actions">
+        <button type="button" id="format-response" class="secondary" hidden>分行查看</button>
+        <button type="button" id="copy-response" disabled>复制原文</button>
+        <button class="secondary" autofocus>关闭</button>
+      </form>
+    </div>
+    <p id="response-name" class="log-note"></p>
+    <p id="response-status" class="log-note" role="status"></p>
+    <textarea id="response-body" readonly spellcheck="false" aria-labelledby="response-title" hidden></textarea>
+  </dialog>
   <dialog id="daily-dialog" aria-labelledby="daily-title">
     <div class="panel-heading">
       <div><h2 id="daily-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 15h1m3 0h1m3 0h1"/></svg>任务明细</h2><span id="daily-user"></span></div>
@@ -239,8 +252,8 @@
     </div>
     <div class="daily-toolbar">
       <div class="segmented" role="group" aria-label="明细显示方式">
-        <button type="button" id="show-ranges" aria-pressed="true">全部时段</button>
-        <button type="button" id="show-days" aria-pressed="false">每日明细</button>
+        <button type="button" id="show-ranges" aria-pressed="true">抓取进度</button>
+        <button type="button" id="show-days" aria-pressed="false">年度日历</button>
       </div>
       <div id="range-tools">
         <span id="range-count"></span>
@@ -248,24 +261,37 @@
         <button type="button" id="collapse-all" class="text-action">全部收起</button>
       </div>
       <div id="daily-tools" hidden>
-        <button type="button" id="daily-prev" class="secondary">上月</button>
-        <select id="daily-month" aria-label="选择月份"></select>
-        <button type="button" id="daily-next" class="secondary">下月</button>
+        <button type="button" id="daily-prev" class="secondary">上一年</button>
+        <select id="daily-year" aria-label="选择年份"></select>
+        <button type="button" id="daily-next" class="secondary">下一年</button>
       </div>
     </div>
-    <p id="range-hint" class="date-hint"></p>
-    <p id="daily-hint" class="date-hint" hidden>本地含历史备份，本次按 ID 去重。「—」表示暂无单日总数。点击日期可填入任务。</p>
+    <div id="range-hint" class="date-hint">
+      <span id="range-guide"></span>
+      <span id="range-latest"></span>
+    </div>
+    <div id="calendar-legend" hidden>
+      <span data-state="done">已完成 <b id="days-done"></b></span>
+      <span data-state="pending">待抓取 <b id="days-pending"></b></span>
+      <span data-state="failed">失败 <b id="days-failed"></b></span>
+      <span data-state="outside">范围外</span>
+    </div>
     <p id="retry-message" role="status" hidden></p>
     <p id="daily-message" role="status" hidden></p>
     <div id="daily-scroll">
-      <table id="range-table" aria-label="完整任务的抓取时段">
-        <thead><tr><th scope="col">抓取时段</th><th scope="col">页进度</th><th scope="col">接口报告</th><th scope="col">实际取得</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+      <table id="range-table" aria-label="按日期查看抓取进度">
+        <thead><tr><th scope="col">日期范围</th><th scope="col">抓取情况</th><th scope="col">微博显示</th><th scope="col">实际找到</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
         <tbody id="range-rows"></tbody>
       </table>
-      <table id="daily-table" aria-label="按北京时间统计每日微博条数" hidden>
-        <thead><tr><th scope="col">日期</th><th scope="col">本地</th><th scope="col">本次</th><th scope="col">微博</th><th scope="col">状态</th></tr></thead>
-        <tbody id="daily-rows"></tbody>
-      </table>
+      <div id="year-calendar" role="group" aria-label="每日抓取结果，方向键切换日期" hidden></div>
+    </div>
+    <div id="day-detail" hidden>
+      <div aria-live="polite">
+        <div class="day-title"><strong id="day-date"></strong><span id="day-status"></span><span id="day-source"></span></div>
+        <p id="day-counts"></p>
+        <p id="day-issue" hidden></p>
+      </div>
+      <button type="button" id="fill-day" class="secondary">填入抓取日期</button>
     </div>
   </dialog>
   <dialog id="login-check-dialog" aria-labelledby="login-check-heading" aria-describedby="login-check-message">

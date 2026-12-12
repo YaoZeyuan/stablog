@@ -9,6 +9,7 @@ import type { GenerateCustomer } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 
 export interface HtmlArtifact {
+  accountUid: string
   id: string
   filename: string
   archivePath: string
@@ -94,7 +95,7 @@ export async function renderHtml({
           await rm(stagingDirectory, { recursive: true, force: true })
         }
       }
-      const artifact = { id, filename: `${title}.zip`, archivePath }
+      const artifact = { id, accountUid: authorUid, filename: `${title}.zip`, archivePath }
       await onVolumePublished?.(artifact)
       archiveList.push(artifact)
     },

@@ -1,0 +1,299 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import test from 'node:test'
+import { archiveRow } from '../../dist/command/fetch/customer.js'
+import databaseModule from '../../dist/library/knex.js'
+import { createJobs } from '../../dist/workbench/jobs.js'
+import { dailyReport, rangeReport } from '../../dist/workbench/range-scan.js'
+
+const schemaSql = await readFile(new URL('../../dist/command/init.sql', import.meta.url), 'utf8')
+const midnight = day => Date.parse(day + 'T00:00:00+08:00') / 1000
+const task = (fetchStartDate, fetchEndDate = fetchStartDate, uid = '123') => ({
+  configList: [{ uid }], fetchStartDate, fetchEndDate,
+})
+const query = (start, end = start, uid = '123') => ({
+  uid, startAt: midnight(start), endAt: midnight(end) + 86399, page: 1,
+})
+const post = (id, day, seconds = 0) => ({ id, user: { id: '123' }, created_timestamp_at: midnight(day) + seconds })
+const list = (posts = [], total = posts.length) => ({ posts, total })
+
+async function fixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'stablog-range-cache-'))
+  const auth = () => ({ state: 'authenticated', uid: f.login })
+  const f = {
+    login: '888',
+    profiles: [],
+    calls: [],
+    details: [],
+    page: () => list(),
+    complete: post => post,
+    async close() {
+      await f.jobs?.shutdown()
+      await f.db?.destroy()
+    },
+    async open() {
+      await f.close()
+      f.db = databaseModule.createDatabase(join(dir, 'archive.sqlite'))
+      f.jobs = await createJobs({
+        knex: f.db, schemaSql, requestIntervalMs: 0,
+        auth: { status: auth, check: async () => auth(), requireLogin: () => assert.fail('不应触发登录') },
+        createFetcher: () => ({
+          async fetchWorkbenchUser(uid) {
+            f.profiles.push(uid)
+            return { user: { account_uid: uid, raw_json: '{}' } }
+          },
+          async fetchWorkbenchPage(uid, page, options) {
+            f.calls.push({ uid, ...page })
+            return f.page(page, options)
+          },
+          async fetchDetail(uid, record) {
+            f.details.push(record.id)
+            return archiveRow(uid, f.complete(record))
+          },
+        }),
+        renderHtml: async () => [],
+      })
+    },
+    async wait(id, expected = 'complete') {
+      for (let attempt = 0; attempt < 300; attempt++) {
+        const job = await f.db('backup_job').where({ id }).first('status', 'error')
+        if (!['queued', 'running'].includes(job.status)) {
+          assert.equal(job.status, expected, job.error || undefined)
+          return f.jobs.inspect(id)
+        }
+        await delay(10)
+      }
+      assert.fail('任务未按时结束')
+    },
+    async run(config, expected) {
+      const { id } = await f.jobs.create(config)
+      return f.wait(id, expected)
+    },
+    async ranges(job) {
+      return (await rangeReport(f.db, job.id, job.targets[0].uid)).ranges
+    },
+    async setCheckTime(job, checkedAt) {
+      const [range] = await f.ranges(job)
+      assert.equal(await f.db('backup_range_check').where({ range_id: range.id }).update({ checked_at: checkedAt }), 1)
+    },
+  }
+  t.after(async () => {
+    await f.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  await f.open()
+  return f
+}
+
+test('跨重启裁剪已完成大段，3 月 31 日回溯到闰日当天，沿用段不续期且每日只计一次', async t => {
+  const f = await fixture(t)
+  f.page = () => list([
+    post('1', '2024-02-26'), post('2', '2024-02-27'), post('3', '2024-02-28'),
+    post('4', '2024-02-28', 86399), post('5', '2024-02-29'), post('6', '2024-03-01'), post('7', '2024-03-02'),
+  ])
+  const start = Date.now()
+  const first = await f.run(task('2024-02-26', '2024-03-02'))
+  const [source] = await f.ranges(first)
+  assert.ok(source.checkedAt >= start && source.checkedAt <= Date.now())
+  const checkedAt = Date.parse('2024-03-31T12:34:56.789+08:00')
+  await f.setCheckTime(first, checkedAt)
+  await f.open()
+  f.calls.length = 0
+  // 闰日的 5 已不可见，新查到 8。本次只有一条，旧的仍留在本地。
+  f.page = () => list([post('8', '2024-02-29'), post('6', '2024-03-01')])
+  const second = await f.run(task('2024-02-27', '2024-03-01'))
+  assert.deepEqual(f.calls, [query('2024-02-29', '2024-03-01')])
+  assert.partialDeepStrictEqual(second.targets[0], {
+    reusedRanges: 1, reportedIncomplete: true, pagesCommitted: 1, addedPosts: 1, receivedPosts: 5, verifiedPosts: 5,
+  })
+  const cached = (await f.ranges(second)).find(row => row.reused)
+  assert.partialDeepStrictEqual(cached, {
+    startDate: '2024-02-27', endDate: '2024-02-28', checkedAt, pages: 0, expected: null, observed: 3,
+  })
+  const days = []
+  for (const month of ['2024-02', '2024-03']) {
+    days.push(...(await dailyReport(f.db, second.id, '123', month)).days)
+  }
+  assert.deepEqual(days.map(day => [day.date, day.observed, day.localCount]), [
+    ['2024-02-27', 1, 1], ['2024-02-28', 2, 2], ['2024-02-29', 1, 2], ['2024-03-01', 1, 1],
+  ])
+  const yearly = await dailyReport(f.db, second.id, '123', '2024')
+  assert.deepEqual(yearly.days.map(day => Boolean(day.reused)), [true, true, false, false])
+  assert.deepEqual(yearly.days.map(day => day.observed), [1, 2, 1, 1])
+  assert.equal(yearly.days[1].checkedAt, checkedAt)
+  assert.ok(yearly.days[2].checkedAt >= start)
+  await f.open()
+  f.calls.length = 0
+  const third = await f.run(task('2024-02-27', '2024-02-28'))
+  assert.deepEqual(f.calls, [])
+  assert.partialDeepStrictEqual((await f.ranges(third))[0], { checkedAt, reused: true, pages: 0, observed: 3 })
+  assert.partialDeepStrictEqual(third.targets[0], { pagesCommitted: 0, addedPosts: 0, verifiedPosts: 3 })
+})
+
+test('北京时间 4 月 1 日零点查询的空段，复用 2 月 29 日并从 3 月 1 日开始重查', async t => {
+  const f = await fixture(t)
+  const config = task('2024-02-29', '2024-03-02')
+  const first = await f.run(config)
+  const checkedAt = Date.parse('2024-03-31T16:00:00.001Z')
+  await f.setCheckTime(first, checkedAt)
+  f.calls.length = 0
+  const next = await f.run(config)
+  assert.deepEqual(f.calls, [query('2024-03-01', '2024-03-02')])
+  const { ranges, days } = await dailyReport(f.db, next.id, '123', '2024-02')
+  assert.partialDeepStrictEqual(ranges[0], { checkedAt, reused: true, pages: 0, expected: 0, observed: 0 })
+  assert.partialDeepStrictEqual(days[0], { date: '2024-02-29', status: 'verified', expected: 0, observed: 0 })
+})
+
+test('缓存按登录账号和目标账号隔离，逐日核对与单段补查始终访问列表', async t => {
+  const f = await fixture(t)
+  const config = task('2023-11-03', '2023-11-04')
+  const both = query('2023-11-03', '2023-11-04')
+  await f.run(config)
+  await f.run(task('2023-11-03', '2023-11-04', '456'))
+  f.login = '999'
+  await f.run(config)
+  f.login = '888'
+  const reused = await f.run(config)
+  assert.deepEqual(f.calls, [both, { ...both, uid: '456' }, both])
+  assert.equal(reused.targets[0].reusedRanges, 1)
+  const [range] = await f.ranges(reused)
+  f.calls.length = 0
+  const retry = await f.jobs.retryRange(reused.id, '123', range.id)
+  const checked = await f.wait(retry.id)
+  assert.deepEqual(f.calls, [both])
+  assert.equal(checked.targets[0].reusedRanges, 0)
+  f.calls.length = 0
+  const daily = await f.run({ ...config, verifyDaily: true })
+  assert.deepEqual(f.calls.toSorted((a, b) => a.startAt - b.startAt), [query('2023-11-03'), query('2023-11-04')])
+  assert.equal(daily.targets[0].reusedRanges, 0)
+})
+
+test('历史大段中某一天强制核对失败，下次只重查这一天，两侧各沿用一次', async t => {
+  const f = await fixture(t)
+  const config = task('2023-10-31', '2023-11-02')
+  f.page = () => list([post('1', '2023-10-31'), post('2', '2023-11-01'), post('3', '2023-11-02')])
+  await f.run(config)
+  f.page = () => { throw Object.assign(new Error('模拟限流'), { code: 'WEIBO_RATE_LIMITED' }) }
+  await f.run({ ...task('2023-11-01'), verifyDaily: true }, 'waiting_network')
+  f.calls.length = 0
+  f.page = () => list([post('2', '2023-11-01'), post('4', '2023-11-01')])
+  const latest = await f.run(config)
+  assert.deepEqual(f.calls, [query('2023-11-01')])
+  assert.partialDeepStrictEqual(latest.targets[0], { reusedRanges: 2, addedPosts: 1, verifiedPosts: 4 })
+  const { days } = await dailyReport(f.db, latest.id, '123', '2023')
+  assert.deepEqual(days.map(day => [day.observed, Boolean(day.reused)]), [[1, true], [2, false], [1, true]])
+})
+
+test('续抓第二页保留首页的查询时间，翻完后沿用数量差额并清除临时错误', async t => {
+  const f = await fixture(t)
+  const config = task('2024-02-28')
+  f.page = ({ page }) => {
+    if (page === 1) return list([post('1', '2024-02-28')], 51)
+    throw Object.assign(new Error('第二页暂时不可用'), { code: 'WEIBO_UNAVAILABLE' })
+  }
+  const waiting = await f.run(config, 'waiting_network')
+  const checkedAt = Date.parse('2024-03-31T12:00:00+08:00')
+  await f.setCheckTime(waiting, checkedAt)
+  await f.open()
+  f.page = () => list([post('2', '2024-02-28')], 51)
+  await f.jobs.resume(waiting.id)
+  const done = await f.wait(waiting.id)
+  const [source] = await f.ranges(done)
+  assert.equal(source.failure, undefined)
+  assert.partialDeepStrictEqual(source, { checkedAt, state: 'limited', pages: 2, expected: 51, observed: 2 })
+  const next = await f.run(config)
+  assert.deepEqual(f.calls.map(call => call.page), [1, 2, 2])
+  const [cached] = await f.ranges(next)
+  assert.partialDeepStrictEqual(cached, { checkedAt, state: 'limited', reused: true, pages: 0, expected: 51, observed: 2 })
+})
+
+test('请求失败、核对冲突和第二页中断后，新任务不会跳过未完成的列表', { timeout: 15000 }, async t => {
+  const f = await fixture(t)
+  const config = task('2022-11-03')
+  const firstPage = post('1', '2022-11-03')
+  f.page = () => { throw Object.assign(new Error('模拟网络中断'), { code: 'WEIBO_UNAVAILABLE' }) }
+  const failed = await f.run(config, 'waiting_network')
+  const failure = (await f.ranges(failed))[0]
+  assert.ok(failure.failure)
+  assert.equal(failure.checkedAt, undefined)
+  const [day] = (await dailyReport(f.db, failed.id, '123', '2022')).days
+  assert.equal(day.status, 'failed')
+  assert.ok(day.issue.includes(failure.failure))
+  f.page = () => list([firstPage, firstPage])
+  await f.run(config, 'needs_rescan')
+  const secondPage = Promise.withResolvers()
+  f.page = async ({ page }, { signal }) => {
+    if (page === 1) return list([firstPage], 51)
+    secondPage.resolve()
+    await delay(5000, undefined, { signal })
+    assert.fail('第二页应被取消')
+  }
+  const pending = await f.jobs.create(config)
+  await secondPage.promise
+  await f.jobs.shutdown()
+  const interrupted = await f.wait(pending.id, 'interrupted')
+  assert.equal(interrupted.targets[0].pagesCommitted, 1)
+  assert.equal((await dailyReport(f.db, interrupted.id, '123', '2022')).days[0].status, 'pending')
+  await f.open()
+  f.page = () => list([firstPage, post('2', '2022-11-03')])
+  const fresh = await f.run(config)
+  assert.deepEqual(f.calls.map(call => call.page), [1, 1, 1, 2, 1])
+  assert.partialDeepStrictEqual(fresh.targets[0], { reusedRanges: 0, addedPosts: 1, verifiedPosts: 2 })
+})
+
+test('已按月拆分的年份中断后，新任务跳过年度首批，只查询未完成的月份', async t => {
+  const f = await fixture(t)
+  const config = task('2023-01-01', '2023-12-31')
+  f.page = ({ startAt, endAt }) => {
+    if (startAt === midnight('2023-01-01') && endAt === midnight('2024-01-01') - 1) {
+      return list([post('1', '2023-02-01')], 801)
+    }
+    if (startAt === midnight('2023-02-01')) throw Object.assign(new Error('连接中断'), { code: 'WEIBO_UNAVAILABLE' })
+    return list()
+  }
+  await f.run(config, 'waiting_network')
+  f.calls.length = 0
+  f.page = () => list()
+  const next = await f.run(config)
+  assert.equal(next.targets[0].reusedRanges, 10)
+  assert.deepEqual(f.calls, [query('2023-02-01', '2023-02-28'), query('2023-01-01', '2023-01-31')])
+})
+
+test('历史列表已完成但详情未补齐，重启后只请求缺失的全文和文章', async t => {
+  const f = await fixture(t)
+  const config = task('2021-07-08')
+  f.page = () => list([post('1', '2021-07-08'), {
+    ...post('2', '2021-07-08'), isLongText: true, text: '摘要', page_info: { type: 'article' },
+  }])
+  const first = await f.run(config)
+  assert.equal(first.pendingErrors, 1)
+  const [failed] = (await dailyReport(f.db, first.id, '123', '2021')).days
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.localCount, 2)
+  assert.match(failed.issue, /长文/)
+  assert.match(failed.issue, /文章/)
+  await f.open()
+  f.profiles.length = 0
+  f.calls.length = 0
+  f.details.length = 0
+  f.complete = record => ({
+    ...record, longTextLoaded: true, text: '正文', article: { title: '头条文章', content: '全文' },
+  })
+  const next = await f.run(config)
+  assert.deepEqual(f.profiles, [])
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.details, ['2'])
+  assert.equal(next.pendingErrors, 0)
+  const done = { total: 1, completed: 1, failed: 0 }
+  assert.partialDeepStrictEqual(next.targets[0], {
+    reusedRanges: 1, pagesCommitted: 0, detailsCompleted: 1, longText: done, article: done,
+  })
+  assert.deepEqual(await f.db('pending_detail'), [])
+  const record = await f.db('total_mblog').where({ id: '2' }).first()
+  assert.partialDeepStrictEqual(JSON.parse(record.raw_json), { text: '正文', article: { content: '全文' } })
+  assert.equal((await dailyReport(f.db, next.id, '123', '2021')).days[0].status, 'verified')
+  assert.equal((await dailyReport(f.db, first.id, '123', '2021')).days[0].status, 'failed')
+})

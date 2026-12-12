@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createWeiboAuth } from './auth.js'
 import { createArchivePreview } from './archive-preview.js'
 import { createDiagnostics } from './diagnostics.js'
+import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
 import { requestDiagnosis } from './diagnosis-ipc.js'
 import { dailyReport, rangeReport } from './range-scan.js'
 import { renderHtml } from './html.js'
@@ -109,13 +110,13 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
     const logger = require('../library/logger.js').default as typeof import('../library/logger.js').default
     const accounts = require('../model/mblog_user.js').default as typeof import('../model/mblog_user.js').default
     const jobs = await createJobs({
-      knex, auth, runtimeDirectory: directory, requestIntervalMs,
+      knex, auth, dataDir, runtimeDirectory: directory, requestIntervalMs,
       renderHtml: options => logger.forJob(
         (level, message) => diagnostics.record(options.jobId, { event: 'html_log', level, message }),
         () => renderHtml(options),
       ),
       onEvent: diagnostics.record,
-      createFetcher: id => new Fetcher(diagnostics.traceRequest(id, (url, init) => auth.request(url, init))),
+      createFetcher: id => new Fetcher((url, init) => auth.request(url, init), diagnostics.traceRequest(id)),
       schemaSql: await readFile(join(directory, 'command/init.sql'), 'utf8'),
     })
 
@@ -165,7 +166,12 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         const daily = /^\/api\/jobs\/([a-f0-9-]{36})\/daily\/(\d{1,25})$/.exec(path)
         if (method === 'GET' && daily) {
-          return json(response, await dailyReport(knex, daily[1], daily[2], url.searchParams.get('month') || ''))
+          const years = url.searchParams.getAll('year')
+          const months = url.searchParams.getAll('month')
+          if (years.length + months.length !== 1 || (years.length ? years[0].length !== 4 : months[0].length !== 7)) {
+            throw new HttpError(400, '请指定一个年份（YYYY）或月份（YYYY-MM）')
+          }
+          return json(response, await dailyReport(knex, daily[1], daily[2], years[0] ?? months[0]))
         }
         const ranges = /^\/api\/jobs\/([a-f0-9-]{36})\/ranges\/(\d{1,25})(?:\/(\d+)\/retry)?$/.exec(path)
         if (method === 'GET' && ranges && !ranges[3]) {
@@ -190,6 +196,23 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           if (id && !/^(?:service|[a-f0-9-]{36})$/.test(id)) throw new HttpError(400, '无效的任务编号')
           return json(response, { ...await diagnostics.logs(id), dshConnected: Boolean(process.send && process.connected) })
         }
+        const raw = /^\/api\/diagnostics\/(service|[a-f0-9-]{36})\/responses\/([^/]+)$/.exec(path)
+        if (method === 'GET' && raw && responseFilename.test(raw[2])) {
+          const { file, stat } = await openDiagnosticFile(join(dataDir, 'diagnostics', raw[1]), raw[2])
+            .catch(() => { throw new HttpError(404, '没有找到这次请求的返回原文') })
+          try {
+            response.writeHead(200, {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Content-Length': stat.size,
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'Content-Security-Policy': "default-src 'none'; sandbox",
+            })
+            return await pipeline(file.createReadStream({ autoClose: false }), response)
+          } finally {
+            await file.close()
+          }
+        }
         if (method === 'POST' && path === '/api/developer') {
           const enabled = (await readJson(request))?.enabled
           if (typeof enabled !== 'boolean') throw new HttpError(400, '开发者开关必须为布尔值')
@@ -207,7 +230,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         const archive = /^\/api\/archives\/(\d{1,25})(\/preview)?$/.exec(path)
         if (archive && method === 'GET') {
-          const filter = knex('total_mblog').where('author_uid', archive[1])
+          const filter = knex('total_mblog').where('account_uid', archive[1])
           if (archive[2] && url.searchParams.has('ids')) {
             const ids = url.searchParams.get('ids').split(',')
             if (ids.length > 20 || ids.some(id => !/^\d{1,25}$/.test(id))) {

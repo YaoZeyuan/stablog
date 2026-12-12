@@ -81,16 +81,22 @@ export function planDailyRanges(span: DateSpan) {
   })
 }
 
-export function datesInMonth(span: DateSpan, month: string): string[] {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
-    throw Object.assign(new Error('月份必须为 YYYY-MM'), { status: 400 })
+export function datesInPeriod(span: DateSpan, period: string): string[] {
+  if (!/^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/.test(period)) {
+    throw Object.assign(new Error('年份应为 YYYY，月份应为 YYYY-MM'), { status: 400 })
   }
-  const first = month + '-01'
-  const last = dayjs.utc(first).endOf('month').format(dateFormat)
+  const year = period.length === 4
+  const first = year ? period + '-01-01' : period + '-01'
+  const last = year ? period + '-12-31' : dayjs.utc(first).endOf('month').format(dateFormat)
   const startDate = first < span.startDate ? span.startDate : first
   const endDate = last > span.endDate ? span.endDate : last
-  if (startDate > endDate) return []
-  return partition({ startDate, endDate }, 'day').map(day => day.startDate)
+  // 日期字符串只用于枚举日历，按 UTC 零点递增，不受运行机器的夏令时影响。
+  const dates: string[] = []
+  const end = Date.parse(endDate)
+  for (let time = Date.parse(startDate); time <= end; time += 86_400_000) {
+    dates.push(new Date(time).toISOString().slice(0, 10))
+  }
+  return dates
 }
 
 export function splitRange(range: DateRange, verifyDaily = false): DateRange[] {

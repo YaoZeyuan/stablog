@@ -44,8 +44,141 @@ test('event list puts the latest record first and keeps all original data availa
   assert.equal(latest.children[0].children[0].dateTime, time)
   assert.equal(latest.children[0].children[0].textContent, '16:37:42')
   assert.match(summary(api), /searchProfile · UID 123 · 2024-02-29 · 第 2 页 HTTP 200 · 32 ms/)
-  assert.equal(api.children[1].textContent, JSON.stringify(response, null, 2))
+  assert.equal(api.children[2].children[1].textContent, JSON.stringify(response))
   assert.equal(previous.children[1].textContent, old)
+})
+
+const first = '11111111-1111-4111-8111-111111111111'
+const second = '22222222-2222-4222-8222-222222222222'
+const filename = '33333333-3333-4333-8333-333333333333.txt'
+const request = {
+  time, event: 'request', jobId: first, requestId: 'req1', method: 'GET', url: endpoint,
+  headers: { Accept: 'application/json', cookie: 'private', authorization: 'private' },
+}
+const failure = {
+  time, jobId: first, event: 'job_failed', responseFile: filename,
+  error: { field: 'data.list.0.idstr', endpoint: '/ajax/statuses/searchProfile', httpStatus: 200 },
+}
+
+function text(node) {
+  return [node.textContent, ...node.children.map(text)].filter(Boolean).join(' ')
+}
+
+function buttons(details) {
+  return details.children.find(el => el.className === 'job-actions')?.children.filter(el => el.tag === 'button') ?? []
+}
+
+test('older failures use only the nearest compatible response in this job even in the issues filter', () => {
+  const list = container()
+  const logs = events(request, { ...response, jobId: first, requestId: 'req1' },
+    { ...response, jobId: second, requestId: 'req1', url: endpoint.replace('123', '999') }, failure)
+  renderLogEvents(list, logs, true)
+  assert.equal(list.children.length, 1)
+  const row = list.children[0]
+  const details = row.children[1]
+  assert.match(summary(row), /UID 123 · 2024-02-29 · 第 2 页 · data.list.0.idstr/)
+  assert.match(text(details), /GET https:\/\/weibo.com\/ajax\/statuses\/searchProfile/)
+  assert.match(text(details), /上一条响应/)
+  assert.match(text(details), /请求参数 .*uid 123 .*page 2 .*北京时间/)
+  assert.match(text(details), /返回摘要 HTTP 状态码 200 耗时 32 ms/)
+  assert.match(text(details), /异常字段 data.list.0.idstr/)
+  assert.doesNotMatch(text(details), /999/)
+  const [view, copy] = buttons(details)
+  assert.deepEqual(view.dataset, { jobId: first, responseFile: filename })
+  assert.equal(copy.textContent, '复制排障信息')
+  const report = JSON.parse(copy.dataset.report)
+  assert.equal(report.inferredFromPreviousResponse, true)
+  assert.equal(report.query.page, '2')
+  assert.equal(report.requestId, 'req1')
+  assert.equal(report.requestedAt, time)
+  assert.equal(report.method, 'GET')
+  assert.deepEqual(report.headers, { Accept: 'application/json' })
+  assert.equal(row.children[2].children[1].textContent, JSON.stringify(failure))
+  row.open = true
+  renderLogEvents(list, logs + events(saved), false)
+  assert.equal(list.children[1], row)
+  assert.equal(row.open, true)
+  renderLogEvents(list, logs, false, second)
+  assert.equal(list.children.length, 1)
+  assert.match(summary(list.children[0]), /UID 999/)
+})
+
+test('historical evidence is scoped to the original response and included in the copied report', () => {
+  const list = container()
+  const saved = { error: { fieldValue: '-1', recordId: '9007199254740993' }, result: { total: 420, listCount: 50 } }
+  renderLogEvents(list, events({ ...response, jobId: first }, failure), true, first, { [first + '/' + filename]: saved })
+  assert.match(summary(list.children[0]), /data.list.0.idstr = "-1"/)
+  const report = JSON.parse(buttons(list.children[0].children[1])[1].dataset.report)
+  assert.deepEqual(report.result, saved.result)
+  assert.equal(report.error.recordId, saved.error.recordId)
+})
+
+test('an interrupted chain or a different endpoint does not associate a legacy failure', () => {
+  const list = container()
+  for (const extra of [
+    { ...response, jobId: first, url: 'https://weibo.com/other' },
+    { ...response, jobId: first, httpStatus: 500 },
+    { ...saved, jobId: first },
+    { ...request, requestId: 'new' },
+  ]) {
+    renderLogEvents(list, events({ ...response, jobId: first }, extra, failure), true)
+    assert.doesNotMatch(text(list.children[0].children[1]), /账号 · uid|上一条响应/)
+  }
+  renderLogEvents(list, events({ ...response, jobId: second }, failure), true)
+  assert.doesNotMatch(text(list.children[0].children[1]), /账号 · uid|上一条响应/)
+  renderLogEvents(list, events({ ...failure, responseFile: '../' + filename }), true)
+  assert.equal(buttons(list.children[0].children[1]).length, 0)
+})
+
+test('request IDs restore the correct detailed result, repeated params, environment and failure values', () => {
+  const list = container()
+  const unsafe = '<img src=x onerror=alert(1)>'
+  const result = { ok: 0, message: unsafe, format: 'json', bytes: 83, total: 53, listCount: 3 }
+  const error = { ...failure.error, issue: 'expected a string', fieldValue: null, recordId: '12345678999999999999' }
+  const environment = { version: '4', platform: 'win32' }
+  renderLogEvents(list, events(
+    { ...request, query: { page: '6', type: ['a', 'b'], other: unsafe } },
+    { ...response, jobId: first, requestId: 'req1', result },
+    { ...response, jobId: first, requestId: 'req2', url: 'https://weibo.com/other' },
+    { ...failure, requestId: 'req1', error, environment },
+  ), true)
+  assert.equal(list.children.length, 2)
+  assert.match(summary(list.children[0]), /第 6 页 · data.list.0.idstr = null/)
+  const details = list.children[0].children[1]
+  assert.match(text(details), /type a type b/)
+  assert.match(text(details), /expected a string/)
+  assert.match(text(details), /记录 ID 12345678999999999999/)
+  assert.ok(text(details).includes(unsafe))
+  assert.match(summary(list.children[1]), /本页 3 条，共 53 条/)
+  const report = JSON.parse(buttons(details)[1].dataset.report)
+  assert.equal(report.url, endpoint)
+  assert.deepEqual(report.environment, environment)
+  assert.deepEqual(report.result, result)
+  assert.deepEqual(report.error, error)
+  assert.deepEqual(report.query.type, ['a', 'b'])
+  assert.equal(report.query.page, '6')
+  assert.equal(report.inferredFromPreviousResponse, undefined)
+})
+
+test('a request failure with no response can still be copied independently of developer mode', () => {
+  const list = container()
+  renderLogEvents(list, events({ ...request, event: 'request_failed', error: { reason: 'timeout' } }), true)
+  const controls = buttons(list.children[0].children[1])
+  assert.equal(controls.length, 1)
+  assert.equal(controls[0].textContent, '复制排障信息')
+  assert.equal(controls[0].dataset.responseFile, '')
+  assert.equal(JSON.parse(controls[0].dataset.report).error.reason, 'timeout')
+  renderLogEvents(list, events({ event: 'job_failed', error: { endpoint: '/ajax/statuses/searchProfile', reason: 'network' } }), true, first)
+  const scopedCopy = buttons(list.children[0].children[1])[0]
+  assert.equal(scopedCopy.dataset.jobId, first)
+  assert.equal(JSON.parse(scopedCopy.dataset.report).error.reason, 'network')
+})
+
+test('non-JSON responses show the original excerpt as inert text in the result block', () => {
+  const list = container()
+  const preview = '<html><img src="https://bad.invalid/">请求超时</html>'
+  renderLogEvents(list, events({ ...response, result: { format: 'text', preview } }), false)
+  assert.ok(text(list.children[0].children[1]).includes('返回片段 · preview ' + preview))
 })
 
 test('only issues includes status failures, schema errors and count mismatches, excluding cancellation', () => {

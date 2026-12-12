@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
+import { openDiagnosticFile } from './diagnostic-file.js'
 
 const toolName = 'read_stablog_log'
 const timeoutMs = 180_000
@@ -53,20 +52,11 @@ export type DiagnosisContext = {
 
 async function readLog(directory: string, { filename, offset = 0, limit = 16384 }: LogRequest, signal: AbortSignal) {
   signal.throwIfAborted()
-  if (typeof filename !== 'string' || !/^(events\.jsonl|report\.json|[0-9a-f-]{36}\.txt)$/.test(filename)) {
-    throw new Error('只能读取本任务的事件、报告和响应文件')
-  }
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) {
     throw new RangeError('offset 必须是非负整数，limit 必须是正整数')
   }
-  if (!(await lstat(directory)).isDirectory()) throw new Error('任务目录无效')
-  const path = join(directory, filename)
-  const entry = await lstat(path)
-  if (!entry.isFile() || entry.nlink !== 1) throw new Error('日志文件必须是普通文件')
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  const { file, stat } = await openDiagnosticFile(directory, filename)
   try {
-    const stat = await file.stat()
-    if (stat.dev !== entry.dev || stat.ino !== entry.ino || !stat.isFile()) throw new Error('日志文件已被替换')
     if (offset > stat.size) throw new RangeError(`日志文件共 ${stat.size} 字节，offset 超出范围`)
     // 最多额外读取三个字节，保证中文和表情符号不会在两个分块之间截断。
     const chunkSize = Math.min(limit, 65536)
@@ -95,7 +85,7 @@ function setupTools(ctx: AgentContext, directory: string, signal: AbortSignal) {
     parameters: {
       type: 'object',
       properties: {
-        filename: { type: 'string', description: 'events.jsonl、report.json 或事件中 responseFile 指定的文件名' },
+        filename: { type: 'string', description: 'events.jsonl、failures.jsonl、report.json 或事件中 responseFile 指定的文件名' },
         offset: { type: 'integer', description: '起始字节偏移，默认 0' },
         limit: { type: 'integer', description: '本次读取的字节数，默认 16384，最大 65536，自动对齐 UTF-8 字符' },
       },

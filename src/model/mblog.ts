@@ -6,7 +6,7 @@ import DATE_FORMAT from '../constant/date_format'
 
 type TypeMblogRecord = {
   id: string
-  author_uid: string
+  account_uid: string
   raw_json: string
   post_publish_at: number
   is_retweet: number
@@ -39,14 +39,14 @@ type BlogDistributionObj = {
 
 export default class Mblog extends Base {
   static TABLE_NAME = `total_mblog`
-  static TABLE_COLUMN = [`id`, `author_uid`, `post_publish_at`, `is_retweet`, `is_article`, `raw_json`]
+  static TABLE_COLUMN = [`id`, `account_uid`, `post_publish_at`, `is_retweet`, `is_article`, `raw_json`]
 
   // 更新数据库数据
   // static async autoUpdate() {
   //   let recordList = <Array<TypeMblogRecord>>await this.db
   //     .select(this.TABLE_COLUMN)
   //     .from(this.TABLE_NAME)
-  //   // .where('author_uid', '=', '2656274875')
+  //   // .where('account_uid', '=', '2656274875')
   //   console.log("total record count => ", recordList.length)
   //   for (let i = 0; i < recordList.length; i++) {
   //     if (i % 10 === 0) {
@@ -73,7 +73,7 @@ export default class Mblog extends Base {
     let resultList = <Array<any>>await this.db
       .count('*')
       .from(this.TABLE_NAME)
-      .where('author_uid', '=', uid)
+      .where('account_uid', '=', uid)
       .catch((e) => {
         console.log("e =>", e)
         return []
@@ -90,7 +90,7 @@ export default class Mblog extends Base {
     let recordList = <Array<TypeMblogRecord>>await this.db
       .select(this.TABLE_COLUMN)
       .from(this.TABLE_NAME)
-      .where('author_uid', '=', uid)
+      .where('account_uid', '=', uid)
       .andWhere('post_publish_at', '>=', startAt)
       .andWhere('post_publish_at', '<=', endAt)
       .whereIn('is_retweet', retweet_status_in)
@@ -139,7 +139,7 @@ export default class Mblog extends Base {
     let postPublishAtList = <Array<{ post_publish_at: number }>>await this.db
       .select(`post_publish_at`)
       .from(this.TABLE_NAME)
-      .where('author_uid', '=', uid)
+      .where('account_uid', '=', uid)
       .orderBy(`post_publish_at`, 'desc')
       .catch(() => {
         return []

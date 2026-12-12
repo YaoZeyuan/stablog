@@ -26,7 +26,7 @@ async function setup(db) {
         created_at: 1, updated_at: 1,
       })
       await trx('backup_target').insert([uid, '456'].map((target, sequence) => ({
-        job_id: id, uid: target, sequence, stage: 'details',
+        job_id: id, account_uid: target, sequence, stage: 'details',
       })))
     }
   })

@@ -347,6 +347,23 @@ progress::-webkit-progress-value { background: var(--status); border-radius: 8px
 .log-event[data-level="error"] .log-summary { background: var(--error-bg) }
 .log-time, .log-metric { font-size: 12px; color: var(--muted) }
 .log-metric { text-align: right }
+.log-details { padding: 14px 16px; font-size: 13px; overflow-wrap: anywhere }
+.log-details code { color: var(--accent); font: 13px/1.5 "Cascadia Mono", ui-monospace, monospace }
+.log-details small { display: block; font-size: 12px; color: var(--muted); font-weight: 400 }
+.log-details h4 { margin: 12px 0 6px; font-weight: 600 }
+.log-details dl {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 158px), 1fr)); gap: 6px; margin: 0;
+}
+.log-details dl > div { padding: 7px 10px; border-radius: 6px; background: var(--surface); min-width: 0 }
+.log-details .log-wide { grid-column: 1 / -1 }
+.log-details dt { font-size: 12px; color: var(--muted) }
+.log-details dd { margin: 2px 0 0; font-weight: 550; white-space: pre-wrap }
+.log-details dd small { word-break: keep-all; text-wrap: balance }
+.log-details .log-problems dd { color: var(--error) }
+.log-details .job-actions { margin-top: 14px }
+.log-details .job-actions .log-note { margin: 0; font-size: 12px }
+.log-original summary { width: fit-content; color: var(--muted); padding: 0 16px 12px; font-size: 13px }
+.log-original summary:hover { color: var(--accent) }
 .log-payload, #log, #analysis-text {
   margin: 0;
   padding: 14px;
@@ -367,9 +384,17 @@ dialog {
   background: var(--card); color: var(--text); box-shadow: 0 18px 60px #091f1638;
 }
 dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
+#response-dialog { width: min(880px, calc(100% - 24px)); max-width: none; padding: clamp(12px, 3vw, 22px) }
+#response-dialog .panel-heading { margin-bottom: 10px }
+#response-name { font: 12px/1.5 "Cascadia Mono", ui-monospace, monospace }
+#response-body {
+  display: block; width: 100%; height: min(60vh, 660px); resize: none; padding: 12px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.65 "Cascadia Mono", ui-monospace, monospace;
+  background: var(--surface); border-color: var(--line);
+}
 #login-check-message { margin: 12px 0 20px; overflow-wrap: anywhere }
 .dialog-actions { display: flex; justify-content: flex-end }
-#daily-dialog { width: min(800px, calc(100% - 24px)); max-width: none; max-height: min(760px, calc(100% - 24px)) }
+#daily-dialog { width: min(860px, calc(100% - 24px)); max-width: none; max-height: min(800px, calc(100% - 24px)) }
 #daily-dialog[open] { display: flex; flex-direction: column }
 #daily-dialog .panel-heading { flex: none; flex-wrap: nowrap }
 #daily-dialog form { display: flex; flex: none; gap: 6px }
@@ -377,6 +402,9 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
 .daily-toolbar, #range-tools, #daily-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
 .daily-toolbar { justify-content: space-between; margin-bottom: 10px }
 #range-count, #daily-message { color: var(--muted); font-size: 13px }
+#range-count { margin-right: 6px }
+#range-hint { display: flex; flex-wrap: wrap; gap: 3px 12px; justify-content: space-between }
+#range-latest { font-variant-numeric: tabular-nums }
 #daily-tools select { flex: 1; text-align: center }
 #daily-message { margin: 4px 0 }
 #retry-message { margin-bottom: 8px; padding: 7px 10px; font-size: 13px; border-radius: 8px; background: var(--soft); color: var(--accent) }
@@ -384,26 +412,29 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
 #daily-scroll { overflow: auto; overscroll-behavior: contain; overflow-anchor: none; min-height: min(100px, 24vh); border: 1px solid var(--line); border-radius: 10px }
 #daily-dialog table { width: 100%; border-spacing: 0; font-size: 14px; text-align: center }
 #daily-dialog thead th { position: sticky; top: 0; z-index: 1; padding-block: 9px; background: var(--surface); font-weight: 600; color: var(--muted) }
-#daily-dialog tbody :is(th, td) { padding: 6px 3px }
+#daily-dialog tbody :is(th, td) { padding: 9px 3px }
 #daily-dialog tbody tr + tr :is(th, td) { border-top: 1px solid var(--line) }
 #daily-dialog tbody button { padding: 3px 6px; min-height: 28px; color: var(--accent); font-size: 13px; background: var(--soft); border-color: transparent }
 #daily-dialog tbody button:hover { text-decoration: underline }
 #daily-dialog tbody button[aria-disabled="true"] { cursor: default; text-decoration: none; color: var(--muted); background: var(--surface) }
-#daily-dialog :where(#daily-rows td:last-child, .range-status) { color: var(--muted); font-size: 13px }
-#daily-dialog [data-status="verified"] :where(#daily-rows td:last-child, .range-status) { color: var(--accent); font-weight: 600 }
-#daily-dialog [data-status="mismatch"] td, #daily-dialog td.daily-issue { color: var(--error); background: var(--error-bg) }
-#daily-dialog :is([data-status="limited"], [data-status="grouped_limited"]) :where(#daily-rows td:last-child, .range-status), #daily-dialog td.daily-difference {
+#daily-dialog :where(.range-status, .range-method) { color: var(--muted); font-size: 13px }
+.range-method small { display: block; font-size: 12px; text-wrap: balance }
+#daily-dialog [data-status="verified"] .range-status { color: var(--accent); font-weight: 600 }
+#daily-dialog :is([data-status="failed"], [data-status="mismatch"]) :is(th, td), #daily-dialog td.daily-issue { color: var(--error); background: var(--error-bg) }
+#daily-dialog [data-status="limited"] .range-status, #daily-dialog td.daily-difference {
   color: var(--pending); background: var(--pending-bg);
 }
 #daily-dialog :is(td.daily-issue, td.daily-difference) { text-align: left; padding-inline: 10px; overflow-wrap: anywhere }
 #range-table { table-layout: fixed; overflow-wrap: anywhere }
-#range-table thead th:first-child { width: 34%; text-align: left; padding-left: 12px }
+#range-table thead th:first-child { width: 25%; text-align: left; padding-left: 12px }
+#range-table thead th:nth-child(2) { width: 21% }
 #range-table[data-retry="false"] :is(thead th:last-child, .range-actions) { display: none }
 #daily-dialog #range-rows th { text-align: left; padding-left: 12px; font-weight: 400 }
+#range-rows th strong { font-weight: 550 }
 #daily-dialog #range-rows [data-depth="1"] th { padding-left: 26px }
 #daily-dialog #range-rows [data-depth="2"] th { padding-left: 40px }
 #range-rows th span { display: block; font-size: 12px; color: var(--muted); text-wrap: balance }
-#range-rows :is([data-status="split"], [data-status="merged"]) { background: var(--surface) }
+#range-rows :is([data-status="split"], [data-status="merged"]) { background: color-mix(in srgb, var(--surface) 75%, transparent) }
 #range-rows [aria-current="step"] { background: var(--soft) }
 #daily-dialog #range-rows [aria-current="step"] .range-status { color: var(--accent); font-weight: 600 }
 #daily-dialog #range-rows .range-toggle { gap: 7px; min-height: 24px; font-weight: 600; background: transparent; padding: 0 3px }
@@ -415,18 +446,99 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
   #range-count { margin-right: auto }
   #range-table, #range-rows { display: block }
   #range-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
-  #range-rows tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(72px, 1fr); align-items: center }
+  #range-rows tr { display: grid; grid-template-columns: 1.2fr 1fr 1fr minmax(72px, 1fr); align-items: center }
   #range-rows tr + tr:not(.issue-row) { border-top: 1px solid var(--line) }
-  #daily-dialog #range-rows tr :is(th, td) { border: 0 }
+  #daily-dialog #range-rows tr :is(th, td) { border: 0; padding-block: 6px }
+  #range-rows .range-method small { font-size: 11px }
   #range-rows th { grid-column: 1/4 }
   #range-rows .range-actions { grid-column: 4; grid-row: 1 }
   #range-table[data-retry="false"] #range-rows th, #range-rows .issue-row td { grid-column: 1/-1 }
-  #range-rows tr:not(.issue-row) td:not(.range-actions) { grid-row: 2 }
+  #range-rows tr:not(.issue-row) td:not(.range-actions) { grid-row: 2; align-self: stretch }
   #range-rows td::before { display: block; font-size: 12px; color: var(--muted) }
-  #range-rows td:nth-child(2)::before { content: '页进度' }
-  #range-rows td:nth-child(3)::before { content: '接口报告' }
-  #range-rows td:nth-child(4)::before { content: '实际取得' }
+  #range-rows td:nth-child(2)::before { content: '抓取情况' }
+  #range-rows td:nth-child(3)::before { content: '微博显示' }
+  #range-rows td:nth-child(4)::before { content: '实际找到' }
   #range-rows td:nth-child(5)::before { content: '状态' }
+}
+
+/* Annual archive calendar */
+#daily-dialog[data-view="calendar"] {
+  width: min(1030px, calc(100% - 24px));
+  height: min(900px, calc(100% - 24px)); max-height: none;
+}
+#daily-dialog[data-view="calendar"] #daily-scroll { flex: 1; border: 0; border-radius: 0; scrollbar-gutter: stable }
+#calendar-legend {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px;
+  font-size: 12px; color: var(--muted); margin: 0 0 12px;
+}
+#calendar-legend span { display: inline-flex; gap: 5px; align-items: center }
+#calendar-legend span::before { content: ''; width: 11px; height: 11px; border-radius: 3px; background: var(--day-bg) }
+#calendar-legend [data-state="outside"]::before { border: 1px dashed var(--border) }
+#calendar-legend b { font-weight: 600; color: var(--text) }
+#daily-dialog [data-state="done"] {
+  --day-bg: light-dark(#cbebd8, #214937);
+  --day-text: light-dark(#16573d, #c3efd8);
+}
+#daily-dialog [data-state="pending"] {
+  --day-bg: light-dark(#e6eaeb, #344044);
+  --day-text: light-dark(#485659, #d2dde2);
+}
+#daily-dialog [data-state="failed"] {
+  --day-bg: light-dark(#ffd7ce, #663631);
+  --day-text: light-dark(#9c3024, #ffdad2);
+}
+#year-calendar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; padding: 1px }
+.calendar-month { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px }
+.calendar-month h3 { margin-bottom: 3px; font-size: 14px; line-height: 1.3 }
+.calendar-month:has([aria-pressed="true"]) { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)) }
+.month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; font-size: 12px }
+.month-grid .weekday { font-size: 11px; color: var(--muted); padding-bottom: 2px }
+.month-grid .outside { color: color-mix(in srgb, var(--muted) 57%, var(--card)); align-self: center; line-height: 21px }
+#year-calendar .month-grid button {
+  min-width: 0; font-size: 12px; line-height: 1; font-weight: 550;
+  min-height: 21px; padding: 0; border: 0; border-radius: 4px;
+  background: var(--day-bg); color: var(--day-text);
+}
+#year-calendar .month-grid button:hover { box-shadow: inset 0 0 0 1px var(--day-text) }
+#year-calendar button[aria-pressed="true"] { outline: 2px solid var(--day-text); outline-offset: -2px }
+#year-calendar button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; z-index: 1 }
+#day-detail {
+  display: flex; gap: 7px 14px; align-items: center; justify-content: space-between;
+  margin-top: 12px; padding: 10px 13px; background: var(--surface); border-radius: 10px; font-size: 13px;
+}
+.day-title { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 10px }
+.day-title strong { font-size: 14px }
+#day-status { color: var(--day-text); background: var(--day-bg); padding: 1px 7px; font-size: 12px; border-radius: 5px }
+#day-source { color: var(--muted); font-size: 12px }
+#day-counts, #day-issue { margin-top: 3px; color: var(--muted); overflow-wrap: anywhere }
+#day-issue { max-height: 4.7em; overflow: auto; color: var(--pending) }
+#day-detail[data-state="failed"] #day-issue { color: var(--error) }
+#fill-day { flex: none }
+@media (min-width: 950px) and (max-height: 895px) {
+  #daily-dialog[data-view="calendar"] { padding-block: 14px }
+  #daily-dialog[data-view="calendar"] :is(.panel-heading, .daily-toolbar, #calendar-legend) { margin-bottom: 7px }
+  #year-calendar { row-gap: 8px }
+  .calendar-month { padding-block: 6px }
+  .calendar-month h3 { margin-bottom: 1px }
+  .month-grid { row-gap: 1px }
+  #year-calendar .month-grid button, .month-grid .outside {
+    min-height: clamp(17px, calc((100vh - 450px) / 18), 21px); line-height: 1;
+  }
+  #day-detail { margin-top: 8px; padding-block: 7px }
+}
+@media (max-width: 949px) { #year-calendar { grid-template-columns: repeat(3, minmax(0, 1fr)) } }
+@media (max-width: 719px) {
+  #year-calendar { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px }
+  #year-calendar .month-grid button { min-height: 26px }
+  #day-detail { flex-wrap: wrap; margin-top: 8px; padding: 9px }
+  #calendar-legend { gap: 4px 11px; margin-bottom: 8px }
+}
+@media (max-width: 519px) {
+  #year-calendar { grid-template-columns: minmax(0, 1fr) }
+  #year-calendar .month-grid button { min-height: 32px; font-size: 13px }
+  #daily-dialog[data-view="calendar"] #daily-scroll { scrollbar-gutter: auto }
+  #calendar-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  #fill-day { width: 100%; min-height: 30px; padding: 5px }
 }
 @media (max-width: 940px) {
   .workspace { gap: 14px }
