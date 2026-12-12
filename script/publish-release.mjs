@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { prepareChangelog, readRegistry, registry, syncPublishedVersion, versionFile } from './sync-version.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const manifestFile = join(root, 'package.json')
-const registry = 'https://registry.npmjs.org/'
+const changelogFile = join(root, 'changelog.md')
 const requiredArchiveFiles = [
   'cordis.patch.yml',
   'dist/workbench/host.js',
@@ -14,18 +15,6 @@ const requiredArchiveFiles = [
   ...['win32-x64', 'darwin-x64', 'darwin-arm64', 'linux-x64', 'linux-arm64']
     .map(platform => `node_modules/better-sqlite3/prebuilds/${platform}.node`),
 ]
-
-async function readRegistry(name) {
-  const response = await fetch(new URL(encodeURIComponent(name), registry), {
-    headers: { Accept: 'application/vnd.npm.install-v1+json', 'Cache-Control': 'no-cache' },
-    signal: AbortSignal.timeout(15000),
-  })
-  if (response.status === 404) return { versions: {}, tags: {} }
-  if (!response.ok) throw new Error(`npm 官方仓库返回 HTTP ${response.status}`)
-  const data = await response.json()
-  if (!data.versions || !data['dist-tags']) throw new Error('无法读取 npm 官方仓库中的版本和标签')
-  return { versions: data.versions, tags: data['dist-tags'] }
-}
 
 function run(command, args, { capture = false } = {}) {
   const result = spawnSync(command, args, {
@@ -80,7 +69,7 @@ async function verifyRelease(name, version, artifact, tag, preservedTag, previou
       if (preservedTag && current.tags[preservedTag] !== previousTags[preservedTag]) {
         throw new Error(`安装包已上传，npm 的 ${preservedTag} 标签与发布前不同，请核对官方仓库`)
       }
-      return
+      return current
     }
     if (attempt < 4) await delay(1500)
   }
@@ -98,22 +87,33 @@ async function main(args, { commandName, tag, plan, preservedTag }) {
   const release = `${manifest.name}@${version}`
   if (preview) {
     console.log(`${release} → ${registry}（${tag} 标签${alreadyPublished ? '，已发布' : ''}）`)
+    try {
+      prepareChangelog(readFileSync(changelogFile, 'utf8'), version)
+    } catch (error) {
+      console.warn(error.message)
+    }
     return
   }
   if (alreadyPublished) {
     console.log(`${release} 已发布，npm 的 ${tag} 标签已指向该版本`)
+    console.log('如需同步文档站的版本清单，请运行 pnpm run sync-version。')
     return
   }
   if (gitStatus().length) throw new Error(`请先提交待发布的改动，再运行 ${commandName}`)
 
   const head = gitHead()
-  const changed = version !== manifest.version
-  const nextText = JSON.stringify({ ...manifest, version }, null, 2) + '\n'
+  const changelog = readFileSync(changelogFile, 'utf8')
+  const files = [
+    { name: 'package.json', path: manifestFile, previous: previousText,
+      next: version === manifest.version ? previousText : JSON.stringify({ ...manifest, version }, null, 2) + '\n' },
+    { name: 'changelog.md', path: changelogFile, previous: changelog, next: prepareChangelog(changelog, version) },
+  ]
+  const edits = files.filter(file => file.next !== file.previous)
   const [command, ...prefix] = npmCommand()
   const npm = (args, options) => run(command, [...prefix, ...args], options)
   let committed = false
   try {
-    if (changed) writeFileSync(manifestFile, nextText)
+    for (const file of edits) writeFileSync(file.path, file.next)
     npm(['test'])
     const artifact = pack(npm, manifest.name, version)
     const recent = await readRegistry(manifest.name)
@@ -122,21 +122,37 @@ async function main(args, { commandName, tag, plan, preservedTag }) {
       throw new Error(`打包期间 npm 的发布版本发生变化，请重新运行 ${commandName}`)
     }
     const changes = gitStatus()
-    if (gitHead() !== head || (changed ? changes.length !== 1 || changes[0] !== ' M package.json' : changes.length)
-        || readFileSync(manifestFile, 'utf8') !== (changed ? nextText : previousText)) {
+    if (gitHead() !== head || changes.length !== edits.length
+        || edits.some(file => !changes.includes(' M ' + file.name))
+        || files.some(file => readFileSync(file.path, 'utf8') !== file.next)) {
       throw new Error('测试期间工作区发生变化，请核对后重新运行')
     }
-    if (changed) {
-      run('git', ['commit', '--only', '-m', `chore(release): ${release}`, '--', 'package.json'])
+    if (edits.length) {
+      run('git', ['commit', '--only', '-m', `chore(release): ${release}`, '--', ...edits.map(file => file.name)])
       committed = true
     }
+    const releaseHead = gitHead()
     if (gitStatus().length) throw new Error('发布前发现未提交的改动，请核对后重新运行')
     npm(['publish', artifact.path, '--registry', registry, '--tag', tag, '--ignore-scripts'])
-    await verifyRelease(manifest.name, version, artifact, tag, preservedTag, recent.tags)
+    const published = await verifyRelease(manifest.name, version, artifact, tag, preservedTag, recent.tags)
     console.log(`已发布 ${release}，${tag} 标签已更新`)
+    try {
+      const checkWorkspace = () => {
+        if (gitHead() !== releaseHead || gitStatus().length) throw new Error('上传期间工作区发生变化')
+      }
+      checkWorkspace()
+      if (await syncPublishedVersion(published, { beforeWrite: checkWorkspace })) {
+        run('git', ['commit', '--only', '-m', 'docs: 同步文档站的插件版本信息', '--', versionFile])
+        console.log('版本清单已提交。请推送提交并部署文档站，用户才能收到更新提示。')
+      }
+    } catch (error) {
+      throw new Error(`${release} 已成功发布到 npm，但版本同步未完成。${error.message}。请核对变更说明和工作区，运行 pnpm run sync-version 后手动提交清单，无需重新发布 npm。`)
+    }
   } catch (error) {
-    if (changed && !committed && gitHead() === head && readFileSync(manifestFile, 'utf8') === nextText) {
-      writeFileSync(manifestFile, previousText)
+    if (edits.length && !committed && gitHead() === head) {
+      for (const file of edits) {
+        if (existsSync(file.path) && readFileSync(file.path, 'utf8') === file.next) writeFileSync(file.path, file.previous)
+      }
     }
     throw error
   }

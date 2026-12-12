@@ -1,0 +1,542 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import fetchModule from '../../dist/command/fetch/customer.js'
+
+const FetchCustomer = fetchModule.default
+const uid = '1000000001'
+const page = {
+  startAt: Date.parse('2017-02-01T00:00:00+08:00') / 1000,
+  endAt: Date.parse('2017-02-01T23:59:59+08:00') / 1000,
+  page: 1,
+}
+const options = {
+  signal: new AbortController().signal,
+  async beforeRequest() {},
+  assertAccount() {},
+}
+
+function fixture(name) {
+  return JSON.parse(readFileSync(new URL(`../fixtures/weibo/${name}.redacted.json`, import.meta.url), 'utf8'))
+}
+
+test('desktop requests use the chosen interval and normalize profiles, IDs, pictures and nested content', async () => {
+  const calls = []
+  const responses = ['profile-info', 'search-profile', 'longtext-markdown', 'article-current']
+  const client = new FetchCustomer(async (url, init) => {
+    assert.equal(init.signal, options.signal)
+    assert.equal(init.headers['x-requested-with'], 'XMLHttpRequest')
+    if (url.hostname === 'weibo.com') assert.equal(init.headers.referer, `https://weibo.com/u/${uid}`)
+    calls.push(url)
+    return Response.json(fixture(responses.shift()))
+  })
+  const { user } = await client.fetchWorkbenchUser(uid, options)
+  assert.equal(user.account_uid, uid)
+  assert.equal(JSON.parse(user.raw_json).profile_url, `https://weibo.com/u/${uid}`)
+  assert.equal(calls[0].href, `https://weibo.com/ajax/profile/info?uid=${uid}&scene=profile`)
+
+  const { total, posts } = await client.fetchWorkbenchPage(uid, page, options)
+  assert.equal(calls[1].pathname, '/ajax/statuses/searchProfile')
+  assert.deepEqual(Object.fromEntries(calls[1].searchParams), {
+    uid, starttime: String(page.startAt), endtime: String(page.endAt), page: '1', count: '50',
+    hasori: '1', hasret: '1', hastext: '1', haspic: '1', hasvideo: '1', hasmusic: '1',
+  })
+  assert.equal(total, 1)
+  assert.equal(posts[0].id, '4080266096000001')
+  assert.equal(posts[0].created_timestamp_at, Date.parse('2017-02-01T12:34:56+08:00') / 1000)
+  assert.equal(posts[0].pics[0].large.url, 'https://example.invalid/original.jpg')
+  assert.equal(posts[0].user.avatar_hd, 'https://example.invalid/avatar.jpg')
+  assert.equal(posts[0].retweeted_status.page_info.page_pic.url, 'https://example.invalid/article-card.jpg')
+
+  const row = await client.fetchDetail(uid, posts[0], options)
+  assert.equal(row.complete, true)
+  assert.equal(row.is_retweet, 1)
+  assert.equal(row.is_article, 0)
+  assert.equal(row.account_uid, uid)
+  assert.equal(row.post_publish_at, posts[0].created_timestamp_at)
+  const nested = JSON.parse(row.raw_json).retweeted_status
+  assert.match(nested.text, /<h1>Fixture title<\/h1>/)
+  assert.equal(nested.article.title, 'Fixture article')
+  assert.equal(calls[2].href, 'https://weibo.com/ajax/statuses/longtext?id=EtFixture00')
+  assert.equal(calls[3].origin + calls[3].pathname, 'https://card.weibo.com/article/m/aj/detail')
+  assert.equal(calls[3].searchParams.get('id'), '2309404080000000000001')
+})
+
+test('invalid or inconsistent search results cannot become an empty date', async () => {
+  const search = fixture('search-profile')
+  const invalid = [
+    { ok: 0, data: { list: [], total: 0 } },
+    { ok: 1, data: { list: [], total: '9007199254740992' } },
+    { ok: 1, data: { ...search.data, total: 0 } },
+    { ok: 1, data: { list: [{ ...search.data.list[0], created_at: 'Fri Feb 31 12:34:56 +0800 2017' }], total: 1 } },
+  ]
+  for (const body of invalid) {
+    const client = new FetchCustomer(async () => Response.json(body))
+    await assert.rejects(client.fetchWorkbenchPage(uid, page, options), { code: 'WEIBO_UNAVAILABLE' })
+  }
+  const empty = new FetchCustomer(async () => Response.json({ ok: 1, data: { list: [], total: '0' } }))
+  assert.deepEqual(await empty.fetchWorkbenchPage(uid, page, options), { total: 0, posts: [] })
+  const changed = new FetchCustomer(async () => Response.json({ ok: 1, data: { list: [], total: '49' } }))
+  assert.deepEqual(await changed.fetchWorkbenchPage(uid, page, options), { total: 49, posts: [] })
+  assert.deepEqual(await changed.fetchWorkbenchPage(uid, { ...page, page: 2 }, options), { total: 49, posts: [] })
+  const mismatch = new FetchCustomer(async () => Response.json(fixture('profile-info')))
+  await assert.rejects(mismatch.fetchWorkbenchUser('321', options), { code: 'WEIBO_UNAVAILABLE' })
+})
+
+test('search failures identify the endpoint, original response and complete schema path', async () => {
+  const endpoint = '/ajax/statuses/searchProfile'
+  const search = fixture('search-profile')
+  search.data.list[0].pic_infos['fixture-picture'].largest.url = 123
+  const rawBody = JSON.stringify(search, null, 2)
+  const client = new FetchCustomer(async () => new Response(rawBody))
+  await assert.rejects(client.fetchWorkbenchPage(uid, page, options), error => {
+    assert.equal(error.code, 'WEIBO_UNAVAILABLE')
+    assert.equal(error.endpoint, endpoint)
+    assert.equal(error.httpStatus, 200)
+    assert.equal(error.reason, 'schema')
+    assert.equal(error.field, 'data.list.0.pic_infos.fixture-picture.largest.url')
+    assert.equal(error.rawBody, rawBody)
+    assert.equal(error.cause.name, 'ZodError')
+    assert.match(error.cause.stack, /ZodError/)
+    return true
+  })
+  const invalid = new FetchCustomer(async () => new Response('<html>Bad Gateway</html>'))
+  await assert.rejects(invalid.fetchWorkbenchPage(uid, page, options), {
+    code: 'WEIBO_UNAVAILABLE', endpoint, httpStatus: 200, reason: 'invalid_json',
+    rawBody: '<html>Bad Gateway</html>',
+  })
+  const failed = new FetchCustomer(async () => new Response('Service down', { status: 502 }))
+  await assert.rejects(failed.fetchWorkbenchPage(uid, page, options), {
+    code: 'WEIBO_UNAVAILABLE', endpoint, httpStatus: 502, reason: 'http', rawBody: 'Service down',
+  })
+})
+
+test('business errors and transport failures preserve diagnostic context and abort reasons', async () => {
+  const endpoint = '/ajax/profile/info'
+  const rawBody = JSON.stringify({ ok: 0, msg: '访问频繁' })
+  const limited = new FetchCustomer(async () => new Response(rawBody))
+  await assert.rejects(limited.fetchWorkbenchUser(uid, options), {
+    code: 'WEIBO_RATE_LIMITED', endpoint, httpStatus: 200, reason: 'rate_limit', rawBody,
+  })
+  const cause = new TypeError('connection failed')
+  const unavailable = new FetchCustomer(async () => { throw cause })
+  await assert.rejects(unavailable.fetchWorkbenchUser(uid, options), error => {
+    assert.equal(error.endpoint, endpoint)
+    assert.equal(error.reason, 'network')
+    assert.equal(error.cause, cause)
+    return true
+  })
+  const signal = AbortSignal.abort(new Error('paused'))
+  await assert.rejects(unavailable.fetchWorkbenchUser(uid, { ...options, signal }), error => error === signal.reason)
+})
+
+test('rechecking the same date fetches fresh results and tolerates deleted nested posts', async () => {
+  const search = fixture('search-profile')
+  const original = search.data.list[0]
+  original.retweeted_status = { text: '原微博已删除', state: 7, user: null }
+  const client = new FetchCustomer(async () => Response.json(search))
+  const first = await client.fetchWorkbenchPage(uid, page, options)
+  assert.equal(first.posts[0].retweeted_status.text, '原微博已删除')
+  original.idstr = '9012345678901234567'
+  original.mid = Number(original.idstr)
+  const second = await client.fetchWorkbenchPage(uid, page, options)
+  assert.equal(second.posts[0].id, original.idstr)
+  assert.equal(second.posts[0].mid, original.idstr)
+  assert.notEqual(second.posts[0].id, first.posts[0].id)
+})
+
+test('partial detail retries retain completed long text and only refetch the missing legacy article', async () => {
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url)
+    if (calls.length === 1) return Response.json(fixture('longtext-plain'))
+    if (calls.length === 2) return Response.json({ ok: 0 })
+    return Response.json(fixture('article-legacy'))
+  })
+  const post = {
+    id: '4080266096000001', bid: 'EtFixture01', user: { id: uid }, isLongText: true, text: 'summary',
+    page_info: { type: 'article', page_url: 'https://weibo.com/p/1001604080000000000001' },
+  }
+  const partial = await client.fetchDetail(uid, post, options)
+  assert.equal(partial.complete, false)
+  const saved = JSON.parse(partial.raw_json)
+  assert.equal(saved.text, '<p>fixture long text</p>')
+  assert.equal(saved.article, undefined)
+  const repaired = await client.fetchDetail(uid, saved, options)
+  assert.equal(repaired.complete, true)
+  assert.equal(repaired.is_article, 1)
+  assert.equal(JSON.parse(repaired.raw_json).article.content, '<p>Legacy article body</p>')
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].pathname, '/article/aj/articleshow')
+  assert.equal(calls[2].searchParams.get('cid'), '1001604080000000000001')
+})
+
+test('转发与原文指向同一篇已删除的文章，只请求一次并保留两层列表正文', async () => {
+  const id = '1001603714536686389900'
+  const page_info = { type: 'article', object_id: '1022:' + id }
+  const post = { id: '3714903971781919', user: { id: uid }, text: '转发正文', page_info,
+    retweeted_status: { id: '3714858203617936', user: { id: '2' }, text: '分享正文', page_info } }
+  const events = [], calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('cid'))
+    return Response.json({ code: '100010', msg: '原文章已被删除!', data: {} })
+  })
+  const run = input => client.fetchDetail(uid, input, { ...options, onEvent: event => events.push(event) })
+  const row = await run(post)
+  const saved = JSON.parse(row.raw_json)
+  assert.equal(row.complete, true)
+  assert.equal(row.is_article, 0)
+  assert.equal(saved.text, '转发正文')
+  assert.equal(saved.retweeted_status.text, '分享正文')
+  for (const part of [saved, saved.retweeted_status]) {
+    assert.equal(part.articleDeleted, true)
+    assert.equal(part.article, undefined)
+    assert.deepEqual(part.page_info, page_info)
+  }
+  assert.equal((await run(saved)).complete, true)
+  assert.deepEqual(calls, [id])
+  assert.deepEqual(events.map(item => [item.event, item.resourceId]), [['article_deleted', id]])
+})
+
+test('删除标记只作用于对应的文章，其他错误继续报告具体异常字段', async () => {
+  for (const invalid of [
+    { code: '100002', msg: '不是有效的文章对象Id', data: {} },
+    { code: '100010', msg: '服务暂不可用', data: {} },
+    { code: '100000', msg: '原文章已被删除!', data: {} },
+  ]) {
+    const events = [], calls = []
+    const post = { id: '1', user: { id: uid }, text: '转发',
+      page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+      retweeted_status: { id: '2', user: { id: '3' }, text: '分享',
+        page_info: { type: 'article', object_id: '1022:1001603714536686389900' } } }
+    const client = new FetchCustomer(async url => {
+      calls.push(url.pathname)
+      return Response.json(url.searchParams.has('cid') ? invalid : { code: 100010, msg: '原文章已被删除！', data: {} })
+    })
+    const result = await client.fetchDetail(uid, post, { ...options, onEvent: item => events.push(item) })
+    assert.equal(result.complete, false)
+    assert.equal(post.articleDeleted, true)
+    assert.equal(post.retweeted_status.articleDeleted, undefined)
+    assert.deepEqual(events.map(item => item.event), ['article_deleted', 'detail_failed'])
+    assert.equal(events[1].error.field, 'data.title')
+    await client.fetchDetail(uid, JSON.parse(result.raw_json), options)
+    assert.deepEqual(calls, ['/article/m/aj/detail', '/article/aj/articleshow', '/article/aj/articleshow'])
+  }
+})
+
+test('a failed long text does not block either article or the other side of a repost', async () => {
+  for (const failedBid of ['outer', 'inner']) {
+    const calls = []
+    const failures = []
+    let retrying = false
+    const client = new FetchCustomer(async url => {
+      const id = url.searchParams.get('id')
+      if (url.pathname.endsWith('/show')) {
+        calls.push('show')
+        const detail = (bid, idstr) => ({
+          mblogid: bid, idstr,
+          text: bid === failedBid ? '摘要 ...<span class="expand">展开</span>' : '<p>fixture long text</p>',
+        })
+        return Response.json({ ok: 1, ...detail('outer', '123'), retweeted_status: detail('inner', '456') })
+      }
+      calls.push(id)
+      if (id === failedBid && !retrying) return Response.json({ ok: 0 })
+      return Response.json(fixture(url.pathname.endsWith('/longtext') ? 'longtext-plain' : 'article-current'))
+    })
+    const post = {
+      id: '123', bid: 'outer', user: { id: uid }, isLongText: true, text: '转发摘要',
+      page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+      retweeted_status: {
+        id: '456', bid: 'inner', user: { id: '4567' }, isLongText: true, text: '原文摘要',
+        page_info: { type: 'article', object_id: '1022:2309404080000000000002' },
+      },
+    }
+    const first = await client.fetchDetail(uid, post, { ...options, onEvent: event => failures.push(event) })
+    assert.equal(first.complete, false)
+    const saved = JSON.parse(first.raw_json)
+    assert.equal(saved.article.title, 'Fixture article')
+    assert.equal(saved.retweeted_status.article.title, 'Fixture article')
+    assert.equal(saved.text, failedBid === 'outer' ? '转发摘要' : '<p>fixture long text</p>')
+    assert.equal(saved.retweeted_status.text, failedBid === 'inner' ? '原文摘要' : '<p>fixture long text</p>')
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].event, 'detail_failed')
+    assert.equal(failures[0].postId, post.id)
+    assert.equal(failures[0].detailPostId, failedBid === 'outer' ? '123' : '456')
+    assert.equal(failures[0].detailType, 'longtext')
+    assert.equal(failures[0].resourceId, failedBid)
+    assert.equal(failures[0].error.code, 'WEIBO_UNAVAILABLE')
+    assert.deepEqual(calls, ['show', ...(failedBid === 'outer' ? ['outer'] : []), '2309404080000000000001',
+      ...(failedBid === 'inner' ? ['inner'] : []), '2309404080000000000002'])
+    calls.length = 0
+    retrying = true
+    const repaired = await client.fetchDetail(uid, saved, options)
+    assert.equal(repaired.complete, true)
+    assert.deepEqual(calls, [failedBid])
+  }
+})
+
+test('新浪博客、36 氪及带数字 id 的站外卡片保留原文，不占用请求间隔或记为失败', async () => {
+  const external = (prefix, url) => ({
+    type: 'article', object_type: 'article', object_id: prefix + ':0123456789abcdef0123456789abcdef',
+    page_url: 'sinaweibo://browser?url=' + encodeURIComponent(url) + '&share_menu=1',
+  })
+  const blog = external('1017', 'http://blog.sina.com.cn/s/blog_example.html?ref=weibocard')
+  const news = external('1005001', 'http://www.36kr.com/p/123456.html')
+  const direct = { type: 'article', page_url: 'https://example.invalid/story?id=2309404080000000000001' }
+  const post = { id: '123', user: { id: uid }, text: '博文分享 http://t.cn/example' }
+  const client = new FetchCustomer(async () => assert.fail('站外文章不应触发请求'))
+  for (const entry of [
+    { ...post, page_info: blog },
+    { ...post, page_info: news, retweeted_status: { id: '456', user: { id: '2' }, text: '原博', page_info: news } },
+    { ...post, page_info: direct },
+  ]) {
+    const original = structuredClone(entry)
+    const events = []
+    assert.equal(fetchModule.isComplete(entry), true)
+    const row = await client.fetchDetail(uid, entry, {
+      ...options, beforeRequest: async () => assert.fail('站外文章不应占用请求间隔'), onEvent: event => events.push(event),
+    })
+    assert.equal(row.complete, true)
+    assert.equal(row.is_article, 0)
+    assert.deepEqual(JSON.parse(row.raw_json), original)
+    assert.ok(!events.some(event => event.event === 'detail_failed'))
+  }
+})
+
+test('分享卡、普通微博页和冒充微博域名的链接不会触发文章请求', async () => {
+  const id = '2309773944913816403174'
+  const object_id = '1022:' + id
+  const canvas = 'sinaweibo://wbcanvas?object_id=' + object_id
+  const share = {
+    id: '1', user: { id: uid }, text: '分享 http://t.cn/example',
+    url_struct: [{ ori_url: canvas, long_url: 'http://www.guokr.com/article/437086/' }],
+  }
+  const client = new FetchCustomer(async () => assert.fail('不应调用文章接口'))
+  for (const page_url of [
+    canvas, undefined, 'https://t.cn/example', 'https://weibo.com/p/' + id,
+    'https://weibo.com/u/' + id, 'https://weibo.com/other?id=' + id,
+    'https://weibo.com.example.org/ttarticle/p/show?id=' + id,
+    'https://card.weibo.com@other.example/article/m/show/id/' + id,
+    'https://other.weibo.com/ttarticle/p/show?id=' + id,
+    'sinaweibo://articlebrowser?object_id=' + object_id + '&url=' + encodeURIComponent('https://other.example/?id=' + id),
+  ]) {
+    const post = { ...share, page_info: { type: 'article', object_id, page_url, media_info: { url: 'http://weibo.com/p/' + id } } }
+    assert.ok(fetchModule.isComplete(post), page_url)
+    const row = await client.fetchDetail(uid, post, {
+      ...options, beforeRequest: async () => assert.fail('不应占用请求间隔'), onEvent: () => assert.fail('不应记为失败'),
+    })
+    assert.equal(row.is_article, 0)
+    assert.equal(row.raw_json, JSON.stringify(post))
+  }
+})
+
+test('只解析微博文章入口的 ID，支持原生深链、旧版链接和带站外来源的微博副本', async () => {
+  const id = '2309634901660635038339'
+  const article = 'https://weibo.com/ttarticle/x/m/show#/id=' + id + '&_wb_client_=1'
+  const scheme = 'sinaweibo://articlebrowser?object_id=1022%3A' + id + '&url=' + encodeURIComponent(article)
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push([url.hostname, url.searchParams.get('id')])
+    return Response.json(fixture('article-current'))
+  })
+  for (const page_url of [
+    scheme, 'https://m.weibo.cn/feature/applink?scheme=' + encodeURIComponent(scheme),
+    'sinaweibo://articlebrowser?object_id=1022%3A' + id,
+    'https://www.weibo.com/ttarticle/p/show?id=' + id,
+    '//weibo.com/ttarticle/x/m/show/id/' + id,
+    'https://card.weibo.com/article/m/show/id/' + id,
+    'https://card.weibo.com/article/h5/s#cid=' + id,
+    'https://media.weibo.cn/article?object_id=1022%3A' + id,
+  ]) {
+    const post = { id: '1', user: { id: uid }, text: '转发',
+      url_struct: [{ page_id: id, long_url: 'https://mp.weixin.qq.com/s/example' }],
+      retweeted_status: { id: '2', user: { id: '2' }, text: '分享', page_info: { type: 'article', page_id: id, page_url } } }
+    const row = await client.fetchDetail(uid, post, options)
+    assert.equal(row.complete, true)
+    assert.deepEqual(calls.splice(0), [['card.weibo.com', id]], page_url)
+    assert.equal(post.retweeted_status.article.title, 'Fixture article')
+  }
+})
+
+test('转发时仅从外层链接中选择与原博卡片匹配的长地址', async () => {
+  const id = '2309404080000000000001'
+  const object_id = '1022:' + id
+  const page_url = 'sinaweibo://wbcanvas?object_id=' + object_id
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json(fixture('article-current'))
+  })
+  for (const match of [{ actionlog: { oid: object_id } }, { ori_url: page_url }, { page_id: id }]) {
+    const post = { id: '1', user: { id: uid }, text: '转发',
+      url_struct: [
+        { page_id: '9999', long_url: 'https://example.org/story' },
+        { ...match, long_url: 'https://weibo.com/ttarticle/p/show?id=' + id },
+      ],
+      retweeted_status: { id: '2', user: { id: '2' }, text: '分享',
+        page_info: { type: 'article', page_id: id, object_id, page_url } } }
+    await client.fetchDetail(uid, post, options)
+    assert.deepEqual(calls.splice(0), [id])
+    assert.equal(post.retweeted_status.article.title, 'Fixture article')
+  }
+})
+
+test('转发层有外链时仍补全微博长文和原博中的微博文章', async () => {
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json(fixture(url.pathname.endsWith('/longtext') ? 'longtext-plain' : 'article-current'))
+  })
+  const post = {
+    id: '123', bid: 'outer', user: { id: uid }, text: '摘要', isLongText: true,
+    page_info: { type: 'article', page_url: 'https://example.invalid/share' },
+    retweeted_status: {
+      id: '456', user: { id: '2' }, text: '微博文章',
+      page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+    },
+  }
+  assert.equal(fetchModule.isComplete(post), false)
+  const row = await client.fetchDetail(uid, post, options)
+  const saved = JSON.parse(row.raw_json)
+  assert.deepEqual(calls, ['outer', '2309404080000000000001'])
+  assert.equal(saved.text, '<p>fixture long text</p>')
+  assert.equal(saved.retweeted_status.article.title, 'Fixture article')
+  assert.equal(fetchModule.isComplete(saved), true)
+  assert.equal(row.complete, true)
+})
+
+test('无法解析 ID 的微博文章仍保留失败记录', async () => {
+  const post = {
+    id: '123', user: { id: uid }, text: '微博文章',
+    page_info: { type: 'article', object_id: '1022:unknown', page_url: 'https://card.weibo.com/article/m/show/id/unknown' },
+  }
+  const client = new FetchCustomer(async () => assert.fail('缺少有效文章 ID 时不应发送请求'))
+  const events = []
+  assert.equal(fetchModule.isComplete(post), false)
+  const row = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+  assert.equal(row.complete, false)
+  assert.equal(events[0].event, 'detail_failed')
+  assert.equal(events[0].detailType, 'article')
+  assert.equal(events[0].error.reason, 'invalid_input')
+})
+
+test('article responses accept string success codes but reject other codes', async () => {
+  for (const code of ['100000', '100001']) {
+    const client = new FetchCustomer(async () => Response.json({ ...fixture('article-current'), code }))
+    const post = { id: '1', user: { id: uid }, text: '文章', page_info: { type: 'article', object_id: '1022:2309404080000000000001' } }
+    const row = await client.fetchDetail(uid, post, options)
+    assert.equal(row.complete, code === '100000')
+    assert.equal(row.is_article, Number(code === '100000'))
+  }
+})
+
+test('after an article failure a nested rate limit still interrupts the backup', async () => {
+  const calls = []
+  const events = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.pathname)
+    return Response.json(calls.length === 1 ? { ok: 0 } : { ok: 0, msg: '访问频繁' })
+  })
+  const post = {
+    id: '123', user: { id: uid }, text: '分享文章',
+    page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+    retweeted_status: { id: '456', bid: 'original', user: { id: '4567' }, isLongText: true, text: '原文摘要' },
+  }
+  await assert.rejects(client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) }),
+    { code: 'WEIBO_RATE_LIMITED' })
+  assert.deepEqual(calls, ['/article/m/aj/detail', '/ajax/statuses/longtext'])
+  assert.equal(events.length, 1)
+  assert.equal(events[0].detailType, 'article')
+  assert.equal(events[0].resourceId, '2309404080000000000001')
+})
+
+test('成功但空的全文响应保留列表摘要，原博和转发都不再补抓或显示展开按钮', async () => {
+  const { default: View } = (await import('../../dist/view/weibo.js')).default
+  const { archiveSearchText } = await import('../../dist/library/archive-search-text.js')
+  for (const quoted of [false, true]) {
+    const events = []
+    let requests = 0
+    const client = new FetchCustomer(async () => {
+      requests++
+      return Response.json({ ok: 1, data: {} })
+    })
+    const target = { id: '123', bid: 'ABC', user: { id: uid, screen_name: '甲' }, isLongText: true,
+      isMarkdown: true, text: '可见的摘要 ...<span class="expand">展开</span>', created_timestamp_at: 1 }
+    const post = quoted ? { ...target, id: '456', bid: 'DEF', text: '转发', isMarkdown: false,
+      isLongText: false, retweeted_status: target } : target
+    const first = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+    assert.equal(first.complete, true)
+    assert.deepEqual(events.map(event => event.event), ['longtext_unavailable'])
+    const saved = JSON.parse(first.raw_json)
+    assert.equal((saved.retweeted_status ?? saved).longTextLoaded, false)
+    assert.equal((await client.fetchDetail(uid, saved, options)).complete, true)
+    assert.equal(requests, 1)
+    const html = View.render([saved])
+    assert.match(html, /可见的摘要/)
+    assert.doesNotMatch(html, /展开|全文待补全/)
+    assert.equal(archiveSearchText(saved)[quoted ? 'quote' : 'body'], '可见的摘要 ...')
+  }
+})
+
+test('其他异常全文响应仍可重试', async () => {
+  for (const body of [{ ok: 0, data: {} }, { ok: 1 }, { ok: 1, data: null }, { ok: 1, data: [] },
+    { ok: 1, data: { unknown: true } }, { ok: 1, data: { longTextContent: '' } }]) {
+    const client = new FetchCustomer(async () => Response.json(body))
+    const post = { id: '123', bid: 'ABC', user: { id: uid }, isLongText: true, text: '摘要' }
+    const events = []
+    const result = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+    assert.equal(result.complete, false)
+    assert.equal(events[0].event, 'detail_failed')
+  }
+})
+
+test('only the structured expand control requests a missing long text, including incorrect flags', async () => {
+  const text = '内容 ...<span class="expand">展开</span>'
+  const post = { id: '1', bid: 'One', user: { id: uid }, text, isLongText: false, longTextLoaded: true }
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json({ ok: 1, data: { longTextContent: calls.length === 1 ? text : '正文中写着展开' } })
+  })
+  assert.equal((await client.fetchDetail(uid, post, options)).complete, false)
+  assert.equal((await client.fetchDetail(uid, post, options)).complete, true)
+  assert.equal(post.text, '正文中写着展开')
+  await client.fetchDetail(uid, { ...post, text: '接下来展开', longTextLoaded: false }, options)
+  assert.deepEqual(calls, ['One', 'One'])
+})
+
+test('unrelated quoted ID in show falls back to the exact missing long text only', async () => {
+  const post = {
+    id: '100', bid: 'Outer', user: { id: uid }, text: '摘要', isLongText: true,
+    retweeted_status: { id: '101', bid: 'Inner', user: { id: '2' }, text: '原文摘要', isLongText: true },
+  }
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.pathname + ':' + url.searchParams.get('id'))
+    if (calls.length === 1) return Response.json({
+      ok: 1, idstr: post.id, mblogid: post.bid, text: '转发全文',
+      retweeted_status: { idstr: '102', mblogid: 'Inner', text: '别的微博' },
+    })
+    return Response.json(fixture('longtext-plain'))
+  })
+  const result = await client.fetchDetail(uid, post, options)
+  assert.equal(result.complete, true)
+  assert.equal(post.text, '转发全文')
+  assert.equal(post.retweeted_status.text, '<p>fixture long text</p>')
+  assert.deepEqual(calls, ['/ajax/statuses/show:Outer', '/ajax/statuses/longtext:Inner'])
+})
+
+test('login expiry, rate limits and cancellation interrupt detail requests', async () => {
+  const post = { id: '123', bid: 'EtFixture01', user: { id: uid }, isLongText: true }
+  for (const [msg, code] of [['请重新登录', 'LOGIN_REQUIRED'], ['访问频繁', 'WEIBO_RATE_LIMITED']]) {
+    const client = new FetchCustomer(async () => Response.json({ ok: 0, msg }))
+    await assert.rejects(client.fetchDetail(uid, post, options), { code })
+  }
+  const controller = new AbortController()
+  const client = new FetchCustomer(async () => {
+    controller.abort()
+    return Response.json(fixture('longtext-plain'))
+  })
+  await assert.rejects(client.fetchDetail(uid, post, { ...options, signal: controller.signal }),
+    { name: 'AbortError' })
+})

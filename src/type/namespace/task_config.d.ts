@@ -17,18 +17,12 @@ declare namespace TaskConfig {
      * 是否启用自动配置(自动配置会将用户配置的起止时间等参数还原, 默认启用)
      */
     enableAutoConfig: boolean
-    /**
-     * 微博排序方式: 按发布事件升序排列, 按发布时间降序排列
-     */
+    /** 整本书按发布时间排序，日期、正文和分卷使用相同方向。 */
     postAtOrderBy: 'desc' | 'asc'
-    /**
-     * 开始抓取的页码数, 默认为0(方便抓取区间数据)
-     */
-    fetchStartAtPageNo: number
-    /**
-     * 结束抓取的页码数, 默认为10000(方便抓取区间数据)
-     */
-    fetchEndAtPageNo: number
+    /** 北京时间 YYYY-MM-DD，包含起止当天。 */
+    fetchStartDate: string
+    fetchEndDate: string
+    verifyDaily: boolean
     /**
      * 输出微博时间段-开始时间(毫秒)
      */
@@ -36,15 +30,27 @@ declare namespace TaskConfig {
     /**
      * 输出微博时间段-结束时间(毫秒)
      */
-    outputEndAtMs: number
+    outputEndAtMs?: number
     /**
      * 是否只进行重抓
      */
     onlyRetry: boolean
+    /** 从任务卡补抓时由服务端填写，限定到该任务已登记的微博。 */
+    retryDetailOf?: string
     /**
      * 是否跳过备份阶段
      */
     isSkipFetch: boolean
+    /** 默认只导出 PDF，至少选择一种格式。 */
+    exportPdf: boolean
+    /** 保存不含图片和视频的 Markdown 纯文本。 */
+    exportMarkdown: boolean
+    /** 另外保存可离线浏览的 HTML 压缩包。 */
+    exportHtml: boolean
+    /** PDF 每卷的文件大小上限，十进制 MB。 */
+    pdfVolumeSizeMb?: number
+    /** 留空时 PDF 不按条数拆分。 */
+    pdfVolumePostCount?: number
     /**
      * 是否只看微博文章(微博文章一定是原创, 转发微博不算原创)
      */
@@ -56,9 +62,9 @@ declare namespace TaskConfig {
     /**
      * 电子书分卷依据
      */
-    volumeSplitBy: 'single' | 'year' | 'month' | 'count'
+    volumeSplitBy: 'single' | 'year'
     /**
-     * 若按单本电子书内微博总数进行分卷, 单卷最大微博数
+     * HTML 每卷最多包含的微博条数，独立于 PDF。
      */
     volumeSplitCount: number
   }

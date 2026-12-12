@@ -1,7 +1,7 @@
 {
   "name": "stablog-4-weibo",
   "version": "4.0.0",
-  "description": "稳部落 · 在 DSH 中备份微博并生成 HTML 电子书",
+  "description": "稳部落 · 在 DSH 中备份微博，导出 PDF 或 HTML 电子书",
   "repository": {
     "type": "git",
     "url": "https://github.com/YaoZeyuan/stablog"
@@ -35,31 +35,37 @@
   },
   "scripts": {
     "build": "node script/build.cjs",
+    "dev": "node script/dev.mjs",
     "docs:dev": "pnpm --dir website run dev",
     "docs:build": "pnpm --dir website run build",
     "docs:preview": "pnpm --dir website run preview",
     "test": "npm run build && node --test test/workbench/*.test.mjs",
     "prepack": "npm run build",
     "publish-beta": "node script/publish-beta.mjs",
-    "publish-prod": "node script/publish-prod.mjs"
+    "publish-prod": "node script/publish-prod.mjs",
+    "sync-version": "node script/sync-version.mjs"
   },
   "dependencies": {
+    "@streamparser/json": "0.0.26",
     "archiver": "^3.0.0",
-    "axios": "^1.7.7",
     "better-sqlite3": "13.2.0",
     "dayjs": "^1.11.13",
     "json5": "^2.1.0",
     "knex": "^2.2.0",
     "lodash": "^4.17.5",
+    "marked": "18.0.0",
     "parse5": "7.3.0",
+    "pdf-lib": "1.17.1",
     "playwright": "1.61.1",
-    "query-string": "^6.4.2",
     "react": "^16.7.0",
     "react-dom": "^16.7.0",
-    "shelljs": "^0.8.5"
+    "semver": "^7.8.6",
+    "shelljs": "^0.8.5",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.0",
+    "@types/semver": "^7.8.0",
     "typescript": "^5.6.3"
   }
 }

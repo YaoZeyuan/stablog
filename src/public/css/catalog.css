@@ -1,0 +1,127 @@
+* { box-sizing: border-box }
+body {
+  --ink: #20342f;
+  --muted: #61716b;
+  --green: #176a50;
+  --mint: #e4f3ea;
+  --line: #dce6e0;
+  --paper: #f5f7f4;
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+main { width: min(1140px, 94%); margin: 0 auto; padding: 38px 0 64px }
+.single { max-width: 610px }
+.compact { max-width: 850px }
+h1, h2, h3, p { margin: 0 }
+a { text-decoration: none; color: var(--green) }
+a:focus-visible { outline: 3px solid #cd792e; outline-offset: 2px }
+header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 24px;
+  padding-bottom: 26px;
+  border-bottom: 1px solid var(--line);
+}
+.brand, header p, .summary { display: flex; align-items: center }
+.brand { gap: 8px; color: var(--green); font-size: 14px; font-weight: 600 }
+.brand svg { width: 26px }
+h1 { grid-column: 1; font-size: clamp(23px, 3vw, 32px); line-height: 1.4; overflow-wrap: anywhere }
+header p { grid-column: 1; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; color: var(--muted) }
+.summary { grid-column: 2; grid-row: 1 / 4; gap: 24px; font-size: 14px; color: var(--muted) }
+.summary strong { display: block; font-size: 27px; line-height: 1.4; color: var(--green) }
+.summary span + span { border-left: 1px solid var(--line); padding-left: 24px }
+.guide { margin: 22px 0 14px; color: var(--muted); font-size: 14px }
+.years, .months { display: flex; flex-wrap: wrap; gap: 7px }
+.year { display: contents }
+.year-link, .months a {
+  color: var(--ink);
+  background: #fff;
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-weight: 500;
+}
+.year-link { scroll-margin-top: 180px }
+.year-link:hover, .months a:hover { color: var(--green); border-color: var(--green) }
+.annual { order: 1; width: 100%; scroll-margin-top: 120px }
+nav {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 15px 0;
+  background: var(--paper);
+}
+h2, h3 { display: flex; align-items: baseline; gap: 10px; font-size: 21px; font-weight: 650 }
+small { color: var(--muted); font-size: 13px; font-weight: 400 }
+.months { order: 1; font-size: 14px; gap: 4px }
+.months a { padding: 4px 8px; border-color: transparent; background: transparent }
+.choose { order: 2; margin-left: auto; font-size: 14px }
+.choose:hover { text-decoration: underline }
+.calendars { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px }
+.month:only-child { max-width: 610px }
+.month {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 2px 5px #24443604;
+}
+.month, .dates a { scroll-margin-top: 104px }
+.month:target { border-color: var(--green); box-shadow: 0 0 0 2px #176a501a }
+h3 { justify-content: space-between; margin: 0 4px 10px; font-size: 18px }
+.dates { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; text-align: center }
+.dates b { padding-bottom: 4px; color: var(--muted); font-weight: 400; font-size: 12px }
+.dates a, .dates span {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 46px;
+  line-height: 19px;
+  font-size: 15px;
+}
+.dates span { color: #9ba6a1 }
+.dates a { border-radius: 7px; font-weight: 600; background: var(--mint) }
+.dates small { color: inherit; font-size: 11px; line-height: 15px; white-space: nowrap }
+.dates a:hover, .dates a:target, .dates a:focus-visible { background: var(--green); color: white }
+
+/* 离线目录只依赖原生锚点。旧浏览器显示全部年份，年月和日期链接仍可直接使用。 */
+@supports selector(:has(:target)) {
+  .years:not(:has(:target)) .year:not(:first-child) .annual,
+  .years:has(:target) .year:not(:has(:target)) .annual { display: none }
+  .years:not(:has(:target)) .year:first-child .year-link,
+  .year:has(:target) .year-link { background: var(--green); border-color: var(--green); color: white }
+  .month:has(:target) { border-color: #8ab8a8 }
+}
+@media (max-width: 1020px) {
+  .months { width: 100% }
+  .choose { order: 0 }
+  .month, .dates a { scroll-margin-top: 116px }
+}
+@media (max-width: 700px) {
+  main { padding-top: 22px }
+  header { grid-template-columns: 1fr; padding-bottom: 18px }
+  .summary { grid-column: 1; grid-row: auto; margin-top: 5px; gap: 16px }
+  .summary strong { display: inline; font-size: 19px }
+  .summary span + span { padding-left: 16px }
+  .guide { font-size: 13px; margin-top: 16px }
+  .year-link { padding: 6px 11px }
+  .month { padding: 12px }
+  .months { display: grid; grid-template-columns: repeat(6, 1fr); text-align: center }
+  .months a { padding: 4px 0 }
+  .month, .dates a { scroll-margin-top: 156px }
+}
+@media (max-width: 640px) {
+  .calendars { grid-template-columns: minmax(0, 1fr); gap: 12px }
+}
+@media (max-width: 360px) {
+  .dates { gap: 2px }
+  .dates small { font-size: 10px }
+}

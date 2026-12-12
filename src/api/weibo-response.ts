@@ -1,0 +1,190 @@
+import { z } from 'zod'
+import { isSummary } from '../library/weibo-long-text.js'
+import type { TypeMblog, TypeWeiboUserInfo } from '../type/namespace/weibo.js'
+
+const id = z.string().regex(/^\d+$/)
+const count = z.union([id.transform(Number), z.number()]).pipe(z.int().nonnegative())
+
+const user = z.looseObject({
+  idstr: id,
+  screen_name: z.string(),
+  profile_image_url: z.string(),
+  profile_url: z.string(),
+  avatar_large: z.string().optional(),
+  avatar_hd: z.string().optional(),
+}).transform((value): TypeWeiboUserInfo => ({
+  ...value,
+  id: value.idstr,
+  profile_url: new URL(value.profile_url, 'https://weibo.com/').href,
+  avatar_hd: value.avatar_hd || value.avatar_large || value.profile_image_url,
+}))
+
+export const profileResponse = z.object({
+  ok: z.literal(1),
+  data: z.object({ user }),
+})
+
+// 微博固定使用英文星期、月份和 +0800。反向核对日期，避免 Date.parse 把 2 月 31 日等日期自动滚入下月。
+function parseCreatedAt(value: string) {
+  const parts = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) (\d{2}) (\d{2}:\d{2}:\d{2}) \+0800 (\d{4})$/.exec(value)
+  if (!parts) throw new TypeError('无效的微博发布时间')
+  const [, weekday, month, day, time, year] = parts
+  const timestamp = Date.parse(value)
+  const local = new Date(timestamp + 8 * 3600 * 1000).toUTCString()
+  if (local !== `${weekday}, ${day} ${month} ${year} ${time} GMT`) throw new TypeError('无效的微博发布日期')
+  return timestamp / 1000
+}
+
+const image = z.looseObject({ url: z.string().min(1) })
+const picture = z.looseObject({
+  pic_id: z.string().optional(),
+  thumbnail: image.optional(),
+  bmiddle: image.optional(),
+  large: image.optional(),
+  largest: image.optional(),
+  original: image.optional(),
+  mw2000: image.optional(),
+})
+
+// 老文章卡片也会携带 duration: ""。时长仅用于展示，不能因为它缺失或无效而拒绝整页微博。
+const mediaDuration = z.union([
+  z.number(),
+  z.string().trim().regex(/^\d+(?:\.\d+)?$/).transform(Number),
+]).pipe(z.number().nonnegative()).optional().catch(undefined)
+
+const pageInfo = z.looseObject({
+  type: z.union([z.string(), z.number()]).optional(),
+  object_type: z.string().optional(),
+  source_type: z.string().optional(),
+  page_url: z.string().optional(),
+  object_id: z.string().optional(),
+  page_pic: z.union([z.string(), image]).optional(),
+  play_count: z.union([z.string(), z.number()]).optional(),
+  media_info: z.looseObject({ duration: mediaDuration }).optional(),
+}).transform(value => {
+  const kind = value.object_type || value.source_type
+  return {
+    ...value,
+    type: ['article', 'video', 'webpage'].includes(kind) ? kind : value.type,
+    page_pic: typeof value.page_pic === 'string' ? { url: value.page_pic } : value.page_pic,
+  }
+})
+
+// 已删除或仅半年可见的被转发微博可能只包含提示语，不能因此丢掉外层微博。
+const hiddenRepost = z.object({
+  user: z.null().optional(),
+  state: z.number().optional(),
+  deleted: z.union([z.string(), z.number(), z.boolean()]).optional(),
+  idstr: id.optional(),
+  text: z.string(),
+}).refine(item => item.user === null || item.state === 7 || item.state === 8 || !!item.deleted)
+  .transform((item): TypeMblog => ({ ...item, id: item.idstr ?? '', user: null, created_timestamp_at: 0 }))
+
+const post: z.ZodType<TypeMblog> = z.looseObject({
+  created_at: z.string(),
+  idstr: id,
+  mid: z.union([id, z.number().nonnegative().refine(Number.isInteger), z.literal([-1, '-1'])]),
+  mblogid: z.string().min(1),
+  text: z.string(),
+  text_raw: z.string().optional(),
+  user,
+  isLongText: z.boolean().optional(),
+  state: z.number().nullable().optional(),
+  pic_ids: z.array(z.string()).default([]),
+  pic_infos: z.record(z.string(), picture).optional(),
+  reposts_count: count.default(0),
+  comments_count: count.default(0),
+  attitudes_count: count.default(0),
+  page_info: pageInfo.optional(),
+  retweeted_status: z.lazy(() => z.union([hiddenRepost, post])).nullish(),
+}).transform((item): TypeMblog => {
+  const pics = item.pic_ids.flatMap(key => {
+    const info = item.pic_infos?.[key]
+    if (!info) return []
+    const large = info.largest ?? info.original ?? info.mw2000 ?? info.large ?? info.bmiddle ?? info.thumbnail
+    if (!large) return []
+    const preview = info.bmiddle ?? info.thumbnail ?? large
+    return [{ pid: info.pic_id ?? key, url: preview.url, large }]
+  })
+  // 微博会用 -1 占位。占位或数字超出安全整数范围时，使用已校验的完整 idstr。
+  const useIdstr = item.mid === '-1' || item.mid === -1 || (typeof item.mid === 'number' && !Number.isSafeInteger(item.mid))
+  return {
+    ...item,
+    id: item.idstr,
+    user: item.user,
+    mid: useIdstr ? item.idstr : String(item.mid),
+    bid: item.mblogid,
+    raw_text: item.text_raw,
+    created_timestamp_at: parseCreatedAt(item.created_at),
+    pics,
+    article: undefined,
+    articleDeleted: undefined,
+    longTextLoaded: false,
+    retweeted_status: item.retweeted_status ?? undefined,
+  }
+})
+
+// searchProfile 按 50 个位置翻页，过滤后可见微博可能不足一页。
+export const SEARCH_PROFILE_PAGE_SIZE = 50
+
+export const searchResponse = z.object({
+  ok: z.literal(1),
+  data: z.object({ list: z.array(post).max(SEARCH_PROFILE_PAGE_SIZE), total: count })
+    .refine(({ total, list }) => total > 0 || list.length === 0),
+})
+
+// 详情页直接返回微博对象。两层分别核对 ID 和正文，缺失或不可见的原文不影响转发正文。
+const detailText = z.object({
+  idstr: id,
+  mblogid: z.string().min(1),
+  text: z.string().optional(),
+  text_raw: z.string().nullish(),
+  isMarkdown: z.boolean().nullish(),
+})
+
+export const showResponse = detailText.extend({
+  ok: z.literal(1),
+  retweeted_status: detailText.nullish().catch(undefined),
+})
+
+export const longTextResponse = z.object({
+  ok: z.literal(1),
+  data: z.object({
+    longTextContent: z.string().refine(text => !!text.trim() && !isSummary(text)),
+    longTextContent_raw: z.string().optional(),
+    isMarkdown: z.boolean().default(false),
+  // 仅成功响应中的空对象表示没有可显示的全文。其他缺字段的响应仍需排查。
+  }).or(z.strictObject({}).transform(() => null)),
+})
+
+// 仅确认删除时才跳过正文校验。其他错误仍用原 schema 定位到具体缺失字段。
+const deletedArticle = z.object({
+  code: z.literal([100010, '100010']),
+  msg: z.string().trim().regex(/^原文章已被删除[!！]?$/),
+  data: z.strictObject({}).nullish(),
+})
+
+function articlePayload<T>(schema: z.ZodType<T>) {
+  return {
+    parse(body: unknown) {
+      return deletedArticle.safeParse(body).success ? { data: null } : schema.parse(body)
+    },
+  }
+}
+
+export const articleResponse = articlePayload(z.object({
+  code: z.literal([100000, '100000']),
+  data: z.looseObject({
+    title: z.string(),
+    content: z.string().min(1),
+    cover_img: z.looseObject({ image: image.optional(), full_image: image.optional() }).optional(),
+  }),
+}))
+
+export const legacyArticleResponse = articlePayload(z.object({
+  data: z.looseObject({
+    title: z.string(),
+    article: z.string().min(1),
+    config: z.looseObject({ image: z.string().optional() }),
+  }),
+}))

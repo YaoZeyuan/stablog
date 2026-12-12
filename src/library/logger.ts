@@ -3,37 +3,38 @@ import _ from 'lodash'
 import DATE_FORMAT from '../constant/date_format'
 import PathConfig from '../config/path'
 import fs from 'fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { inspect } from 'node:util'
+
+const jobLog = new AsyncLocalStorage<(level: string, message: string) => void>()
 
 class Logger {
   private static formatArgument (...arg: Array<any>) {
     const triggerAt = dayjs().format(DATE_FORMAT.DISPLAY_BY_MILLSECOND)
-    let stringLogItemList = []
-    for (let logItem of [...arg]) {
-      if (_.isString(logItem)) {
-        stringLogItemList.push(` ${logItem} `)
-      } else {
-        stringLogItemList.push(JSON.stringify(logItem, null, 4))
-      }
-    }
-    let logContent = `${triggerAt}:` + stringLogItemList.join('')
-    return logContent
+    const message = arg.map(value => _.isString(value) ? value : inspect(value, {
+      depth: null, maxStringLength: null, maxArrayLength: null,
+    })).join(' ')
+    return `${triggerAt}: ${message}`
   }
 
-  private static pushLogContentToFile (logContent: string) {
-    fs.appendFileSync(PathConfig.runtimeLogUri, logContent + '\n')
-    return
+  static forJob<T>(write: (level: string, message: string) => void, work: () => T) {
+    return jobLog.run(write, work)
   }
 
-  static log (...arg: Array<any>) {
-    let logContent = Logger.formatArgument(...arg)
-    // 将日志存入Electron全局变量中
-    Logger.pushLogContentToFile(logContent)
-    console.log(logContent)
+  private static write(level: 'log' | 'warn', args: unknown[]) {
+    const message = Logger.formatArgument(...args)
+    const record = jobLog.getStore()
+    if (record) return record(level, message)
+    fs.appendFileSync(PathConfig.runtimeLogUri, message + '\n')
+    console[level](message)
   }
-  static warn (...arg: Array<any>) {
-    let logContent = Logger.formatArgument(...arg)
-    Logger.pushLogContentToFile(logContent)
-    console.warn(logContent)
+
+  static log(...args: unknown[]) {
+    Logger.write('log', args)
+  }
+
+  static warn(...args: unknown[]) {
+    Logger.write('warn', args)
   }
 }
 

@@ -40,14 +40,15 @@ type Loader = {
   .stablog-sidebar-error{margin:4px 0 0;font-size:12px;text-align:center;color:var(--dsw-alias-label-secondary,inherit)}
   `
   const workbenchCss = `
-  .stablog-workbench{display:flex;flex-direction:column;width:100%;height:100%;min-height:24rem;color-scheme:light dark;background:light-dark(#f4f6f5,#141b18);color:light-dark(#192521,#e7eee9)}
-  .stablog-service{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;box-sizing:border-box;width:100%;padding:8px clamp(14px,3vw,28px);border-bottom:1px solid light-dark(#dce4df,#35463e)}
+  .stablog-workbench{display:flex;flex-direction:column;width:100%;height:100%;min-height:24rem;color-scheme:light dark;container-type:inline-size;background:light-dark(#f5f6f2,#141b19);color:light-dark(#1b3029,#ebf3ee)}
+  .stablog-service{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:0 14px;box-sizing:border-box;width:100%;padding:6px clamp(12px,2.7cqw,32px);border-bottom:1px solid light-dark(#dfe5df,#32433b);background:light-dark(#fff,#1c2622);font-size:13px}
   .stablog-service-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;line-height:1.45}
   .stablog-service-heading strong{font-weight:650}
   .stablog-service-status,.stablog-service-description{font-size:12px;color:light-dark(#54665f,#acbbb3)}
-  .stablog-service-description{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
-  .stablog-service-error{color:light-dark(#8f3126,#ffc2b3)}
-  .stablog-service-switch{display:grid;place-items:center;min-width:44px;min-height:36px;padding:0;border:0;border-radius:8px;background:transparent;cursor:pointer}
+  .stablog-service-description{grid-column:2;grid-row:1;margin:0;overflow-wrap:anywhere}
+  .stablog-service-error{color:light-dark(#a54230,#ffb6a7)}
+  .stablog-service-switch{grid-column:3;grid-row:1;display:grid;place-items:center;min-width:40px;min-height:32px;padding:0;border:0;border-radius:8px;background:transparent;cursor:pointer}
+  @container (max-width:520px){.stablog-service-description{grid-row:2;grid-column:1/-1;padding-bottom:3px}}
   .stablog-service-switch:focus-visible{outline:2px solid light-dark(#186a52,#8ed6b8);outline-offset:1px}
   .stablog-service-switch:disabled{cursor:default;opacity:.65}
   .stablog-service-track{position:relative;width:34px;height:20px;border-radius:12px;background:light-dark(#697d73,#596b62)}
@@ -68,6 +69,46 @@ type Loader = {
         return url
       }
     } catch { /* The service hasn't provided a valid workbench link yet. */ }
+  }
+
+  function exportUrl(request: Record<string, unknown>) {
+    if (request.type === 'stablog:save') {
+      const { jobId, id } = request
+      if (typeof jobId !== 'string' || !idPattern.test(jobId) || typeof id !== 'string' || !idPattern.test(id)) return
+      return new URL(`/stablog/artifacts/${jobId}/${id}`, window.location.href)
+    }
+    if (request.type !== 'stablog:save-json' || typeof request.uid !== 'string' || !/^\d{1,25}$/.test(request.uid)) return
+    const url = new URL(`/stablog/archives/${request.uid}/export`, window.location.href)
+    for (const key of ['from', 'to']) {
+      const value = request[key]
+      if (value === undefined) continue
+      if (typeof value !== 'string' || (value && !/^\d{4}-\d{2}-\d{2}$/.test(value))) return
+      url.searchParams.set(key, value)
+    }
+    return url
+  }
+
+  // 整包可能有数 GB。宿主支持系统保存对话框时直接写流，否则沿用 DSH 的文件保存接口。
+  async function saveBundle(url: URL, filename: string, signal: AbortSignal) {
+    const host = window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }
+    if (!host.showSaveFilePicker || !navigator.userActivation?.isActive) return
+    let file: FileSystemFileHandle
+    try {
+      file = await host.showSaveFilePicker({ suggestedName: filename })
+    } catch (error) {
+      if (error.name === 'AbortError') return { status: 'cancelled' }
+      // 某些宿主暴露了该 API，但禁止在当前窗口中打开。
+      if (error.name === 'SecurityError' || error.name === 'NotAllowedError') return
+      throw error
+    }
+    const response = await fetch(url, { signal, credentials: 'same-origin' })
+    if (!response.ok || !response.body) throw new Error('无法读取导出文件')
+    try {
+      await response.body.pipeTo(await file.createWritable(), { signal })
+    } finally {
+      if (!response.body.locked) await response.body.cancel().catch(() => {})
+    }
+    return { status: 'saved' }
   }
 
   async function control(action: string, signal: AbortSignal): Promise<Status> {
@@ -91,7 +132,7 @@ type Loader = {
         apply(context) {
           context.effect(() => context.sidebarRightTabs.register({
             id: tab, kind: tab, title: () => title,
-            guide: [{ id: tab, order: 35, title: () => title, description: () => '备份微博并生成 HTML 电子书' }],
+            guide: [{ id: tab, order: 35, title: () => title, description: () => '备份微博，导出 PDF 或 HTML 电子书' }],
           }))
           context.slots.inject('sidebar.right.pane.tab', () => context.slots.register({
             name: 'sidebar.right.pane.tab', key: tab,
@@ -151,20 +192,32 @@ type Loader = {
             useEffect(() => {
               if (!origin) return
               const abort = new AbortController()
-              async function save(event: MessageEvent) {
-                if (event.origin !== origin || event.source !== frame.current?.contentWindow) return
+              async function handleWorkbenchMessage(event: MessageEvent) {
+                if (!event.source || event.origin !== origin || event.source !== frame.current?.contentWindow) return
                 const request = event.data
-                if (request?.type !== 'stablog:save' || typeof request.id !== 'string' || !idPattern.test(request.id)
-                    || typeof request.requestId !== 'string' || !idPattern.test(request.requestId)) return
-                const jobId = request.jobId
-                if (typeof jobId !== 'string' || !idPattern.test(jobId)) return
-                const path = '/stablog/artifacts/' + jobId + '/' + request.id
-                const download = new URL(path, window.location.href)
-                let filename = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200) : ''
-                if (!filename) filename = '稳部落电子书.zip'
+                if (request?.type === 'stablog:open-link') {
+                  if (!event.isTrusted || !navigator.userActivation?.isActive ||
+                      typeof request.url !== 'string' || !/^https?:\/\//i.test(request.url)) return
+                  const link = URL.parse(request.url)
+                  if (!link || link.username || link.password) return
+                  // DSH Desktop forwards new HTTP(S) windows to the system browser.
+                  window.open(link.href, '_blank', 'noopener,noreferrer')
+                  return
+                }
+                if (typeof request?.requestId !== 'string' || !idPattern.test(request.requestId)) return
+                const download = exportUrl(request)
+                if (!download) return
+                const json = request.type === 'stablog:save-json'
+                const format = /^\d+-\d+-(pdf|md)$/.exec(request.id)?.[1]
+                const extension = json ? '.json' : format ? '.' + format : '.zip'
+                const name = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') : ''
+                const stem = name.toLowerCase().endsWith(extension) ? name.slice(0, -extension.length) : ''
+                const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension
                 let result
                 try {
-                  result = await context.fileActions.save({
+                  const streamed = !json && request.id === 'all' && event.isTrusted && context.fileActions.canSaveAs
+                    ? await saveBundle(download, filename, abort.signal) : undefined
+                  result = streamed ?? await context.fileActions.save({
                     url: download.href,
                     name: filename,
                     async read(signal) {
@@ -180,8 +233,8 @@ type Loader = {
                   frame.current?.contentWindow?.postMessage({ ...result, type: 'stablog:save-result', requestId: request.requestId }, origin)
                 }
               }
-              window.addEventListener('message', save)
-              return () => { window.removeEventListener('message', save); abort.abort() }
+              window.addEventListener('message', handleWorkbenchMessage)
+              return () => { window.removeEventListener('message', handleWorkbenchMessage); abort.abort() }
             }, [origin])
 
             async function change(next: ServiceAction) {
@@ -222,10 +275,11 @@ type Loader = {
                 error
                   ? h('p', { className: 'stablog-service-description stablog-service-error', role: 'alert' }, error)
                   : h('p', { className: 'stablog-service-description' },
-                    checked ? '关闭会暂停正在运行的备份。重新开启后从已保存的进度继续。' : '开启后可创建备份任务和查看本地档案。'),
+                    checked ? '关闭会暂停运行中和排队中的任务。重新开启后，点击「继续」恢复指定任务。' : '开启后可查看本地档案。已暂停的任务需要手动继续。'),
               ),
               url ? h('iframe', {
                 ref: frame, src: url.href, title, sandbox: 'allow-scripts allow-forms allow-same-origin',
+                allow: "clipboard-write 'src'",
                 referrerPolicy: 'no-referrer', style: { width: '100%', flex: '1 1 auto', border: 0 },
               }) : null,
             )

@@ -6,7 +6,7 @@ import DATE_FORMAT from '../constant/date_format'
 
 type TypeMblogRecord = {
   id: string
-  author_uid: string
+  account_uid: string
   raw_json: string
   post_publish_at: number
   is_retweet: number
@@ -39,14 +39,14 @@ type BlogDistributionObj = {
 
 export default class Mblog extends Base {
   static TABLE_NAME = `total_mblog`
-  static TABLE_COLUMN = [`id`, `author_uid`, `post_publish_at`, `is_retweet`, `is_article`, `raw_json`]
+  static TABLE_COLUMN = [`id`, `account_uid`, `post_publish_at`, `is_retweet`, `is_article`, `raw_json`]
 
   // 更新数据库数据
   // static async autoUpdate() {
   //   let recordList = <Array<TypeMblogRecord>>await this.db
   //     .select(this.TABLE_COLUMN)
   //     .from(this.TABLE_NAME)
-  //   // .where('author_uid', '=', '2656274875')
+  //   // .where('account_uid', '=', '2656274875')
   //   console.log("total record count => ", recordList.length)
   //   for (let i = 0; i < recordList.length; i++) {
   //     if (i % 10 === 0) {
@@ -73,7 +73,7 @@ export default class Mblog extends Base {
     let resultList = <Array<any>>await this.db
       .count('*')
       .from(this.TABLE_NAME)
-      .where('author_uid', '=', uid)
+      .where('account_uid', '=', uid)
       .catch((e) => {
         console.log("e =>", e)
         return []
@@ -86,18 +86,18 @@ export default class Mblog extends Base {
    * 从数据库中获取微博记录列表
    * @param id
    */
-  static async asyncGetMblogList(uid: string, startAt: number, endAt: number, retweet_status_in = [0, 1], article_status_in = [0, 1]): Promise<Array<TypeWeibo.TypeMblog>> {
-    let recordList = <Array<TypeMblogRecord>>await this.db
-      .select(this.TABLE_COLUMN)
-      .from(this.TABLE_NAME)
-      .where('author_uid', '=', uid)
+  static async asyncGetMblogList(uid: string, startAt: number, endAt: number,
+    retweet_status_in = [0, 1], article_status_in = [0, 1], db = this.rawClient,
+    order: 'asc' | 'desc' = 'asc'): Promise<Array<TypeWeibo.TypeMblog>> {
+    const recordList = await db<TypeMblogRecord>(this.TABLE_NAME)
+      .select('raw_json')
+      .where('account_uid', '=', uid)
       .andWhere('post_publish_at', '>=', startAt)
       .andWhere('post_publish_at', '<=', endAt)
       .whereIn('is_retweet', retweet_status_in)
       .whereIn('is_article', article_status_in)
-      .catch(() => {
-        return []
-      })
+      // 与本地档案使用同一顺序，同秒微博用原始 ID 区分，避免转成数字丢失精度。
+      .orderBy('post_publish_at', order).orderBy('id', order)
 
     let mblogRecordList = []
     for (let record of recordList) {
@@ -113,21 +113,6 @@ export default class Mblog extends Base {
       }
     }
 
-    mblogRecordList.sort((a, b) => {
-      // 先进行排序
-      // 根据接口 https://m.weibo.cn/feed/friends?max_id=4448802586999203 可以确认, id为确认时间线的关键
-      // 经测试, 仅通过id并不靠谱, 因此还是要使用发布日期作为排序依据.
-      // 同一日期内再用id排序
-      let aSortBy = a.created_timestamp_at
-      let bSortBy = b.created_timestamp_at
-      if (a.created_timestamp_at === b.created_timestamp_at) {
-        // 日期相同时, 以id作为排序依据
-        aSortBy = parseInt(a.id)
-        bSortBy = parseInt(b.id)
-      }
-      return aSortBy! - bSortBy!
-    })
-
     return mblogRecordList
   }
 
@@ -139,7 +124,7 @@ export default class Mblog extends Base {
     let postPublishAtList = <Array<{ post_publish_at: number }>>await this.db
       .select(`post_publish_at`)
       .from(this.TABLE_NAME)
-      .where('author_uid', '=', uid)
+      .where('account_uid', '=', uid)
       .orderBy(`post_publish_at`, 'desc')
       .catch(() => {
         return []

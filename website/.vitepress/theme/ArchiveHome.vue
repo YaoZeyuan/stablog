@@ -5,9 +5,9 @@ import { withBase } from 'vitepress'
 const previews = [
   {
     id: 'backup',
-    title: '备份任务',
-    description: '粘贴主页链接或 UID，按页保存。下次打开，从上次的进度接着备份。',
-    alt: '稳部落任务列表显示示例账号、已处理页数和任务状态',
+    title: '备份配置',
+    description: '粘贴主页链接或 UID，按日期备份微博。到任务中心查看进度、保存电子书。',
+    alt: '稳部落的备份配置页显示示例账号和抓取日期范围',
   },
   {
     id: 'archive',
@@ -18,7 +18,7 @@ const previews = [
   {
     id: 'book',
     title: '离线电子书',
-    description: '按年、月或条数分卷。把 ZIP 解压，用浏览器打开 HTML 目录就能阅读。',
+    description: '默认导出可搜索正文的 PDF。勾选 HTML，还能离线翻阅日历、放大配图。',
     alt: '浏览器中的离线 HTML 电子书，展示实际导出页面',
   },
 ] as const
@@ -68,7 +68,7 @@ function navigateTabs(event: KeyboardEvent, current: number) {
         <p class="plugin-label"><span aria-hidden="true"></span>DeepSeek Harness 插件</p>
         <h1 id="cover-title">把微博，<br /><em>收进自己的书架。</em></h1>
         <p class="intro">
-          用稳部落把微博文字、转发和图片保存在本地。随时翻阅自己的时间线，也可以把它装订成一本离线 HTML 电子书。
+          用稳部落把微博文字、转发和图片保存在本地。随时翻阅自己的时间线，也可以导出 PDF 或离线 HTML 电子书。
         </p>
         <div class="cover-actions">
           <a class="preview-link" href="#workbench">看看工作台 </a>
@@ -87,6 +87,7 @@ function navigateTabs(event: KeyboardEvent, current: number) {
             <path d="m3.2 12.6-2 2.8h19.6l-2-2.8" />
           </svg>
           Windows <i>·</i> macOS <i>·</i> Linux
+          <a :href="guideUrl('install') + '#update'">更新插件</a>
         </p>
       </div>
       <div class="cover-art">

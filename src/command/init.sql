@@ -1,34 +1,169 @@
-CREATE TABLE  IF NOT EXISTS `total_mblog` (
-  `id` varchar(30) NOT NULL , ---- COMMENT '微博id，唯一值',
-  `author_uid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '博主uid',
-  `is_retweet`	INTEGER NOT NULL DEFAULT 0, ---- COMMENT '是否为转发微博',
-  `is_article`	INTEGER NOT NULL DEFAULT 0, ---- COMMENT '是否为文章',
-  `post_publish_at` int(10) NOT NULL DEFAULT 0, ---- COMMENT '微博记录发布时间戳,方便排序',
-  `raw_json` text, --- COMMENT '原始响应json'
-  PRIMARY KEY (`id`)
-); 
+-- account_uid identifies the owner of the backed-up timeline, including their reposts.
+-- login_uid identifies the viewer whose session was used to read that timeline.
+CREATE TABLE IF NOT EXISTS total_user (
+  account_uid TEXT PRIMARY KEY,
+  raw_json TEXT NOT NULL
+);
 
-CREATE TABLE  IF NOT EXISTS `fetch_error_record` (
-  `id`  INTEGER PRIMARY KEY AUTOINCREMENT, ---- COMMENT '记录id',
-  `author_uid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '博主uid',
-  `resource_type` varchar(30) NOT NULL DEFAULT 'weibo_page', ---- COMMENT '错误类型: weibo_page=>页面抓取失败, long_text_weibo => 长微博抓取失败, article => 文章抓取失败',
-  `long_text_weibo_id` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '抓取失败的长微博id',
-  `article_url` varchar(1000) NOT NULL DEFAULT '', ---- COMMENT '抓取失败的微博文章url',
-  `lastest_page_mid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '上一页成功抓取的微博id, 重抓时, 使用微博id进行抓取',
-  `lastest_page_offset` int(10) NOT NULL DEFAULT 1, ---- COMMENT '距离最近成功抓取微博的页码, 重抓时, 通过该页面确认应向后抓取多少页, 默认只抓取一页',
-  `error_info_json` text, --- COMMENT '报错内容json, 用于调试'
-  `debug_info_json` text, --- COMMENT '当时运行配置, 用于调试'
-  `mblog_json` text --- COMMENT '故障微博记录, 二次抓取时使用'
-); 
+CREATE TABLE IF NOT EXISTS total_mblog (
+  id TEXT PRIMARY KEY,
+  account_uid TEXT NOT NULL,
+  is_retweet INTEGER NOT NULL DEFAULT 0,
+  is_article INTEGER NOT NULL DEFAULT 0,
+  post_publish_at INTEGER NOT NULL,
+  raw_json TEXT NOT NULL
+);
 
----- 添加唯一索引, 方便执行replace into
----- 当有多个相同lastest_page_mid, 只有 lastest_page_offset 不同时, 说明连续多页抓取失败, 只要记录最后一个lastest_page_mid和最大的offset即可
-CREATE UNIQUE INDEX IF NOT EXISTS uniq_fetch_error_record
-on fetch_error_record (author_uid, resource_type, long_text_weibo_id, article_url, lastest_page_mid);
+CREATE INDEX IF NOT EXISTS archive_by_author_date ON total_mblog(account_uid, post_publish_at, id);
 
-CREATE TABLE  IF NOT EXISTS `total_user` (
-  `author_uid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '博主uid',
-  `raw_json` text, --- COMMENT '原始响应json'
-  PRIMARY KEY (`author_uid`)
-); 
+-- Plain text of visible archive content, populated on demand for keyword searches.
+CREATE TABLE IF NOT EXISTS archive_search (
+  post_id TEXT PRIMARY KEY REFERENCES total_mblog(id) ON DELETE CASCADE,
+  account_uid TEXT NOT NULL,
+  body TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  article TEXT NOT NULL,
+  quote_article TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS archived_quote ON total_mblog(json_extract(raw_json, '$.retweeted_status.id'))
+  WHERE is_retweet = 1 AND json_extract(raw_json, '$.retweeted_status.longTextLoaded') = 1;
+
+CREATE TABLE IF NOT EXISTS pending_detail (
+  account_uid TEXT NOT NULL,
+  post_id TEXT PRIMARY KEY REFERENCES total_mblog(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS backup_job (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  config TEXT NOT NULL,
+  login_uid TEXT,
+  -- A multi-account job has one backup_target row per account.
+  account_uid TEXT,
+  export_progress TEXT,
+  error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS backup_target (
+  job_id TEXT NOT NULL REFERENCES backup_job(id) ON DELETE CASCADE,
+  account_uid TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  stage TEXT NOT NULL,
+  pages_committed INTEGER NOT NULL DEFAULT 0,
+  added_posts INTEGER NOT NULL DEFAULT 0,
+  details_completed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id, account_uid)
+);
+
+CREATE TABLE IF NOT EXISTS backup_range (
+  id INTEGER PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  account_uid TEXT NOT NULL,
+  parent_id INTEGER REFERENCES backup_range(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  next_page INTEGER NOT NULL DEFAULT 1,
+  expected INTEGER,
+  observed INTEGER NOT NULL DEFAULT 0,
+  issue TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY (job_id, account_uid) REFERENCES backup_target(job_id, account_uid) ON DELETE CASCADE,
+  UNIQUE (job_id, account_uid, start_date, end_date)
+);
+
+CREATE INDEX IF NOT EXISTS range_children ON backup_range(parent_id);
+CREATE INDEX IF NOT EXISTS range_by_state ON backup_range(job_id, account_uid, state, end_date);
+CREATE INDEX IF NOT EXISTS range_history ON backup_range(account_uid, end_date, start_date);
+
+-- checked_at is the original first successful list response, never the time it was reused.
+CREATE TABLE IF NOT EXISTS backup_range_check (
+  account_uid TEXT NOT NULL,
+  range_id INTEGER PRIMARY KEY REFERENCES backup_range(id) ON DELETE CASCADE,
+  checked_at INTEGER,
+  reused INTEGER NOT NULL DEFAULT 0,
+  failure TEXT NOT NULL DEFAULT ''
+);
+
+-- A manual retry is an independent job. Link the source range to its latest retry.
+CREATE TABLE IF NOT EXISTS backup_range_retry (
+  account_uid TEXT NOT NULL,
+  range_id INTEGER PRIMARY KEY REFERENCES backup_range(id) ON DELETE CASCADE,
+  retry_job_id TEXT NOT NULL REFERENCES backup_job(id) ON DELETE CASCADE
+);
+
+-- Keep small daily totals after the larger ranges and their ID sets are retired.
+CREATE TABLE IF NOT EXISTS backup_day (
+  job_id TEXT NOT NULL,
+  account_uid TEXT NOT NULL,
+  date TEXT NOT NULL,
+  expected INTEGER,
+  observed INTEGER NOT NULL,
+  PRIMARY KEY (job_id, account_uid, date),
+  FOREIGN KEY (job_id, account_uid) REFERENCES backup_target(job_id, account_uid) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+-- Only unfinished ranges need to retain the IDs observed across their pages.
+CREATE TABLE IF NOT EXISTS backup_seen (
+  account_uid TEXT NOT NULL,
+  range_id INTEGER NOT NULL REFERENCES backup_range(id) ON DELETE CASCADE,
+  post_id TEXT NOT NULL REFERENCES total_mblog(id),
+  PRIMARY KEY (range_id, post_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS backup_artifact (
+  account_uid TEXT NOT NULL,
+  job_id TEXT NOT NULL REFERENCES backup_job(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  archive_path TEXT NOT NULL,
+  PRIMARY KEY (job_id, id)
+);
+
+-- A repost and its quoted post can each require both kinds of detail.
+CREATE TABLE IF NOT EXISTS backup_detail (
+  job_id TEXT NOT NULL,
+  account_uid TEXT NOT NULL,
+  post_id TEXT NOT NULL,
+  depth INTEGER NOT NULL,
+  long_text TEXT CHECK (long_text IN ('pending', 'completed', 'failed')),
+  article TEXT CHECK (article IN ('pending', 'completed', 'failed')),
+  PRIMARY KEY (job_id, account_uid, post_id, depth),
+  FOREIGN KEY (job_id, account_uid) REFERENCES backup_target(job_id, account_uid) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS backup_detail_progress (
+  job_id TEXT NOT NULL,
+  account_uid TEXT NOT NULL,
+  long_text_total INTEGER NOT NULL DEFAULT 0,
+  long_text_completed INTEGER NOT NULL DEFAULT 0,
+  long_text_failed INTEGER NOT NULL DEFAULT 0,
+  article_total INTEGER NOT NULL DEFAULT 0,
+  article_completed INTEGER NOT NULL DEFAULT 0,
+  article_failed INTEGER NOT NULL DEFAULT 0,
+  pending_posts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id, account_uid),
+  FOREIGN KEY (job_id, account_uid) REFERENCES backup_target(job_id, account_uid) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE VIEW IF NOT EXISTS backup_range_overview AS
+SELECT r.account_uid, CASE WHEN json_valid(u.raw_json) THEN json_extract(u.raw_json, '$.screen_name') END AS screen_name,
+       j.login_uid, r.start_date, r.end_date,
+       CASE WHEN c.failure <> '' THEN '抓取失败' WHEN c.reused = 1 THEN '沿用历史结果'
+         WHEN r.state = 'verified' THEN '已完成' WHEN r.state = 'limited' THEN '已完成，有差额'
+         WHEN r.state = 'merged' THEN '分段汇总' WHEN r.state = 'split' THEN '分段抓取中'
+         WHEN r.state = 'mismatch' THEN '待核对' WHEN r.next_page > 1 THEN '尚未读完'
+         ELSE '待抓取' END AS status,
+       r.expected, r.observed,
+       datetime(c.checked_at / 1000, 'unixepoch', '+8 hours') AS checked_at_beijing,
+       coalesce(c.reused, 0) AS reused, coalesce(nullif(c.failure, ''), r.issue) AS issue,
+       r.job_id, r.id AS range_id, r.parent_id, r.state
+FROM backup_range r
+JOIN backup_job j ON j.id = r.job_id
+LEFT JOIN backup_range_check c ON c.range_id = r.id
+LEFT JOIN total_user u ON u.account_uid = r.account_uid;
 

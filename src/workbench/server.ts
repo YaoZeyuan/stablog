@@ -1,16 +1,24 @@
-import { createReadStream, realpathSync } from 'node:fs'
-import { mkdir, open, readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { createWeiboAuth, isWeiboEndpoint } from './auth.js'
+import { createWeiboAuth } from './auth.js'
+import { hasPdfBrowser } from './system-browser.js'
 import { createArchivePreview } from './archive-preview.js'
+import { locateArchivePage, searchArchive } from './archive-search.js'
+import { exportArchive, importArchive } from './archive-transfer.js'
+import { sendArtifact, sendAllArtifacts } from './artifact-download.js'
+import { createDiagnostics } from './diagnostics.js'
+import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
+import { requestDiagnosis } from './diagnosis-ipc.js'
+import { dailyReport, rangeReport } from './range-scan.js'
 import { renderHtml } from './html.js'
-import { createJobs } from './jobs.js'
+import { createJobs, DEFAULT_REQUEST_INTERVAL_MS } from './jobs.js'
 import { resolveWeiboTargets } from './weibo-targets.js'
+import { createVersionCheck } from './version-check.js'
 
 const require = createRequire(import.meta.url)
 const directory = fileURLToPath(new URL('../', import.meta.url))
@@ -18,6 +26,8 @@ const web = new URL('./web/', import.meta.url)
 const assetTypes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/log-events.js', ['log-events.js', 'text/javascript; charset=utf-8']],
+  ['/image-viewer.js', ['image-viewer.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ])
 
@@ -58,37 +68,6 @@ function hasSession(request: IncomingMessage, expected: string) {
     && timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
 }
 
-async function sendFile(response: ServerResponse, dataDir: string, file: string, filename: string, type: string) {
-  const root = realpathSync(dataDir)
-  const resolved = realpathSync(file)
-  const inside = relative(root, resolved)
-  if (!inside || isAbsolute(inside) || inside === '..' || inside.startsWith('..' + sep)) throw new HttpError(404, '导出文件不存在')
-  const metadata = await stat(resolved)
-  if (!metadata.isFile()) throw new HttpError(404, '导出文件不存在')
-  response.writeHead(200, {
-    'Content-Type': type,
-    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, char => '%' + char.charCodeAt(0).toString(16))}`,
-    'Content-Length': metadata.size,
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  })
-  await pipeline(createReadStream(resolved), response)
-}
-
-async function logTail(filename: string) {
-  const handle = await open(filename, 'r').catch(() => undefined)
-  if (!handle) return ''
-  try {
-    const { size } = await handle.stat()
-    const buffer = Buffer.alloc(Math.min(size, 64 * 1024))
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, size - buffer.length)
-    const result = buffer.subarray(0, bytesRead).toString('utf8')
-    return size > buffer.length ? result.slice(result.indexOf('\n') + 1) : result
-  } finally {
-    await handle.close()
-  }
-}
-
 function dataLease(dataDir: string) {
   const BetterSqlite = require('better-sqlite3')
   const lock = new BetterSqlite(join(dataDir, 'workbench.lock.sqlite'), { timeout: 0 })
@@ -101,53 +80,39 @@ function dataLease(dataDir: string) {
   }
 }
 
-export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth) {
+export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth,
+  requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS) {
   if (!isAbsolute(dataDir) || !/^[a-f0-9]{64}$/.test(session)) throw new Error('启动参数无效')
   process.env.STABLOG_DSH_DATA_DIR = dataDir
   await mkdir(dataDir, { recursive: true, mode: 0o700 })
   const lease = dataLease(dataDir)
   const knex = require('../library/knex.js').default as typeof import('../library/knex.js').default
-  const auth = authFactory({ dataDir })
+  const diagnostics = createDiagnostics(dataDir)
+  const { version } = diagnostics.environment
+  const updates = createVersionCheck(dataDir, version)
+  diagnostics.record('service', { event: 'service_started', ...diagnostics.environment })
+  const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
   try {
     const config = require('../config/path.js').default
+    const archiveDatabase = require('../config/database.js').default.uri
     await Promise.all(config.allPathList.map((path: string) => mkdir(path, { recursive: true })))
     const preview = createArchivePreview(config.resourcePath, config.imgCachePath, session)
-    const http = require('../library/http/index.js').default as typeof import('../library/http/index.js').default
     const Fetcher = require('../command/fetch/customer.js').default as typeof import('../command/fetch/customer.js').default
+    const logger = require('../library/logger.js').default as typeof import('../library/logger.js').default
     const accounts = require('../model/mblog_user.js').default as typeof import('../model/mblog_user.js').default
     const jobs = await createJobs({
-      knex, auth, renderHtml, runtimeDirectory: directory,
-      createFetcher: (st: string) => {
-        const fetcher = new Fetcher()
-        fetcher.requestConfig.st = st
-        return fetcher
-      },
+      knex, auth, dataDir, runtimeDirectory: directory, requestIntervalMs,
+      avatarUrl: preview.jobAvatar,
+      renderHtml: options => logger.forJob(
+        (level, message) => diagnostics.record(options.jobId, { event: 'html_log', level, message }),
+        () => renderHtml(options),
+      ),
+      onEvent: diagnostics.record,
+      createFetcher: id => new Fetcher((url, init) => auth.request(url, init), diagnostics.traceRequest(id)),
       schemaSql: await readFile(join(directory, 'command/init.sql'), 'utf8'),
     })
-    http.setWorkbenchTransport(async (input, options) => {
-      const url = new URL(input)
-      for (const [name, value] of Object.entries(options.params ?? {})) {
-        if (value !== null && value !== undefined) url.searchParams.set(name, String(value))
-      }
-      const headers = new Headers()
-      for (const [name, value] of Object.entries(options.headers ?? {})) {
-        if ((typeof value === 'string' || typeof value === 'number') && name.toLowerCase() !== 'cookie') headers.set(name, String(value))
-      }
-      const timeout = AbortSignal.timeout(20000)
-      const signal = options.signal instanceof AbortSignal ? AbortSignal.any([options.signal, timeout]) : timeout
-      const result = isWeiboEndpoint(url) ? await auth.request(url, { headers, signal })
-        : await fetch(url, { redirect: 'error', signal })
-      if (!result.ok) throw new HttpError(result.status, '无法读取微博响应')
-      if (options.responseType === 'text') return result.text()
-      const content = await result.text()
-      try { return JSON.parse(content) } catch { return content }
-    })
 
-    let recovery = auth.check().then(() => jobs.recover()).catch(() => undefined)
-    function recover() {
-      recovery = recovery.then(() => jobs.recover()).catch(() => undefined)
-      return recovery
-    }
+    const initialLoginCheck = auth.check().catch(error => diagnostics.record('service', { event: 'auth_failed', error }))
 
     const server = createServer(async (request, response) => {
       try {
@@ -171,45 +136,159 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           throw new HttpError(403, '请通过 DSH 打开稳部落')
         }
         if (method === 'GET' && path === '/api/state') {
-          if (auth.status().state === 'authenticated') await recover()
-          return json(response, { auth: auth.status(), jobs: await jobs.list() })
+          const params = url.searchParams
+          const result = params.has('jobPage') || params.has('jobFilter') || params.has('focusJob')
+            ? await jobs.page(integer(params.get('jobPage'), 1, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+              params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
+            : { jobs: await jobs.list() }
+          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version })
+        }
+        if (method === 'GET' && path === '/api/pdf/browser') {
+          return json(response, { available: await hasPdfBrowser() })
+        }
+        if (method === 'GET' && path === '/api/version') {
+          try {
+            return json(response, await updates.check(url.searchParams.get('refresh') === '1'))
+          } catch (error) {
+            diagnostics.record('service', { event: 'version_check_failed', error })
+            return json(response, { error: '暂时无法获取版本信息，请稍后重试。' }, 502)
+          }
+        }
+        if (method === 'POST' && path === '/api/version/dismiss') {
+          const body = await readJson(request, 256)
+          if (!await updates.dismiss(body?.version)) throw new HttpError(400, '更新提示已失效')
+          return json(response, { dismissed: true })
         }
         if (method === 'POST' && path === '/api/login') return json(response, await auth.startLogin())
-        if (method === 'POST' && path === '/api/login/check') {
-          const state = await auth.check()
-          if (state.state === 'authenticated') await recover()
-          return json(response, state)
-        }
+        if (method === 'POST' && path === '/api/login/check') return json(response, await auth.check())
         if (method === 'POST' && path === '/api/logout') return json(response, await auth.logout())
 
         if (method === 'POST' && path === '/api/jobs') {
           const task = await resolveWeiboTargets(await readJson(request), auth)
           return json(response, await jobs.create(task), 201)
         }
-        const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause)$/.exec(path)
+        const daily = /^\/api\/jobs\/([a-f0-9-]{36})\/daily\/(\d{1,25})$/.exec(path)
+        if (method === 'GET' && daily) {
+          const years = url.searchParams.getAll('year')
+          const months = url.searchParams.getAll('month')
+          if (years.length + months.length !== 1 || (years.length ? years[0].length !== 4 : months[0].length !== 7)) {
+            throw new HttpError(400, '请指定一个年份（YYYY）或月份（YYYY-MM）')
+          }
+          return json(response, await dailyReport(knex, daily[1], daily[2], years[0] ?? months[0]))
+        }
+        const ranges = /^\/api\/jobs\/([a-f0-9-]{36})\/ranges\/(\d{1,25})(?:\/(\d+)\/retry)?$/.exec(path)
+        if (method === 'GET' && ranges && !ranges[3]) {
+          return json(response, await rangeReport(knex, ranges[1], ranges[2]))
+        }
+        if (method === 'POST' && ranges?.[3]) {
+          const rangeId = integer(ranges[3], 0, 1, Number.MAX_SAFE_INTEGER)
+          return json(response, await jobs.retryRange(ranges[1], ranges[2], rangeId), 201)
+        }
+        const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause|retry-details|delete)$/.exec(path)
+        if (method === 'POST' && job?.[2] === 'delete') return json(response, await jobs.remove(job[1]))
+        if (method === 'POST' && job?.[2] === 'retry-details') return json(response, await jobs.retryDetails(job[1]), 201)
         if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))
         const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)
         if (method === 'GET' && artifact) {
+          if (artifact[2] === 'all') {
+            const files = await jobs.listArtifacts(artifact[1])
+            return await sendAllArtifacts(response, config.htmlOutputPath, artifact[1], files)
+          }
           const result = await jobs.getArtifact(artifact[1], artifact[2])
           if (!result) throw new HttpError(404, '导出文件不存在')
-          return await sendFile(response, config.htmlOutputPath, result.archivePath, result.filename, 'application/zip')
+          return await sendArtifact(response, config.htmlOutputPath, artifact[1], result)
         }
 
         if (method === 'GET' && path === '/api/archives') return json(response, { users: await accounts.asyncGetUserList() })
-        if (method === 'GET' && path === '/api/log') return json(response, { text: await logTail(config.runtimeLogUri) })
-        const archive = /^\/api\/archives\/(\d{1,24})(\/preview)?$/.exec(path)
+        if (method === 'POST' && path === '/api/archives/import') {
+          const result = await importArchive(archiveDatabase, request)
+          diagnostics.record('service', { event: 'archive_imported', ...result })
+          return json(response, result)
+        }
+        const download = /^\/api\/archives\/(\d{1,25})\/export$/.exec(path)
+        if (method === 'GET' && download) {
+          return await exportArchive(archiveDatabase, download[1], url.searchParams, response)
+        }
+        if (method === 'GET' && path === '/api/log') {
+          const id = url.searchParams.get('jobId') || undefined
+          if (id && !/^(?:service|[a-f0-9-]{36})$/.test(id)) throw new HttpError(400, '无效的任务编号')
+          return json(response, { ...await diagnostics.logs(id), dshConnected: Boolean(process.send && process.connected) })
+        }
+        const raw = /^\/api\/diagnostics\/(service|[a-f0-9-]{36})\/responses\/([^/]+)$/.exec(path)
+        if (method === 'GET' && raw && responseFilename.test(raw[2])) {
+          const { file, stat } = await openDiagnosticFile(join(dataDir, 'diagnostics', raw[1]), raw[2])
+            .catch(() => { throw new HttpError(404, '没有找到这次请求的返回原文') })
+          try {
+            response.writeHead(200, {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Content-Length': stat.size,
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'Content-Security-Policy': "default-src 'none'; sandbox",
+            })
+            return await pipeline(file.createReadStream({ autoClose: false }), response)
+          } finally {
+            await file.close()
+          }
+        }
+        if (method === 'POST' && path === '/api/developer') {
+          const enabled = (await readJson(request))?.enabled
+          if (typeof enabled !== 'boolean') throw new HttpError(400, '开发者开关必须为布尔值')
+          diagnostics.setDeveloper(enabled)
+          return json(response, { enabled })
+        }
+        const diagnosis = /^\/api\/diagnostics\/(service|[a-f0-9-]{36})\/(report|analyze)$/.exec(path)
+        if (method === 'POST' && diagnosis) {
+          if (!diagnostics.enabled) throw new HttpError(403, '请先开启开发者模式')
+          const id = diagnosis[1]
+          const job = id === 'service' ? undefined : await jobs.inspect(id)
+          const report = await diagnostics.report(id, job, auth.status())
+          if (diagnosis[2] === 'report') return json(response, report)
+          return json(response, { text: await diagnostics.analyze(id, report.prompt, requestDiagnosis) })
+        }
+        const archive = /^\/api\/archives\/(\d{1,25})(\/preview|\/search)?$/.exec(path)
         if (archive && method === 'GET') {
+          const order = url.searchParams.get('order') ?? 'asc'
+          if (order !== 'asc' && order !== 'desc') throw new HttpError(400, '排序方式应为 asc 或 desc')
+          const uid = archive[1]
+          if (archive[2] === '/search') {
+            const query = url.searchParams.get('q')?.trim()
+            if (!query || query.length > 128) throw new HttpError(400, '请输入 1 至 128 个字符的关键词')
+            const controller = new AbortController()
+            response.once('close', () => controller.abort())
+            const results = await searchArchive(knex, uid, query, order, controller.signal)
+            if (controller.signal.aborted) return
+            return json(response, { results })
+          }
+          if (archive[2] && url.searchParams.has('ids')) {
+            const ids = url.searchParams.get('ids').split(',')
+            if (ids.length > 20 || ids.some(id => !/^\d{1,25}$/.test(id))) {
+              throw new HttpError(400, '请提供 1 至 20 个微博 ID')
+            }
+            const records = await knex('total_mblog').where('account_uid', uid).whereIn('id', ids).pluck('raw_json')
+            return json(response, { html: preview.render(records.map(value => JSON.parse(value))), total: records.length })
+          }
           const limit = integer(url.searchParams.get('limit'), 30, 1, 100)
-          const offset = integer(url.searchParams.get('offset'), 0, 0, 10000000)
-          const filter = knex('total_mblog').where('author_uid', archive[1])
-          const total = await filter.clone().count({ total: '*' }).first()
-          const rows = await filter.clone().select('raw_json').orderBy('post_publish_at', 'desc').orderBy('id', 'desc').limit(limit).offset(offset)
+          const anchor = url.searchParams.get('anchor')
+          if (anchor !== null && !/^\d{1,25}$/.test(anchor)) throw new HttpError(400, '微博 ID 无效')
+          const { rows, total, offset } = await knex.transaction(async trx => {
+            const offset = anchor ? await locateArchivePage(trx, uid, anchor, order, limit)
+              : integer(url.searchParams.get('offset'), 0, 0, 10000000)
+            if (offset === undefined) throw new HttpError(404, '该微博已不在当前档案中，请重新搜索')
+            const filter = trx('total_mblog').where('account_uid', uid)
+            const total = await filter.clone().count({ total: '*' }).first()
+            const rows = await filter.select('raw_json').orderBy('post_publish_at', order).orderBy('id', order).limit(limit).offset(offset)
+            return { rows, total, offset }
+          })
           const posts = rows.map(row => JSON.parse(row.raw_json))
           const count = Number(total?.total ?? 0)
-          return json(response, archive[2] ? { html: preview.render(posts), total: count } : { posts, total: count })
+          return json(response, archive[2] ? { html: preview.render(posts), total: count, ...(anchor && { offset }) } : { posts, total: count })
         }
         throw new HttpError(404, '稳部落接口不存在')
       } catch (error) {
+        if (!(error instanceof HttpError && error.status === 403)) {
+          diagnostics.record('service', { event: 'http_error', method: request.method, url: request.url, error })
+        }
         if (response.headersSent) return response.destroy()
         const known = error instanceof Error && 'status' in error && Number.isInteger(error.status)
         const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT'
@@ -230,8 +309,9 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
       port,
       close() {
         closing ??= (async () => {
+          diagnostics.dispose()
           const closed = new Promise<void>(resolve => server.close(() => resolve()))
-          await Promise.allSettled([jobs.shutdown(), auth.dispose(), recovery, closed])
+          await Promise.allSettled([jobs.shutdown(), auth.dispose(), initialLoginCheck, closed])
           await knex.destroy()
           lease.close()
         })()
@@ -239,6 +319,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
       },
     }
   } catch (error) {
+    diagnostics.record('service', { event: 'startup_error', error })
     await Promise.allSettled([auth.dispose(), knex.destroy()])
     lease.close()
     throw error
@@ -261,6 +342,7 @@ if (process.send && process.env.STABLOG_WORKBENCH_SESSION) {
   void workbench.then(({ port }) => {
     if (process.connected && !stopping) process.send({ type: 'ready', port })
   }, error => {
+    console.error(error)
     const message = error instanceof Error && error.message.startsWith('另一个稳部落')
       ? error.message : '稳部落运行环境或数据目录初始化失败'
     if (process.connected) process.send({ type: 'startup-error', message }, () => process.exit(1))

@@ -70,7 +70,9 @@ async function lookupUid(lookups: URL[], auth: AliasAuth, position: number) {
       if (!(error instanceof WeiboAuthError)) throw error
       const status = error.code === 'LOGIN_REQUIRED' ? 409
         : error.code === 'WEIBO_RATE_LIMITED' ? 429 : 503
-      throw new WeiboTargetError(status, `无法解析第 ${position} 项。${error.message}`)
+      throw Object.assign(new WeiboTargetError(status, `无法解析第 ${position} 项。${error.message}`), {
+        cause: error, url: url.href, rawBody: error.rawBody,
+      })
     }
   }
   throw new WeiboTargetError(400, `无法从第 ${position} 项的主页链接确认微博账号，请检查链接或填写数字 UID`)

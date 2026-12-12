@@ -11,9 +11,20 @@
   <main>
     <header class="masthead">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">稳</span>
+        <svg class="brand-mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+          <rect x="1" y="1" width="46" height="46" rx="11" fill="#285846"/>
+          <g fill="none" stroke="#fff8e8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 13c6-1 12 1 16 4 4-3 10-5 16-4v21c-6-1-11 0-16 3-5-3-10-4-16-3z"/>
+            <path d="M24 17v20M12 18c3 0 6 1 8 2M12 23c3 0 6 1 8 2"/>
+          </g>
+          <path d="M30 13.5l5-1v11l-2.6-1.8L30 24z" fill="#edaa89"/>
+        </svg>
         <div>
-          <h1>稳部落</h1>
+          <div class="brand-title">
+            <h1>稳部落</h1>
+            <span id="current-version"></span>
+            <button type="button" id="check-version" class="text-action">检查更新</button>
+          </div>
           <p>微博备份工作台</p>
         </div>
       </div>
@@ -28,80 +39,224 @@
     <p id="notice" role="status" aria-live="polite" hidden></p>
 
     <nav aria-label="工作台">
-      <button type="button" data-view="jobs" aria-current="page">备份任务</button>
-      <button type="button" data-view="archives">本地档案</button>
-      <button type="button" data-view="logs">运行日志</button>
+      <button type="button" data-view="config" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5m4 0h9M3 12h11m4 0h3M3 18h5m4 0h9"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>备份配置</button>
+      <button type="button" data-view="jobs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 10h6m-6 5h4"/></svg>任务中心</button>
+      <button type="button" data-view="archives"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9M9 13h6"/><rect x="2" y="3" width="20" height="6" rx="1.5"/></svg>本地档案</button>
+      <button type="button" data-view="logs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>运行日志</button>
     </nav>
 
-    <section id="view-jobs" class="workspace">
+    <section id="view-config" class="workspace">
       <form id="new-job" class="panel settings">
-        <h2>创建任务</h2>
-        <label class="field">
-          <span>微博主页链接或 UID</span>
-          <textarea name="targets" rows="3" placeholder="粘贴微博主页链接或输入数字 UID，每行一项" required></textarea>
-        </label>
-        <label class="check">
-          <input type="checkbox" name="offline"><span>使用已有备份生成 HTML</span>
-        </label>
-        <fieldset id="fetch-settings">
-          <legend>抓取页码</legend>
-          <div class="fields two">
-            <label class="field"><span>起始页</span><input type="number" name="fromPage" min="1" max="10000" value="1"></label>
-            <label class="field"><span>结束页</span><input type="number" name="toPage" min="1" max="10000" placeholder="最后一页"></label>
+        <div class="panel-heading">
+          <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M10 14l1-4L19 2l3 3-8 8z"/></svg>创建任务</h2>
+          <button type="button" class="text-action" id="jump-jobs">查看全部任务<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+        </div>
+        <div class="task-options">
+          <div class="job-input">
+            <div class="field">
+              <div class="field-heading">
+                <label for="targets">微博主页链接或 UID</label>
+                <button type="button" id="my-uid" class="text-action" hidden>填入我的 UID</button>
+              </div>
+              <textarea name="targets" id="targets" rows="2" placeholder="粘贴主页链接或数字 UID，每行一个账号" required></textarea>
+            </div>
+            <label class="check">
+              <input type="checkbox" name="offline" id="offline"><span>跳过抓取，直接从本地数据导出</span>
+            </label>
+            <fieldset id="fetch-settings">
+              <legend>抓取日期范围 <span></span></legend>
+              <div class="date-presets" role="group" aria-label="快捷选择抓取日期">
+                <button type="button" data-range="all">全部</button>
+                <button type="button" data-range="week">近 7 天</button>
+                <button type="button" data-range="month">近 30 天</button>
+                <button type="button" data-range="year">今年</button>
+              </div>
+              <div class="fields two">
+                <label class="field"><span>起始日期</span><input type="date" id="fetch-start" name="fetchStartDate" min="2009-09-01" required></label>
+                <label class="field"><span>结束日期</span><input type="date" id="fetch-end" name="fetchEndDate" required></label>
+              </div>
+              <div id="daily-option">
+                <label class="check"><input type="checkbox" name="verifyDaily" id="verify-daily" aria-describedby="daily-cost"><span>逐日核对</span></label>
+                <p id="daily-cost" class="date-hint">默认沿用已查完的历史记录，从上次查询往前一个月起重查。</p>
+              </div>
+              <label class="check"><input type="checkbox" name="onlyRetry" id="only-retry"><span>只补抓已记录的失败项</span></label>
+            </fieldset>
           </div>
-          <label class="check"><input type="checkbox" name="onlyRetry"><span>只补抓失败项</span></label>
-        </fieldset>
-        <details class="options">
-          <summary>HTML 输出设置</summary>
-          <div class="fields two">
-            <label class="field"><span>起始日期</span><input type="date" name="outputFrom"></label>
-            <label class="field"><span>结束日期</span><input type="date" name="outputTo"></label>
-            <label class="field">
-              <span>每卷范围</span>
-              <select name="split">
-                <option value="single">默认分卷</option>
-                <option value="year">按年</option>
-                <option value="month">按月</option>
-                <option value="count">按条数</option>
-              </select>
-            </label>
-            <label id="split-count-field" class="field" hidden>
-              <span>每卷条数</span><input type="number" name="splitCount" min="1" max="5000" value="1000">
-            </label>
-            <label class="field">
-              <span>图片</span>
-              <select name="images">
-                <option value="default">标准</option><option value="hd">高清</option>
-                <option value="raw">原图</option><option value="none">无图</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>同日排序</span>
-              <select name="order"><option value="desc">从新到旧</option><option value="asc">从旧到新</option></select>
-            </label>
+          <div class="job-output">
+            <fieldset class="volume-options">
+              <legend>导出格式与拆分配置 <span></span></legend>
+              <div class="export-formats">
+                <label class="check">
+                  <input type="checkbox" name="exportPdf" id="export-pdf" aria-controls="pdf-limits" aria-describedby="pdf-hint" checked>
+                  <span>导出 PDF</span>
+                </label>
+                <label class="check" title="保存为 Markdown 文件（.md），不包含图片和视频">
+                  <input type="checkbox" name="exportMarkdown" id="export-markdown" aria-describedby="markdown-hint">
+                  <span>导出纯文本</span>
+                </label>
+                <label class="check">
+                  <input type="checkbox" name="exportHtml" id="export-html" aria-controls="html-limits">
+                  <span>导出 HTML</span>
+                </label>
+                <label class="check split-year">
+                  <input type="checkbox" name="volumeSplitBy" value="year" id="split-year">
+                  <span>按年分卷</span>
+                </label>
+              </div>
+              <p id="markdown-hint" class="date-hint" hidden>纯文本保存为 Markdown 文件（.md），不含图片和视频。</p>
+              <fieldset id="pdf-limits" aria-label="PDF 拆分设置">
+                <label class="volume-limit">
+                  <span>每卷 PDF 体积上限（MB）<small>100–1,000 MB</small></span>
+                  <input type="number" name="pdfVolumeSizeMb" min="100" max="1000" step="1" value="500" required>
+                </label>
+                <label class="volume-limit">
+                  <span>每卷 PDF 最多包含微博数</span>
+                  <input type="number" name="pdfVolumePostCount" min="1" max="500000" step="1" placeholder="不限制">
+                </label>
+                <p id="pdf-hint" class="date-hint" role="status"></p>
+              </fieldset>
+              <fieldset id="html-limits" aria-label="HTML 拆分设置" disabled hidden>
+                <label class="volume-limit">
+                  <span>每卷HTML最多包含微博数</span>
+                  <input type="number" name="volumeSplitCount" min="1" max="5000" step="1" value="5000" required>
+                </label>
+                <p class="date-hint"></p>
+              </fieldset>
+            </fieldset>
+            <details class="options">
+              <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>自定义导出设置</summary>
+              <div class="export-dates">
+                <p class="date-hint">只导出指定时间范围数据。留空导出全部时段</p>
+                <button type="button" id="clear-export-range" class="secondary">导出全部</button>
+              </div>
+              <div class="fields two">
+                <label class="field"><span>导出起始日期</span><input type="date" name="outputFrom"></label>
+                <label class="field"><span>导出结束日期</span><input type="date" name="outputTo"></label>
+                <label class="field" id="image-quality">
+                  <span>图片清晰度</span>
+                  <select name="images">
+                    <option value="default">标准</option><option value="hd">高清</option>
+                    <option value="raw">原图</option><option value="none">无图</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>发布时间排序</span>
+                  <select name="order"><option value="asc">从旧到新</option><option value="desc">从新到旧</option></select>
+                </label>
+              </div>
+              <div class="export-filters">
+                <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创微博</span></label>
+                <label class="check"><input type="checkbox" name="onlyArticle"><span>仅微博文章</span></label>
+              </div>
+            </details>
           </div>
-          <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创</span></label>
-          <label class="check"><input type="checkbox" name="onlyArticle"><span>仅文章</span></label>
-        </details>
-        <button type="submit" id="create-job">创建备份任务</button>
+        </div>
+        <button type="submit" id="create-job"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>创建备份任务</button>
       </form>
 
-      <section class="panel" aria-labelledby="job-heading">
-        <div class="panel-heading"><h2 id="job-heading">任务进度</h2><span id="job-count"></span></div>
-        <div id="job-list"><p class="empty">正在读取任务</p></div>
+      <section class="task-board" id="running-jobs" aria-labelledby="running-heading" hidden>
+        <div class="panel-heading">
+          <h2 id="running-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9m4 1 1 .5M20 7l.5 1M12 7v5l3 2"/></svg>正在进行</h2>
+        </div>
+        <div id="running-list"></div>
       </section>
+    </section>
+
+    <section id="view-jobs" class="task-board" aria-labelledby="job-heading" hidden>
+      <div class="panel-heading">
+        <h2 id="job-heading" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></svg>任务列表<span id="job-count"></span></h2>
+        <div class="board-tools">
+          <div class="page-switch" id="job-page-switch" hidden>
+            <button type="button" class="secondary" id="prev-jobs-top" aria-label="上一页"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+            <span id="job-current-page"></span>
+            <button type="button" class="secondary" id="next-jobs-top" aria-label="下一页"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+          </div>
+          <select id="job-filter" aria-label="筛选任务状态" hidden>
+            <option value="all">全部状态</option>
+            <option value="active">进行中</option>
+            <option value="paused">已暂停</option>
+            <option value="issue">需处理</option>
+            <option value="complete">已完成</option>
+          </select>
+          <button type="button" id="jump-create"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建任务</button>
+        </div>
+      </div>
+      <p id="job-queue" class="date-hint" title="抓取任务依次执行，可与导出同时进行。" hidden></p>
+      <div id="job-list"><p class="empty">正在读取任务</p></div>
+      <form id="job-paging" aria-label="任务列表分页" hidden>
+        <button type="button" id="prev-jobs" class="secondary">上一页</button>
+        <label for="job-page">第</label>
+        <input type="number" id="job-page" value="1" min="1" step="1" aria-label="任务页码" aria-describedby="job-page-count" required>
+        <span id="job-page-count"></span>
+        <button type="submit" class="secondary">跳转</button>
+        <button type="button" id="next-jobs" class="secondary">下一页</button>
+      </form>
+      <div class="panel empty-state" id="empty-jobs" hidden>
+        <svg viewBox="0 0 210 130" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="104" cy="113" rx="86" ry="7" fill="var(--soft)"/>
+          <g stroke="var(--illustration)" stroke-width="1.7">
+            <path d="M57 106C40 94 34 73 39 61c15 5 23 21 18 45ZM48 105Q13 99 19 78q24 1 29 27Z" fill="var(--mint)"/>
+            <path d="m28 86 21 20m-4-33 11 33M155 109q36-2 38-23-26-2-38 23Z" fill="var(--mint)"/>
+            <path d="m177 97-17 10"/>
+            <path d="M52 56h99l12 12H64Z" fill="var(--mint)"/>
+            <g transform="rotate(-10 84 65)">
+              <rect x="60" y="29" width="62" height="66" rx="5" fill="var(--gold)"/>
+              <path d="M68 30v61M76 40h29m-29 7h15"/>
+            </g>
+            <g transform="rotate(9 128 59)">
+              <rect x="94" y="20" width="54" height="75" rx="4" fill="var(--card)"/>
+              <path d="M103 37h19m-19 7h36m-36 7h29m-29 7h32"/>
+              <path d="M128 20v16l5-4 5 4V20Z" fill="var(--gold)"/>
+            </g>
+            <path d="M50 61q0-5 5-5h36q4 0 7 4l5 7h56q5 0 4 5l-6 34q-1 6-7 6H61q-6 0-7-6Z" fill="var(--mint)"/>
+            <path d="M57 108l6-34q1-5 6-5h31" />
+            <rect x="94" y="81" width="29" height="12" rx="3" fill="var(--card)"/>
+            <path d="M101 87h15m-76-54v12m-6-6h12m125 5v8m-4-4h8"/>
+          </g>
+        </svg>
+        <h3>还没有备份任务</h3>
+        <p>选一个发过微博的日期，先试着备份一天。</p>
+      </div>
     </section>
 
     <section id="view-archives" class="panel" aria-labelledby="archive-heading" hidden>
       <div class="panel-heading">
-        <h2 id="archive-heading">本地档案</h2>
+        <h2 id="archive-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9M9 13h6"/><rect x="2" y="3" width="20" height="6" rx="1.5"/></svg>本地档案</h2>
+        <div class="job-actions">
+          <input type="file" id="archive-file" accept=".json,application/json" hidden>
+          <button type="button" class="secondary" id="import-json" title="导入稳部落 JSON 档案，已有微博会保留">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>导入 JSON
+          </button>
+          <button type="button" class="secondary" id="export-json" aria-haspopup="dialog" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>导出 JSON
+          </button>
+        </div>
       </div>
       <div class="archive-toolbar">
         <label class="field">
           <span>微博账号</span>
           <select id="archive-user"><option value="">正在读取账号</option></select>
         </label>
+        <fieldset id="archive-order" disabled>
+          <legend>发布时间</legend>
+          <div>
+            <label class="check"><input type="radio" name="archiveOrder" value="asc" checked>从旧到新</label>
+            <label class="check"><input type="radio" name="archiveOrder" id="archive-desc" value="desc">从新到旧</label>
+          </div>
+        </fieldset>
       </div>
+      <form id="archive-search" role="search" aria-label="搜索当前账号的本地微博">
+        <input id="archive-query" type="search" aria-label="搜索当前账号的微博" maxlength="128" autocomplete="off"
+          placeholder="搜索当前账号的微博，多个关键词用空格分隔" required disabled>
+        <button type="submit" id="archive-search-submit" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>搜索
+        </button>
+      </form>
+      <div class="archive-search-info">
+        <p role="status" id="archive-search-status"></p>
+        <button type="button" class="text-action" id="archive-search-toggle" aria-controls="archive-results" aria-expanded="false" hidden>展开结果</button>
+      </div>
+      <div id="archive-results" hidden></div>
       <div id="archive-list"></div>
       <div class="archive-paging">
         <button type="button" id="previous-posts" class="secondary" disabled>上一页</button>
@@ -117,10 +272,200 @@
     </section>
 
     <section id="view-logs" class="panel" aria-labelledby="log-heading" hidden>
-      <div class="panel-heading"><h2 id="log-heading">运行日志</h2><button type="button" id="refresh-log" class="secondary">刷新</button></div>
-      <pre id="log">暂无日志</pre>
+      <div class="panel-heading">
+        <h2 id="log-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>运行日志</h2>
+        <label class="log-switch">开发者模式<input type="checkbox" role="switch" id="developer-mode" aria-describedby="developer-hint" disabled></label>
+      </div>
+      <p id="developer-hint" class="log-note">默认记录请求参数和返回摘要，失败时保存返回原文。开启开发者模式后还会保存成功请求的返回原文。</p>
+      <div class="log-toolbar">
+        <label class="field">
+          <span>日志范围</span>
+          <select id="log-scope">
+            <option value="">全局日志</option>
+            <option value="service">服务日志</option>
+            <optgroup id="log-jobs" label="备份任务"></optgroup>
+          </select>
+        </label>
+        <div class="log-refresh">
+          <label class="log-switch">自动刷新（每 3 秒）<input type="checkbox" role="switch" id="auto-refresh-log" checked></label>
+          <button type="button" id="refresh-log" class="secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2-5l2 2m0-6v6h-6"/></svg>刷新</button>
+        </div>
+      </div>
+      <p id="log-folder" class="log-note"></p>
+      <p id="log-write-error" class="job-error" role="alert" hidden></p>
+      <p id="log-hint" class="log-note" hidden>选择服务日志或备份任务后可使用 DSH 排障。</p>
+      <section id="diagnostics" aria-label="DSH 排障" hidden>
+        <div class="job-actions">
+          <button type="button" id="analyze-log"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.4 6 2.5 8.5 8 9-5.5.5-7.6 3-8 9-.4-6-2.5-8.5-8-9 5.5-.5 7.6-3 8-9ZM18 2v6m-3-3h6"/></svg><span id="analysis-label">让 DSH 排障</span></button>
+          <button type="button" id="copy-report" class="secondary">复制排障提示词</button>
+        </div>
+        <p id="diagnostic-message" class="log-note" role="status" hidden></p>
+        <label id="manual-copy" class="field" hidden>
+          <span>请手动复制排障提示词</span>
+          <textarea id="report-prompt" rows="5" readonly></textarea>
+        </label>
+        <div id="analysis-result" hidden>
+          <h3>最近一次分析</h3>
+          <pre id="analysis-text"></pre>
+        </div>
+      </section>
+      <div class="log-views">
+        <div class="segmented" role="group" aria-label="日志显示方式">
+          <button type="button" data-log-view="events" aria-pressed="true">全部事件</button>
+          <button type="button" data-log-view="issues" aria-pressed="false">仅异常</button>
+          <button type="button" data-log-view="raw" aria-pressed="false">日志原文</button>
+        </div>
+        <span>最近 64 KB</span>
+      </div>
+      <div id="log-events" aria-label="最近事件"></div>
+      <pre id="log" hidden>暂无日志</pre>
     </section>
   </main>
+  <dialog id="export-json-dialog" aria-labelledby="export-json-heading">
+    <form id="export-json-form" class="settings">
+      <h2 id="export-json-heading">导出 JSON 档案</h2>
+      <p id="export-json-account"></p>
+      <div class="fields two">
+        <label class="field"><span>起始日期</span><input type="date" id="json-from"></label>
+        <label class="field"><span>结束日期</span><input type="date" id="json-to"></label>
+      </div>
+      <p class="log-note">按北京时间筛选，留空导出全部日期。文件包含账号资料、微博正文和图片链接，可导入另一台设备。离线看图请导出带图的 PDF 或 HTML 电子书。</p>
+      <p id="export-json-error" class="job-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="cancel-export-json" class="secondary">取消</button>
+        <button type="submit" id="save-json">保存 JSON</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="image-viewer" aria-labelledby="image-title">
+    <header>
+      <h2 id="image-title">图片预览</h2>
+      <span id="image-size"></span>
+      <button type="button" id="image-zoom" aria-pressed="false">放大</button>
+      <button type="button" id="image-close" aria-label="关闭图片预览" title="关闭（Esc）" autofocus>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div id="image-stage">
+      <div id="image-message">
+        <p id="image-status" role="status"></p>
+        <button type="button" id="image-retry" hidden>重新加载</button>
+      </div>
+    </div>
+    <div id="image-navigation" hidden>
+      <button type="button" id="image-previous" aria-label="上一张" title="上一张（←）"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+      <span id="image-position" aria-live="polite"></span>
+      <button type="button" id="image-next" aria-label="下一张" title="下一张（→）"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+    </div>
+  </dialog>
+  <dialog id="response-dialog" aria-labelledby="response-title">
+    <div class="panel-heading">
+      <h2 id="response-title">返回原文</h2>
+      <form method="dialog" class="job-actions">
+        <button type="button" id="format-response" class="secondary" hidden>分行查看</button>
+        <button type="button" id="copy-response" disabled>复制原文</button>
+        <button class="secondary" autofocus>关闭</button>
+      </form>
+    </div>
+    <p id="response-name" class="log-note"></p>
+    <p id="response-status" class="log-note" role="status"></p>
+    <textarea id="response-body" readonly spellcheck="false" aria-labelledby="response-title" hidden></textarea>
+    <div id="response-copy-toast" aria-hidden="true" hidden></div>
+  </dialog>
+  <dialog id="daily-dialog" aria-labelledby="daily-title">
+    <div class="panel-heading">
+      <div><h2 id="daily-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 15h1m3 0h1m3 0h1"/></svg>任务明细</h2><span id="daily-user"></span></div>
+      <form method="dialog">
+        <button type="button" id="daily-refresh" class="secondary">刷新</button>
+        <button class="secondary" autofocus>关闭</button>
+      </form>
+    </div>
+    <div class="daily-toolbar">
+      <div class="segmented" role="group" aria-label="明细显示方式">
+        <button type="button" id="show-ranges" aria-pressed="true">抓取进度</button>
+        <button type="button" id="show-days" aria-pressed="false">年度日历</button>
+      </div>
+      <div id="range-tools">
+        <span id="range-count"></span>
+        <button type="button" id="expand-all" class="text-action">全部展开</button>
+        <button type="button" id="collapse-all" class="text-action">全部收起</button>
+      </div>
+      <div id="daily-tools" hidden>
+        <button type="button" id="daily-prev" class="secondary">上一年</button>
+        <select id="daily-year" aria-label="选择年份"></select>
+        <button type="button" id="daily-next" class="secondary">下一年</button>
+      </div>
+    </div>
+    <div id="range-hint" class="date-hint">
+      <span id="range-guide"></span>
+      <span id="range-latest"></span>
+    </div>
+    <div id="calendar-legend" hidden>
+      <span data-state="done">已完成 <b id="days-done"></b></span>
+      <span data-state="pending">待抓取 <b id="days-pending"></b></span>
+      <span data-state="details" title="已保存微博，仍有长文或文章等待补全">待补全 <b id="days-details"></b></span>
+      <span data-state="failed">失败 <b id="days-failed"></b></span>
+      <span data-state="outside">范围外</span>
+    </div>
+    <p id="retry-message" role="status" hidden></p>
+    <p id="daily-message" role="status" hidden></p>
+    <div id="daily-scroll">
+      <table id="range-table" aria-label="按日期查看抓取进度">
+        <thead><tr><th scope="col">日期范围</th><th scope="col">抓取情况</th><th scope="col">微博显示</th><th scope="col">实际找到</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+        <tbody id="range-rows"></tbody>
+      </table>
+      <div id="year-calendar" role="group" aria-label="每日抓取结果，方向键切换日期" hidden></div>
+    </div>
+    <div id="day-detail" hidden>
+      <div aria-live="polite">
+        <div class="day-title"><strong id="day-date"></strong><span id="day-status"></span><span id="day-source"></span></div>
+        <p id="day-counts"></p>
+        <p id="day-issue" hidden></p>
+      </div>
+      <button type="button" id="fill-day" class="secondary">填入抓取日期</button>
+    </div>
+  </dialog>
+  <dialog id="delete-job-dialog" aria-labelledby="delete-job-title" aria-describedby="delete-job-summary delete-job-message">
+    <h2 id="delete-job-title">删除这项任务？</h2>
+    <p id="delete-job-summary"></p>
+    <p id="delete-job-message">任务将从列表中移除。如果任务正在执行，删除后会停止。已保存的微博、图片和导出文件都会保留。</p>
+    <p id="delete-job-error" class="job-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" id="cancel-delete-job" class="secondary" autofocus>取消</button>
+      <button type="button" id="confirm-delete-job">删除任务</button>
+    </div>
+  </dialog>
+  <dialog id="pdf-browser-dialog" aria-labelledby="pdf-browser-title" aria-describedby="pdf-browser-message">
+    <h2 id="pdf-browser-title">导出 PDF 需要浏览器</h2>
+    <p id="pdf-browser-message" role="status"></p>
+    <div class="dialog-actions">
+      <button type="button" id="cancel-pdf" class="secondary" autofocus>仅导出 HTML</button>
+      <button type="button" id="retry-pdf-browser" class="secondary">重新检测</button>
+      <button type="button" id="download-chrome">下载 Chrome
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14m0-9H5v14h14v-5"/></svg>
+      </button>
+    </div>
+  </dialog>
+  <dialog id="version-dialog" aria-labelledby="version-heading" aria-describedby="version-message">
+    <div class="panel-heading">
+      <h2 id="version-heading">检查更新</h2>
+      <button type="button" id="close-version" class="secondary" aria-label="关闭更新提示" title="关闭">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+    <p id="version-message"></p>
+    <div id="version-notes" hidden>
+      <h3>本次更新</h3>
+      <ul id="version-changes"></ul>
+    </div>
+    <p id="version-hint" hidden>关闭后不再自动提醒此版本。你仍可在工作台顶部检查更新。</p>
+    <div class="dialog-actions">
+      <button type="button" id="dismiss-version" class="secondary" autofocus>关闭</button>
+      <button type="button" id="update-guide" hidden><span id="update-action">打开官网</span>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14m0-9H5v14h14v-5"/></svg>
+      </button>
+    </div>
+  </dialog>
   <dialog id="login-check-dialog" aria-labelledby="login-check-heading" aria-describedby="login-check-message">
     <h2 id="login-check-heading">登录检查结果</h2>
     <p id="login-check-message"></p>

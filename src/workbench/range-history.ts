@@ -1,0 +1,141 @@
+import dayjs from 'dayjs'
+import type { Knex } from 'knex'
+import { weiboDay } from '../library/weibo-date.js'
+import { planInitialRanges, rangeBounds, type DateRange } from './date-range.js'
+
+type Key = { job_id: string; account_uid: string }
+type Span = Pick<DateRange, 'startDate' | 'endDate'>
+type Source = Key & {
+  id: number
+  parent_id: number | null
+  checked_at: number | null
+  check_id: number | null
+  kind: DateRange['kind']
+  start_date: string
+  end_date: string
+  state: string
+  expected: number | null
+  observed: number
+  issue: string
+}
+type Day = { date: string; expected: number | null; observed: number }
+type Cached = Span & { source: Source; days: Day[] }
+
+// ISO 日期用连续的整数下标分配，避免受运行机器时区和夏令时影响。
+const dayNumber = (date: string) => Date.parse(date) / 86400000
+const isoDate = (day: number) => new Date(day * 86400000).toISOString().slice(0, 10)
+
+function historyEnd(checkedAt: number) {
+  // 北京时间 3 月 31 日查过的记录，闰年从 2 月 29 日（含）起重查。
+  return dayNumber(dayjs.utc(weiboDay(checkedAt / 1000)).subtract(1, 'month').format('YYYY-MM-DD'))
+}
+
+async function history(db: Knex, key: Key, span: Span) {
+  const job = await db('backup_job').where({ id: key.job_id }).first('login_uid')
+  if (!job?.login_uid) return []
+  // 登录账号影响可见范围。排除沿用结果，避免刷新缓存时间。
+  // 未发请求的子段只用来恢复原有分段边界。
+  return db('backup_range AS r')
+    .join('backup_job AS j', 'j.id', 'r.job_id')
+    .leftJoin('backup_range_check AS c', 'c.range_id', 'r.id')
+    .where({ 'j.login_uid': job.login_uid, 'r.account_uid': key.account_uid })
+    .where(q => q.where('c.reused', 0).orWhereNull('c.range_id'))
+    .whereNot('r.job_id', key.job_id)
+    .where('r.end_date', '>=', span.startDate).where('r.start_date', '<=', span.endDate)
+    .select<Source[]>('r.*', 'c.checked_at', 'c.range_id AS check_id')
+    .orderByRaw('coalesce(c.checked_at, j.created_at), r.id')
+}
+
+export async function planWithHistory(db: Knex, key: Key, span: Span) {
+  const rows = await history(db, key, span)
+  const fresh: DateRange[] = []
+  const cached: Cached[] = []
+  if (!rows.length) return { fresh: planInitialRanges(span), cached }
+
+  const first = dayNumber(span.startDate)
+  const length = dayNumber(span.endDate) - first + 1
+  const coverage = new Array<Source | undefined>(length)
+  const byId = new Map(rows.map(row => [row.id, row]))
+  const byParent = new Map<number, Source[]>()
+  // 新查询覆盖同一天的旧查询。父子统计冲突时，不能把子段单独算作成功。
+  for (const row of rows) {
+    if (row.parent_id !== null) {
+      const children = byParent.get(row.parent_id) ?? []
+      children.push(row)
+      byParent.set(row.parent_id, children)
+    }
+    if (row.check_id === null) continue
+    let parent = byId.get(row.parent_id)
+    while (parent && parent.state !== 'mismatch') parent = byId.get(parent.parent_id)
+    if (parent || row.state === 'merged') continue
+    const start = Math.max(0, dayNumber(row.start_date) - first)
+    const end = Math.min(length, dayNumber(row.end_date) + 1 - first)
+    const cutoff = row.checked_at ? historyEnd(row.checked_at) - first : start
+    const reusable = ['verified', 'limited', 'split'].includes(row.state)
+    coverage.fill(undefined, start, end)
+    if (reusable && start < cutoff) coverage.fill(row, start, Math.min(end, cutoff))
+  }
+
+  // 只复制命中日期的本次统计，不把数据库中其他任务存过的微博加进来。
+  const sources = [...new Set(coverage.filter(row => row && row.state !== 'split'))]
+  const jobs = [...new Set(sources.map(row => row.job_id))]
+  const counts = new Map<string, Day>()
+  for (let i = 0; i < jobs.length; i += 500) {
+    const days = await db('backup_day').where('account_uid', key.account_uid).whereIn('job_id', jobs.slice(i, i + 500))
+      .whereBetween('date', [span.startDate, span.endDate]).select('job_id', 'date', 'observed', 'expected')
+    for (const { job_id, ...day } of days) counts.set(job_id + ':' + day.date, day as Day)
+  }
+  for (let start = 0; start < length;) {
+    const source = coverage[start]
+    let end = start + 1
+    while (end < length && coverage[end] === source) end++
+    const startDate = isoDate(first + start)
+    const endDate = isoDate(first + end - 1)
+    const part = { startDate, endDate }
+    if (!source) {
+      fresh.push(...planInitialRanges(part))
+    } else if (source.state === 'split') {
+      // 直接读取首次查询时选定的子段。按页数跳级后，仅凭父段日期无法还原边界。
+      for (const child of byParent.get(source.id) ?? [source]) {
+        const from = child.start_date < startDate ? startDate : child.start_date
+        const to = child.end_date > endDate ? endDate : child.end_date
+        if (from <= to) fresh.push({ kind: child.kind, startDate: from, endDate: to, ...rangeBounds(from, to) })
+      }
+    } else {
+      const days: Day[] = []
+      for (let i = start; i < end; i++) {
+        const count = counts.get(source.job_id + ':' + isoDate(first + i))
+        if (count) days.push(count)
+      }
+      cached.push({ ...part, source, days })
+    }
+    start = end
+  }
+  return { fresh, cached }
+}
+
+export async function saveHistory(db: Knex, key: Key, cached: Cached[]) {
+  const checks: { account_uid: string; range_id: number; checked_at: number; reused: number }[] = []
+  const days: Day[] = []
+  for (let offset = 0; offset < cached.length; offset += 80) {
+    const batch = cached.slice(offset, offset + 80)
+    const rows = batch.map(({ startDate, endDate, source, days: stats }) => {
+      days.push(...stats)
+      const full = startDate === source.start_date && endDate === source.end_date
+      // 截取区间时无法把整段的微博总数分摊到单日。空区间是唯一的例外。
+      const expected = full || source.expected === 0 ? source.expected : null
+      return {
+        ...key, kind: source.kind, start_date: startDate, end_date: endDate,
+        expected, observed: stats.reduce((n, day) => n + day.observed, 0), state: source.state,
+        issue: full ? source.issue : source.state === 'limited' ? '原时段仅能读取部分可见微博。' : '',
+      }
+    })
+    const inserted = await db('backup_range').insert(rows).returning(['id', 'start_date'])
+    const ids = new Map(inserted.map(row => [row.start_date, row.id]))
+    for (const item of batch) {
+      checks.push({ account_uid: key.account_uid, range_id: ids.get(item.startDate), checked_at: item.source.checked_at, reused: 1 })
+    }
+  }
+  for (let i = 0; i < checks.length; i += 240) await db('backup_range_check').insert(checks.slice(i, i + 240))
+  for (let i = 0; i < days.length; i += 180) await db('backup_day').insert(days.slice(i, i + 180).map(day => ({ ...key, ...day })))
+}

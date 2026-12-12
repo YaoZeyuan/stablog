@@ -6,6 +6,9 @@ import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
+import { createDiagnostics, type Diagnosis } from './diagnostics.js'
+import { attachDiagnosis } from './diagnosis-ipc.js'
+import { diagnoseWithDsh, type DiagnosisContext } from './dsh-diagnosis.js'
 
 export const name = 'stablog-host'
 export const inject = ['webServer', 'connection']
@@ -15,7 +18,19 @@ const loopback = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i
 const artifactId = '[a-zA-Z0-9_-]{1,100}'
 const allowedDownload = new RegExp(`^/stablog/artifacts/${artifactId}/${artifactId}$`)
 
+function isArchiveExport(url: URL) {
+  if (!/^\/stablog\/archives\/\d{1,25}\/export$/.test(url.pathname)) return false
+  // 只转发两个可选日期，不允许同一个参数出现多次。实际日期及其顺序由工作台校验。
+  const seen = new Set<string>()
+  for (const [key, value] of url.searchParams) {
+    if ((key !== 'from' && key !== 'to') || seen.has(key) || (value && !/^\d{4}-\d{2}-\d{2}$/.test(value))) return false
+    seen.add(key)
+  }
+  return true
+}
+
 type Context = {
+  get<K extends keyof DiagnosisContext>(key: K): DiagnosisContext[K] | undefined
   connection: { requestRejection(request: IncomingMessage): number | undefined }
   webServer: {
     register(route: {
@@ -44,6 +59,7 @@ export class WorkbenchService {
   constructor(
     private readonly dataDir: string,
     private readonly entry = fileURLToPath(new URL('./server.js', import.meta.url)),
+    private readonly diagnose?: Diagnosis,
   ) {}
 
   status() { return this.current }
@@ -54,6 +70,7 @@ export class WorkbenchService {
     if (this.opening) return this.opening
     if (this.current.state === 'running') return Promise.resolve()
     this.current = { state: 'starting' }
+    const { record } = createDiagnostics(this.dataDir)
     const session = randomBytes(32).toString('hex')
     const child = fork(this.entry, [], {
       env: {
@@ -62,10 +79,12 @@ export class WorkbenchService {
         STABLOG_DSH_DATA_DIR: this.dataDir,
         STABLOG_WORKBENCH_SESSION: session,
       },
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
       execArgv: [],
     })
     this.child = child
+    child.stderr.setEncoding('utf8').on('data', text => record('service', { event: 'child_stderr', text }))
+    attachDiagnosis(child, this.diagnose)
     this.opening = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => fail('稳部落服务启动超时'), 20000)
       let ready = false
@@ -75,6 +94,7 @@ export class WorkbenchService {
         settled = true
         clearTimeout(timer)
         if (this.current.state !== 'stopping') this.current = { state: 'failed', message }
+        record('service', { event: 'startup_failed', message })
         child.kill()
         reject(new Error(message))
       }
@@ -94,8 +114,12 @@ export class WorkbenchService {
         }
         resolve()
       })
-      child.on('error', () => fail('无法使用 DSH 的 Node.js 启动稳部落服务'))
-      child.once('close', () => {
+      child.on('error', error => {
+        record('service', { event: 'child_error', error })
+        fail('无法使用 DSH 的 Node.js 启动稳部落服务')
+      })
+      child.once('close', (code, signal) => {
+        record('service', { event: 'child_exit', code, signal, state: this.current.state })
         if (!ready) fail('稳部落服务未能就绪')
         if (this.child !== child) return
         this.child = undefined
@@ -138,18 +162,21 @@ export class WorkbenchService {
     if (this.current.state !== 'running' || !this.current.url || !this.session) return json(response, 409, { error: '请先启动稳部落' })
     const target = new URL('/api' + path.slice(prefix.length), this.current.url)
     const signal = new AbortController()
-    const abort = () => signal.abort()
+    const abort = () => { if (!response.writableFinished) signal.abort() }
     response.once('close', abort)
     try {
       const result = await fetch(target, { headers: { 'x-stablog-session': this.session }, signal: signal.signal, redirect: 'error' })
-      if (!result.ok || !result.body) return json(response, result.status, { error: '无法读取导出文件' })
+      if (!result.ok || !result.body) {
+        await result.body?.cancel()
+        return json(response, result.status, { error: '无法读取导出文件' })
+      }
       const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
       for (const key of ['content-type', 'content-disposition', 'content-length']) {
         const value = result.headers.get(key)
         if (value) headers[key] = value
       }
       response.writeHead(200, headers)
-      await pipeline(Readable.fromWeb(result.body as import('node:stream/web').ReadableStream), response)
+      await pipeline(Readable.fromWeb(result.body as import('node:stream/web').ReadableStream), response, { signal: signal.signal })
     } finally {
       response.off('close', abort)
     }
@@ -178,9 +205,13 @@ export function createRoute(service: WorkbenchService, authorize: Context['conne
       const rejected = authorize(request)
       if (rejected) return json(response, rejected, { error: '请先登录 DSH' })
 
-      const path = new URL(request.url || '/', 'http://127.0.0.1').pathname
+      const url = new URL(request.url || '/', 'http://127.0.0.1')
+      const path = url.pathname
       if (request.method === 'GET' && path === prefix + '/status') return json(response, 200, service.status())
       if (request.method === 'GET' && allowedDownload.test(path)) return await service.download(path, response)
+      if (request.method === 'GET' && request.url === path + url.search && isArchiveExport(url)) {
+        return await service.download(path + url.search, response)
+      }
       if (request.method === 'POST' && request.headers['x-stablog-control'] === '1') {
         if (path === prefix + '/start') {
           await service.start()
@@ -206,7 +237,10 @@ export function apply(ctx: Context, config: { dataDir?: string } = {}) {
       : xdgDataHome && isAbsolute(xdgDataHome) ? xdgDataHome : join(homedir(), '.local', 'share')
   const dataDir = config.dataDir ?? join(base, 'stablog')
   if (!isAbsolute(dataDir)) throw new Error('稳部落数据目录必须为绝对路径')
-  const service = new WorkbenchService(dataDir)
+  const service = new WorkbenchService(dataDir, undefined, (id, prompt, signal) => diagnoseWithDsh({
+    agents: ctx.get('agents'),
+    agentDefaultModel: ctx.get('agentDefaultModel'),
+  }, prompt, join(dataDir, 'diagnostics', id), signal))
   ctx.effect(() => {
     const unregister = ctx.webServer.register({
       kind: 'prefix',

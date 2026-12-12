@@ -1,0 +1,106 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import semver from 'semver'
+import { githubDownloadUrl } from './github-release.mjs'
+
+export const registry = 'https://registry.npmjs.org/'
+export const versionFile = 'website/public/version.json'
+const changelog = new URL('../changelog.md', import.meta.url)
+const siteFile = new URL('../' + versionFile, import.meta.url)
+
+export async function readRegistry(name) {
+  const response = await fetch(new URL(encodeURIComponent(name), registry), {
+    // npm 的精简安装元数据没有逐版本的发布时间。
+    headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+    signal: AbortSignal.timeout(15000),
+  })
+  if (response.status === 404) return { versions: {}, tags: {}, time: {} }
+  if (!response.ok) throw new Error('npm 官方仓库返回 HTTP ' + response.status)
+  const data = await response.json()
+  if (!data.versions || !data['dist-tags']) throw new Error('无法读取 npm 官方仓库中的版本和标签')
+  return { versions: data.versions, tags: data['dist-tags'], time: data.time }
+}
+
+function changesFor(text, version) {
+  let found = false
+  const changes = []
+  for (const line of text.split(/\r?\n/)) {
+    const heading = /^#\s+(.+)$/.exec(line)
+    if (heading) {
+      if (found) break
+      found = heading[1].trim() === version
+    } else if (found) {
+      const item = /^(?:[-*+]|\d+[.)])\s+(.+)$/.exec(line)
+      if (item?.[1].trim()) changes.push(item[1].trim())
+    }
+  }
+  if (!found) return
+  if (!changes.length) throw new Error('请在 changelog.md 的 # ' + version + ' 下用列表填写本版更新说明')
+  return changes
+}
+
+// 发布之前把草稿归入确定的版本。独立同步只读正式归档的标题，避免复用上次说明。
+export function prepareChangelog(text, version) {
+  if (changesFor(text, version)) return text
+  const next = text.replace(/^#[ \t]+Unreleased[ \t]*$/m, '# ' + version)
+  if (!changesFor(next, version)) {
+    throw new Error('请在 changelog.md 中添加 # ' + version + ' 或 # Unreleased，并用列表填写本版更新说明')
+  }
+  return next
+}
+
+export function versionManifest({ versions, time }, text = readFileSync(changelog, 'utf8')) {
+  // 不使用 npm 的发布标签。预发布版本也参与同一套 SemVer 比较。
+  const version = Object.keys(versions)
+    .filter(value => /^\d/.test(value) && value.trim() === value && semver.valid(value))
+    .sort(semver.rcompare)[0]
+  if (!version) throw new Error('npm 官方仓库没有有效版本')
+  const stamp = time?.[version]
+  if (typeof stamp !== 'string' || !Number.isFinite(Date.parse(stamp))) {
+    throw new Error('npm 缺少有效的发布时间，请核对 ' + version)
+  }
+  const changes = changesFor(text, version)
+  if (!changes) throw new Error('请在 changelog.md 中填写已发布版本 # ' + version + ' 的更新说明')
+  return {
+    schemaVersion: 1,
+    version,
+    publishedAt: new Date(stamp).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
+    changes,
+    homepageUrl: 'https://stablog.yaozeyuan.online/',
+  }
+}
+
+function existing(file) {
+  return existsSync(file) ? readFileSync(file, 'utf8').replaceAll('\r\n', '\n') : ''
+}
+
+export function syncVersion(manifest, file = siteFile) {
+  const next = JSON.stringify(manifest, null, 2) + '\n'
+  if (existing(file) === next) return false
+  writeFileSync(file, next)
+  return true
+}
+
+export async function syncPublishedVersion(published, { beforeWrite, file = siteFile, text, lookup = githubDownloadUrl } = {}) {
+  const previous = existing(file)
+  const manifest = versionManifest(published, text)
+  const downloadUrl = await lookup(manifest.version, published.versions[manifest.version].dist?.integrity)
+  if (downloadUrl) manifest.downloadUrl = downloadUrl
+  beforeWrite?.()
+  if (previous !== existing(file)) throw new Error('同步期间文档站版本清单已被修改，未覆盖本地改动')
+  return syncVersion(manifest, file)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    if (process.argv.length !== 2) throw new Error('用法：pnpm run sync-version')
+    const { name } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    const changed = await syncPublishedVersion(await readRegistry(name))
+    console.log(changed ? '已更新 ' + versionFile + '，请检查后提交并部署文档站。' : '文档站版本信息已同步。')
+  } catch (error) {
+    console.error(error.message)
+    console.error('请核对变更说明和工作区，修复后重新运行 pnpm run sync-version，无需再次发布 npm。')
+    process.exitCode = 1
+  }
+}
