@@ -140,7 +140,8 @@ export class PdfVolumes {
     for (;;) {
       this.signal?.throwIfAborted()
       const posts = this.pending.slice(0, count)
-      const part = { first: posts[0].date, last: posts.at(-1).date, posts: count, bytes: 0 }
+      const [first, last] = [posts[0].date, posts.at(-1).date].sort()
+      const part = { first, last, posts: count, bytes: 0 }
       const file = this.artifact(part)
       const writer = await assemble(posts, file.filename.slice(0, -4), this.signal)
       part.bytes = writer.size

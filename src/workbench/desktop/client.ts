@@ -208,7 +208,8 @@ type Loader = {
                 const download = exportUrl(request)
                 if (!download) return
                 const json = request.type === 'stablog:save-json'
-                const extension = json ? '.json' : /^\d+-\d+-pdf$/.test(request.id) ? '.pdf' : '.zip'
+                const format = /^\d+-\d+-(pdf|md)$/.exec(request.id)?.[1]
+                const extension = json ? '.json' : format ? '.' + format : '.zip'
                 const name = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') : ''
                 const stem = name.toLowerCase().endsWith(extension) ? name.slice(0, -extension.length) : ''
                 const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension

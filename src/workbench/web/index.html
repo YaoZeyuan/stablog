@@ -64,7 +64,7 @@
               <input type="checkbox" name="offline" id="offline"><span>跳过抓取，直接从本地数据导出</span>
             </label>
             <fieldset id="fetch-settings">
-              <legend>抓取日期范围 <span>北京时间</span></legend>
+              <legend>抓取日期范围 <span></span></legend>
               <div class="date-presets" role="group" aria-label="快捷选择抓取日期">
                 <button type="button" data-range="all">全部</button>
                 <button type="button" data-range="week">近 7 天</button>
@@ -90,15 +90,20 @@
                   <input type="checkbox" name="exportPdf" id="export-pdf" aria-controls="pdf-limits" aria-describedby="pdf-hint" checked>
                   <span>导出 PDF</span>
                 </label>
+                <label class="check" title="保存为 Markdown 文件（.md），不包含图片和视频">
+                  <input type="checkbox" name="exportMarkdown" id="export-markdown" aria-describedby="markdown-hint">
+                  <span>导出纯文本</span>
+                </label>
                 <label class="check">
                   <input type="checkbox" name="exportHtml" id="export-html" aria-controls="html-limits">
                   <span>导出 HTML</span>
                 </label>
+                <label class="check split-year">
+                  <input type="checkbox" name="volumeSplitBy" value="year" id="split-year">
+                  <span>按年分卷</span>
+                </label>
               </div>
-              <label class="check">
-                <input type="checkbox" name="volumeSplitBy" value="year" id="split-year">
-                <span>按年分卷</span>
-              </label>
+              <p id="markdown-hint" class="date-hint" hidden>纯文本保存为 Markdown 文件（.md），不含图片和视频。</p>
               <fieldset id="pdf-limits" aria-label="PDF 拆分设置">
                 <label class="volume-limit">
                   <span>每卷 PDF 体积上限（MB）<small>100–1,000 MB</small></span>
@@ -119,29 +124,30 @@
               </fieldset>
             </fieldset>
             <details class="options">
-              <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>导出设置</summary>
-              <p class="date-hint">只导出指定时间范围数据。留空导出全部时段</p>
+              <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>自定义导出设置</summary>
               <div class="export-dates">
-                <button type="button" id="copy-fetch-range" class="secondary">填入抓取日期</button>
+                <p class="date-hint">只导出指定时间范围数据。留空导出全部时段</p>
                 <button type="button" id="clear-export-range" class="secondary">导出全部</button>
               </div>
               <div class="fields two">
                 <label class="field"><span>导出起始日期</span><input type="date" name="outputFrom"></label>
                 <label class="field"><span>导出结束日期</span><input type="date" name="outputTo"></label>
-                <label class="field">
-                  <span>图片</span>
+                <label class="field" id="image-quality">
+                  <span>图片清晰度</span>
                   <select name="images">
                     <option value="default">标准</option><option value="hd">高清</option>
                     <option value="raw">原图</option><option value="none">无图</option>
                   </select>
                 </label>
                 <label class="field">
-                  <span>同日排序</span>
-                  <select name="order"><option value="desc">从新到旧</option><option value="asc">从旧到新</option></select>
+                  <span>发布时间排序</span>
+                  <select name="order"><option value="asc">从旧到新</option><option value="desc">从新到旧</option></select>
                 </label>
               </div>
-              <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创</span></label>
-              <label class="check"><input type="checkbox" name="onlyArticle"><span>仅文章</span></label>
+              <div class="export-filters">
+                <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创微博</span></label>
+                <label class="check"><input type="checkbox" name="onlyArticle"><span>仅微博文章</span></label>
+              </div>
             </details>
           </div>
         </div>

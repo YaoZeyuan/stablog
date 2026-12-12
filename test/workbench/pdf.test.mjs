@@ -147,6 +147,35 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
   })
 
   const skip = await hasPdfBrowser() ? false : '未安装受支持的系统浏览器，跳过真实打印'
+  await t.test('仅导 PDF 时，首年排版期间继续下载次年图片', { skip, timeout: 30000 }, async t => {
+    const author = { ...user, id: '81' }
+    const url = 'https://wx1.sinaimg.cn/large/later-year.png'
+    await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
+    await knex('total_mblog').insert([start - 1, start].map((timestamp, i) => ({
+      id: '81' + i, account_uid: author.id, post_publish_at: timestamp,
+      raw_json: JSON.stringify({ id: '81' + i, user: author, created_timestamp_at: timestamp,
+        text: i ? `元旦<img src="${url}">` : '跨年' }),
+    })))
+    const printing = Promise.withResolvers()
+    const progress = []
+    const fetch = t.mock.method(globalThis, 'fetch', async () => {
+      await printing.promise
+      return new Response(image, { headers: { 'content-type': 'image/png' } })
+    })
+    const files = await renderHtml({
+      jobId: 'pdf-prefetch', config: { ...config, configList: [{ uid: author.id }], outputStartAtMs: (start - 1) * 1000,
+        exportHtml: false, volumeSplitBy: 'year' },
+      onProgress(event) {
+        progress.push(event)
+        if (event.stage === 'pdf') printing.resolve()
+      },
+    })
+    assert.equal(fetch.mock.callCount(), 1)
+    assert.equal(progress.find(entry => entry.stage === 'pdf').downloaded, 0)
+    assert.partialDeepStrictEqual(progress.find(entry => entry.downloaded === 1), { stage: 'pdf', pdfProcessed: 0 })
+    assert.deepEqual(files.map(item => item.id), ['81-1-pdf', '81-2-pdf'])
+  })
+
   await t.test('跨天和跨批次合并仍然一条一页，重复导出复用两个独立文件', { skip }, async () => {
     const progress = []
     const published = []
@@ -213,6 +242,28 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.partialDeepStrictEqual(progress.at(-1), { stage: 'complete', reusedVolumes: 1, reusedPdfs: 1 })
     for (const file of files) assert.equal((await stat(file.archivePath)).mtimeMs, stamp.getTime())
     assert.deepEqual(requests.toSorted(), expectedRequests)
+  })
+
+  await t.test('从新到旧时 PDF 正文、卷号、日期书签保持同序，卷名仍标最早到最晚日期', { skip }, async () => {
+    const files = await renderHtml({
+      jobId: 'pdf-desc',
+      config: { ...config, exportHtml: false, postAtOrderBy: 'desc', pdfVolumePostCount: 2,
+        outputStartAtMs: (start + day + 78) * 1000 },
+    })
+    assert.deepEqual(files.map(file => file.filename), [
+      '合成账号(42)-微博整理-第001卷(共002卷)-2条-(2025-01-02~2025-01-03).pdf',
+      '合成账号(42)-微博整理-第002卷(共002卷)-1条-(2025-01-02~2025-01-02).pdf',
+    ])
+    const pdf = await PDFDocument.load(await readFile(files[0].archivePath))
+    const [latest, previous] = pdf.getPages()
+    assert.ok(latest.getHeight() > previous.getHeight(), '第三天的多行正文应排在第二天的短微博之前')
+    const month = pdf.catalog.lookup(PDFName.of('Outlines')).lookup(PDFName.of('First')).lookup(PDFName.of('First'))
+    const first = month.lookup(PDFName.of('First'))
+    const second = first.lookup(PDFName.of('Next'))
+    for (const [bookmark, label, page] of [[first, '03日', latest], [second, '02日', previous]]) {
+      assert.equal(bookmark.lookup(PDFName.of('Title')).decodeText(), label)
+      assert.equal(bookmark.lookup(PDFName.of('Dest')).get(0), page.ref)
+    }
   })
 
   await t.test('仅导 PDF 跳过网页目录和打包，断点复用后不生成多余的 ZIP，卷名更新总数', { skip }, async t => {

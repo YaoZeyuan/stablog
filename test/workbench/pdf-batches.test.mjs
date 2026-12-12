@@ -45,4 +45,12 @@ test('PDF 按日期和页内顺序续跑，单条跨页不会错配下一天的�
     { date: '2025-12-31', pages: 1 }, { date: '2026-01-01', pages: 2 },
     { date: '2026-01-01', pages: 1 }, { date: '2026-01-02', pages: 1 },
   ])
+
+  const descending = []
+  for await (const batch of pdf.batches(root, { title: '跨年倒序', postCount: 5 }, 2, 'desc')) {
+    descending.push(...batch.posts)
+  }
+  assert.deepEqual(descending, [
+    { date: '2026-01-01', pages: 1 }, { date: '2025-12-31', pages: 2 }, { date: '2025-12-31', pages: 1 },
+  ])
 })

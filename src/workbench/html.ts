@@ -17,7 +17,7 @@ export interface HtmlArtifact {
 }
 
 export interface HtmlProgress extends ImageCounts {
-  stage: 'preparing' | 'images' | 'packing' | 'pdf' | 'complete'
+  stage: 'preparing' | 'images' | 'packing' | 'pdf' | 'markdown' | 'complete'
   pages: number
   volumes: number
   completedVolumes: number
@@ -27,6 +27,9 @@ export interface HtmlProgress extends ImageCounts {
   reusedPdfs?: number
   pdfVolumes?: number
   oversizedPdfs?: number
+  markdownTotal?: number
+  markdownProcessed?: number
+  markdownVolumes?: number
 }
 
 export interface RenderHtmlOptions {
@@ -69,7 +72,7 @@ export async function renderHtml({
   if (typeof jobId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(jobId)) {
     throw new Error('无效的归档任务编号')
   }
-  if (!config.exportHtml && !config.exportPdf) throw new Error('请至少选择一种导出格式（PDF 或 HTML）')
+  if (!config.exportHtml && !config.exportPdf && !config.exportMarkdown) throw new Error('请至少选择一种导出格式（PDF、纯文本或 HTML）')
   const { default: Generator } = require(join(runtimeDirectory, 'command/generate/customer.js')) as {
     default: typeof GenerateCustomer
   }
@@ -90,6 +93,7 @@ export async function renderHtml({
     stage: 'preparing', pages: 0, volumes: 0, completedVolumes: 0, reusedVolumes: 0,
     total: 0, downloaded: 0, cached: 0, failed: 0,
     ...(config.exportPdf && { pdfTotal: 0, pdfProcessed: 0, reusedPdfs: 0, pdfVolumes: 0, oversizedPdfs: 0 }),
+    ...(config.exportMarkdown && { markdownTotal: 0, markdownProcessed: 0, markdownVolumes: 0 }),
   }
   function update(patch: Partial<HtmlProgress>) {
     Object.assign(progress, patch)
@@ -125,6 +129,20 @@ export async function renderHtml({
       signal,
       onPage(total) { update({ pages: progress.pages + 1, total }) },
       onImages: update,
+      async writeMarkdown(uid, author, posts) {
+        const { writeMarkdown } = await import('./markdown.js')
+        const before = progress.markdownProcessed
+        update({ stage: 'markdown', markdownTotal: before + posts.length })
+        await writeMarkdown({
+          uid, author, posts, byYear: config.volumeSplitBy === 'year', directory: jobDirectory, staging: stagingRoot, signal,
+          progress: count => update({ markdownProcessed: before + count }),
+          async publish(artifact) {
+            await publish(artifact)
+            update({ markdownVolumes: progress.markdownVolumes + 1 })
+          },
+        })
+        if (config.exportHtml || config.exportPdf) update({ stage: 'preparing' })
+      },
       async prepareVolume(volume) {
         signal?.throwIfAborted()
         const { id, archivePath, htmlDirectory } = volumePaths(volume)
@@ -181,7 +199,7 @@ export async function renderHtml({
           signal?.throwIfAborted()
           update({ stage: 'pdf' })
           printer ??= new (await import('./pdf.js')).PdfExporter(signal)
-          for await (const batch of printer.batches(htmlDirectory, volume, skipped)) {
+          for await (const batch of printer.batches(htmlDirectory, volume, skipped, config.postAtOrderBy)) {
             await account.append(batch)
             update({ pdfProcessed: progress.pdfProcessed + batch.posts.length })
           }

@@ -159,6 +159,7 @@ const fetchStart = element<HTMLInputElement>('fetch-start')
 const fetchEnd = element<HTMLInputElement>('fetch-end')
 const offline = element<HTMLInputElement>('offline')
 const exportPdf = element<HTMLInputElement>('export-pdf')
+const exportMarkdown = element<HTMLInputElement>('export-markdown')
 const exportHtml = element<HTMLInputElement>('export-html')
 const pdfLimits = element<HTMLFieldSetElement>('pdf-limits')
 const htmlLimits = element<HTMLFieldSetElement>('html-limits')
@@ -180,7 +181,6 @@ const retryMessage = element('retry-message')
 let details: TaskDetails | undefined
 let dailyRequest: AbortController | undefined
 const pendingRetries = new Set<string>()
-const copyFetchRange = element<HTMLButtonElement>('copy-fetch-range')
 const rangeButtons = form.querySelectorAll<HTMLButtonElement>('button[data-range]')
 const archiveSelect = element<HTMLSelectElement>('archive-user')
 const archiveFile = element<HTMLInputElement>('archive-file')
@@ -938,6 +938,7 @@ function jobStatus(job: Job) {
       case 'images': return '正在处理图片'
       case 'packing': return '正在打包 HTML'
       case 'pdf': return '正在生成 PDF'
+      case 'markdown': return '正在导出纯文本'
       case 'complete': return '正在收尾'
       default: return '正在导出'
     }
@@ -970,16 +971,20 @@ function detailRetryButton(job: Job) {
 }
 
 const isPdf = (file: Artifact) => /\.pdf$/i.test(file.filename)
+const isMarkdown = (file: Artifact) => /\.md$/i.test(file.filename)
 
 function exportSummary(job: Job) {
   // 旧任务可能没保存格式开关，已完成的任务直接按可下载的文件统计。
   if (job.artifacts.length && ['complete', 'needs_rescan'].includes(job.status)) {
     const pdfVolumes = job.artifacts.filter(isPdf).length
-    const volumes = job.artifacts.length - pdfVolumes
-    return { withPdf: pdfVolumes > 0, withHtml: volumes > 0, pdfVolumes, volumes }
+    const markdownVolumes = job.artifacts.filter(isMarkdown).length
+    const volumes = job.artifacts.length - pdfVolumes - markdownVolumes
+    return { withPdf: pdfVolumes > 0, withHtml: volumes > 0, withMarkdown: markdownVolumes > 0, pdfVolumes, markdownVolumes, volumes }
   }
   return {
     withPdf: job.config.exportPdf, withHtml: job.config.exportHtml,
+    withMarkdown: job.config.exportMarkdown,
+    markdownVolumes: job.exportProgress?.markdownVolumes ?? job.artifacts.filter(isMarkdown).length,
     pdfVolumes: job.exportProgress?.pdfVolumes ?? job.artifacts.filter(isPdf).length,
     volumes: job.exportProgress?.volumes ?? 0,
   }
@@ -987,13 +992,13 @@ function exportSummary(job: Job) {
 
 function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<typeof exportSummary>) {
   if (job.phase !== 'html' || job.status === 'queued') return
-  const { withPdf, withHtml, pdfVolumes, volumes } = summary
+  const { withPdf, withHtml, pdfVolumes, markdownVolumes, volumes } = summary
   const progress = job.exportProgress
   if (!progress && !['complete', 'needs_rescan'].includes(job.status)) return
   const { stage = 'complete', total = 0, downloaded = 0, cached = 0, failed = 0, pages = 0, completedVolumes = 0,
     reusedVolumes = 0, pdfTotal = 0, pdfProcessed = 0, reusedPdfs = 0, oversizedPdfs = 0 } = progress ?? {}
   const complete = stage === 'complete'
-  if (complete && !volumes && !pdfVolumes) return
+  if (complete && !volumes && !pdfVolumes && !markdownVolumes) return
   const processed = downloaded + cached + failed
   const images = stage === 'images'
   const preparing = stage === 'preparing'
@@ -1010,6 +1015,11 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
       label = '整理微博'
       count = `已整理 ${pages} 页`
       max = 0
+    } else if (stage === 'markdown') {
+      label = '导出纯文本'
+      max = progress.markdownTotal ?? 0
+      value = progress.markdownProcessed ?? 0
+      count = `已写入 ${value} / ${max} 条微博`
     } else if (images) {
       label = '处理图片'
       count = total ? `已处理 ${processed} / ${total} 张 · ${Math.floor(processed * 100 / total)}%` : ''
@@ -1036,6 +1046,7 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
   }
   if (complete) {
     if (withPdf) stats.append(node('span', `PDF 共 ${pdfVolumes} 卷` + (reusedPdfs ? `（复用 ${reusedPdfs} 卷）` : '')))
+    if (markdownVolumes) stats.append(node('span', `纯文本共 ${markdownVolumes} 卷`))
     if (withHtml) stats.append(node('span', `HTML 共 ${volumes} 卷${reuse}`))
   } else if (withPdf) {
     if (withHtml && (images || stage === 'pdf') && volumes) stats.append(node('span', `HTML 已导出 ${completedVolumes} / ${volumes} 卷`))
@@ -1048,6 +1059,9 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
     if (!withPdf && reusedVolumes) stats.append(node('span', `已复用 ${reusedVolumes} 卷`))
   } else if (total) {
     if (!images) stats.append(node('span', complete ? `图片 ${total} 张` : `图片已处理 ${processed} / ${total} 张`))
+    if (job.status === 'running' && (stage === 'packing' || stage === 'pdf') && processed < total) {
+      stats.append(node('span', '正在下载后续图片'))
+    }
     stats.append(node('span', `新下载 ${downloaded} 张`), node('span', `使用缓存 ${cached} 张`))
     if (failed) stats.append(node('span', `失败 ${failed} 张`, 'export-failed'))
     if (!withPdf && images && volumes) stats.append(node('span', `HTML 已完成 ${completedVolumes} / ${volumes} 卷${reuse}`))
@@ -1081,7 +1095,8 @@ function jobItem(job: Job, includeDownloads = true) {
   const { fetchStartDate, fetchEndDate, isSkipFetch, onlyRetry } = job.config
   const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
   const summary = exportSummary(job)
-  const formats = [summary.withPdf && 'PDF', summary.withHtml && 'HTML'].filter(Boolean).join(' 和 ')
+  const selected = [summary.withPdf && 'PDF', summary.withMarkdown && '纯文本', summary.withHtml && 'HTML'].filter(Boolean)
+  const formats = selected.join(selected.length > 2 ? '、' : ' 和 ')
   const description = isSkipFetch ? '从本地数据导出 ' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)} · `
   account.append(node('p', description + formats, 'job-range'))
   title.append(avatar, account, node('span', jobStatus(job), 'job-status'))
@@ -1356,8 +1371,9 @@ function taskConfig() {
   const values = new FormData(form)
   const get = (name: string) => String(values.get(name) ?? '')
   const withPdf = values.has('exportPdf')
+  const withMarkdown = values.has('exportMarkdown')
   const withHtml = values.has('exportHtml')
-  if (!withPdf && !withHtml) throw new Error('请至少选择一种导出格式')
+  if (!withPdf && !withHtml && !withMarkdown) throw new Error('请至少选择一种导出格式')
   const pdfPostLimit = get('pdfVolumePostCount')
   const targets = [...new Set(get('targets').split(/\r?\n/).flatMap(line => {
     const value = line.trim()
@@ -1378,6 +1394,7 @@ function taskConfig() {
     outputStartAtMs,
     outputEndAtMs,
     exportPdf: withPdf,
+    exportMarkdown: withMarkdown,
     exportHtml: withHtml,
     pdfVolumeSizeMb: withPdf ? Number(get('pdfVolumeSizeMb') || 500) : undefined,
     pdfVolumePostCount: withPdf && pdfPostLimit ? Number(pdfPostLimit) : undefined,
@@ -1849,7 +1866,7 @@ function appendDownloads(item: HTMLElement, job: Job) {
   function appendFiles(container: HTMLElement) {
     const artifacts = [...job.artifacts].sort((a, b) => fileOrder.compare(a.id, b.id))
     for (const artifact of artifacts) {
-      const label = isPdf(artifact) ? '保存 PDF' : '保存 HTML'
+      const label = isPdf(artifact) ? '保存 PDF' : isMarkdown(artifact) ? '保存纯文本' : '保存 HTML'
       container.append(download(artifact, label))
     }
   }
@@ -2327,12 +2344,10 @@ window.addEventListener('focus', () => {
   updateDateRange(selected?.dataset.range)
 })
 
-function setExportDates(from: string, to: string) {
-  form.querySelector<HTMLInputElement>('[name="outputFrom"]').value = from
-  form.querySelector<HTMLInputElement>('[name="outputTo"]').value = to
-}
-copyFetchRange.addEventListener('click', () => setExportDates(fetchStart.value, fetchEnd.value))
-element('clear-export-range').addEventListener('click', () => setExportDates('', ''))
+element('clear-export-range').addEventListener('click', () => {
+  form.querySelector<HTMLInputElement>('[name="outputFrom"]').value = ''
+  form.querySelector<HTMLInputElement>('[name="outputTo"]').value = ''
+})
 
 let pdfCheck: AbortController | undefined
 let pdfReady: Promise<boolean> | undefined
@@ -2346,7 +2361,10 @@ function resetPdfCheck() {
 function updateExportFormats() {
   pdfLimits.disabled = pdfLimits.hidden = !exportPdf.checked
   htmlLimits.disabled = htmlLimits.hidden = !exportHtml.checked
-  exportPdf.setCustomValidity(exportPdf.checked || exportHtml.checked ? '' : '请至少选择一种导出格式')
+  const illustrated = exportPdf.checked || exportHtml.checked
+  element('markdown-hint').hidden = !exportMarkdown.checked
+  element('image-quality').hidden = exportMarkdown.checked && !illustrated
+  exportPdf.setCustomValidity(illustrated || exportMarkdown.checked ? '' : '请至少选择一种导出格式')
 }
 
 async function checkPdfBrowser() {
@@ -2367,13 +2385,15 @@ async function checkPdfBrowser() {
   }
   message.textContent = result
     ? '未检测到可用的浏览器。请安装 Chrome 或 Edge 后重新检测。Linux 也支持 Chromium。'
-    : '暂时无法检测本机浏览器。请重新检测，也可以先仅导出 HTML。'
+    : '暂时无法检测本机浏览器。请重新检测，也可以先导出纯文本或 HTML。'
+  element('cancel-pdf').textContent = exportMarkdown.checked ? '取消导出 PDF' : '仅导出 HTML'
   pdfHint.textContent = message.textContent
   if (!pdfBrowserDialog.open) pdfBrowserDialog.showModal()
   return false
 }
 
 exportHtml.addEventListener('change', updateExportFormats)
+exportMarkdown.addEventListener('change', updateExportFormats)
 exportPdf.addEventListener('change', () => {
   updateExportFormats()
   if (exportPdf.checked) pdfReady = checkPdfBrowser()
@@ -2387,7 +2407,7 @@ pdfBrowserDialog.addEventListener('cancel', resetPdfCheck)
 element('cancel-pdf').addEventListener('click', () => {
   resetPdfCheck()
   exportPdf.checked = false
-  exportHtml.checked = true
+  if (!exportMarkdown.checked) exportHtml.checked = true
   updateExportFormats()
   pdfBrowserDialog.close()
 })
@@ -2407,7 +2427,6 @@ form.addEventListener('submit', event => {
 function updateFormOptions() {
   element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked
   element('fetch-settings').hidden = offline.checked
-  copyFetchRange.hidden = offline.checked
   verifyDaily.disabled = offline.checked || onlyRetry.checked
   element('daily-option').hidden = verifyDaily.disabled
   updateQueryHint()

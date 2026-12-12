@@ -4,7 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { createRoute } from '../../dist/workbench/host.js'
 
-test('DSH 只转发授权的档案 JSON 导出路径与可选日期，保留 ZIP 下载', async () => {
+test('DSH 只转发授权的档案 JSON 导出路径与可选日期，以及已允许的成品下载路径', async () => {
   const requests = []
   const handler = createRoute({
     download(path, response) {
@@ -25,13 +25,14 @@ test('DSH 只转发授权的档案 JSON 导出路径与可选日期，保留 ZIP
     path, path + '?from=&to=', path + '?from=2026-11-01', path + '?to=2026-12-12',
     path + '?to=2026-12-12&from=2026-11-01',
     '/stablog/archives/1234567890123456789012345/export', '/stablog/artifacts/job-1/file_1',
-    '/stablog/artifacts/job-1/42-2-pdf', '/stablog/artifacts/job-1/all',
+    '/stablog/artifacts/job-1/42-2-pdf', '/stablog/artifacts/job-1/42-2-md', '/stablog/artifacts/job-1/all',
   ]
   for (const url of allowed) assert.equal(await request(url), 200, url)
   assert.equal(await request(path, 'POST'), 404)
   assert.equal(await request(path, 'GET', { denied: true }), 401)
   assert.equal(await request(path, 'GET', { origin: 'https://other.example' }), 403)
   for (const url of [
+    '/stablog/artifacts/job-1/42-2.md', '/stablog/artifacts/job-1/42-2-md/other',
     '/stablog/archives/123/preview', '/stablog/archives/x/export', '/stablog/archives//export',
     '/stablog/archives/12345678901234567890123456/export', '/stablog/archives/123/../42/export',
     path + '/other', path + '?format=json', path + '?from=2026-11-01&uid=42',
@@ -40,7 +41,7 @@ test('DSH 只转发授权的档案 JSON 导出路径与可选日期，保留 ZIP
   assert.deepEqual(requests, allowed)
 })
 
-test('工作台仅为活动 iframe 保存 JSON、ZIP 和 PDF，沿用 DSH 保存模式和结果回传', async t => {
+test('工作台仅为活动 iframe 保存 JSON、ZIP、Markdown 和 PDF，沿用 DSH 保存模式和结果回传', async t => {
   const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
   const origin = 'http://127.0.0.1:6135'
   const status = { state: 'running', url: origin + '/#' + 'a'.repeat(64) }
@@ -105,27 +106,39 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP 和 PDF，沿用 DSH 保存
     { uid: '42/export' }, { uid: '1'.repeat(26) }, { uid: 42 }, { from: '2026-01-01&uid=1' },
     { to: 42 }, { requestId: '' }, { type: 'other' },
   ]) await send({ ...json, ...invalid })
+  const md = { type: 'stablog:save', requestId: 'md', jobId: 'job', id: '42-1-md', filename: '纯文本.md' }
+  await send(md, { origin: host })
+  await send({ ...md, id: '../42-1-md' })
   assert.equal(saves.length, 0)
   await send(json)
+  await send(md)
+  await send({ ...md, requestId: 'md-fallback', filename: '纯文本.zip' })
   await send({ type: 'stablog:save', requestId: 'pdf', jobId: 'job', id: '42-1-pdf', filename: '第 1 卷.pdf' })
   fileActions.canSaveAs = false
   await send({ type: 'stablog:save-json', requestId: 'json-2', uid: '42', filename: '全部.json' })
   await send({ type: 'stablog:save', requestId: 'zip', jobId: 'job', id: 'book', filename: '备份.zip' })
+  await send({ ...md, requestId: 'md-2', filename: '长'.repeat(216) + '.md' })
   await send({ type: 'stablog:save', requestId: 'pdf-2', jobId: 'job', id: '42-2-pdf', filename: '长'.repeat(216) + '.pdf' })
   const path = host + '/stablog/archives/42/export'
   assert.deepEqual(saves, [
     [path + '?from=2026-11-01&to=2026-12-12', '稿件_42.json', 'saveAs', 'file'],
+    [host + '/stablog/artifacts/job/42-1-md', md.filename, 'saveAs', 'file'],
+    [host + '/stablog/artifacts/job/42-1-md', '稳部落电子书.md', 'saveAs', 'file'],
     [host + '/stablog/artifacts/job/42-1-pdf', '第 1 卷.pdf', 'saveAs', 'file'],
     [path, '全部.json', 'download', 'file'],
     [host + '/stablog/artifacts/job/book', '备份.zip', 'download', 'file'],
+    [host + '/stablog/artifacts/job/42-1-md', '长'.repeat(197) + '.md', 'download', 'file'],
     [host + '/stablog/artifacts/job/42-2-pdf', '长'.repeat(196) + '.pdf', 'download', 'file'],
   ])
   assert.deepEqual(reads, saves.map(([url]) => [url, 'same-origin']))
   assert.deepEqual(replies, [
     [{ type: 'stablog:save-result', requestId: 'json-1', status: 'saved' }, origin],
+    [{ type: 'stablog:save-result', requestId: 'md', status: 'saved' }, origin],
+    [{ type: 'stablog:save-result', requestId: 'md-fallback', status: 'saved' }, origin],
     [{ type: 'stablog:save-result', requestId: 'pdf', status: 'saved' }, origin],
     [{ type: 'stablog:save-result', requestId: 'json-2', status: 'requested' }, origin],
     [{ type: 'stablog:save-result', requestId: 'zip', status: 'requested' }, origin],
+    [{ type: 'stablog:save-result', requestId: 'md-2', status: 'requested' }, origin],
     [{ type: 'stablog:save-result', requestId: 'pdf-2', status: 'requested' }, origin],
   ])
 

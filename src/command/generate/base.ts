@@ -21,7 +21,8 @@ type ImageStatus = 'downloaded' | 'cached' | 'failed'
 type LocalImage = { path: string; source?: 'downloaded' | 'cached' }
 export type ImageCounts = { total: number; downloaded: number; cached: number; failed: number }
 
-async function runImageQueue<T>(items: T[], signal: AbortSignal | undefined, handle: (item: T) => Promise<unknown>) {
+async function runImageQueue<T>(items: T[], signal: AbortSignal | undefined, handle: (item: T) => Promise<unknown>,
+  onError?: (error: unknown) => void) {
   let cursor = 0
   async function worker() {
     try {
@@ -32,6 +33,7 @@ async function runImageQueue<T>(items: T[], signal: AbortSignal | undefined, han
     } catch (error) {
       // 发生写盘等不可恢复的异常时，等待其他已开始的写操作退出，再清理临时目录。
       cursor = items.length
+      onError?.(error)
       throw error
     }
   }
@@ -49,16 +51,21 @@ function remoteUrl(source: string) {
   if (url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url
 }
 
-// 一个 img 的候选地址是同一张图的不同来源。用首选地址去重，备用地址和 HTTP 重试不增加总数。
-function imageKey(sources: string[]) {
+// 候选地址按原始优先级尝试。遇到本地资源即止，避免额外请求后面的低优先级图。
+function* remoteCandidates(sources: string[]): Generator<URL, undefined> {
   for (const source of sources) {
     if (/^data:image\//i.test(source) || isEmotionUrl(source) || source.startsWith('../image/')) return
     const url = remoteUrl(source)
     if (!url) continue
     if (isDefaultWeiboAvatar(url)) return
     url.hash = ''
-    return url.href
+    yield url
   }
+}
+
+// 用首选地址去重，备用地址和 HTTP 重试不增加总数。
+function imageKey(sources: string[]) {
+  return remoteCandidates(sources).next().value?.href
 }
 
 function element(tag: string, attributes: Record<string, string>) {
@@ -114,7 +121,8 @@ class GenerateBase extends Base {
   protected workingDirectory?: string
   protected signal?: AbortSignal
   private readonly archivedImages = new Map<string, Promise<LocalImage | undefined>>()
-  private readonly failedUrls = new Set<string>()
+  // 任务内共享图片池的文件名（含失败结果），各卷只缓存自己目录下的副本。
+  private readonly poolFiles = new Map<string, ReturnType<typeof cacheArchiveImageWithSource>>()
   private readonly imageState = new Map<string, ImageStatus | 'pending'>()
   private readonly counts: ImageCounts = { total: 0, downloaded: 0, cached: 0, failed: 0 }
   protected onImages?: (counts: ImageCounts) => void
@@ -128,14 +136,57 @@ class GenerateBase extends Base {
       const key = imageKey(sources)
       if (!key) continue
       this.imageState.set(key, 'pending')
-      if (!queue.has(key)) queue.set(key, sources)
+      // 同一首选地址可能带不同的备用地址，保留各组候选，网络请求仍按 URL 去重。
+      queue.set(JSON.stringify(sources), sources)
     }
     this.counts.total = this.imageState.size
     return this.counts.total
   }
 
+  protected async withImageDownloads(volumes: VolumeImages[], write: (waitFor: (index: number) => Promise<void>) => Promise<void>) {
+    // 所有卷共用一组下载位。按卷、日期、正文中的出现顺序取图，某一卷就绪即可独立排版。
+    const controller = new AbortController()
+    const signal = this.signal ? AbortSignal.any([this.signal, controller.signal]) : controller.signal
+    const tasks = new Map<string, { sources: string[]; notify: (() => void)[] }>()
+    const ready = volumes.map(images => new Promise<void>(resolve => {
+      let remaining = images.size
+      if (!remaining) return resolve()
+      const done = () => { if (--remaining === 0) resolve() }
+      for (const [key, sources] of images) {
+        const task = tasks.get(key)
+        if (task) task.notify.push(done)
+        else tasks.set(key, { sources, notify: [done] })
+      }
+    }))
+    const downloads = runImageQueue([...tasks.values()], signal, async ({ sources, notify }) => {
+      let outcome: ImageStatus = 'failed'
+      for (const url of remoteCandidates(sources)) {
+        const file = await this.poolFile(url, signal)
+        if (file) {
+          outcome = file.source
+          break
+        }
+      }
+      this.recordImage(sources, outcome)
+      for (const done of notify) done()
+    }, error => controller.abort(error))
+    tasks.clear()
+    // 写盘异常也要唤醒等待中的卷。打包或排版退出时停止后续下载，等在途任务收尾。
+    const settled = downloads.catch(() => {})
+    try {
+      await write(async index => {
+        await Promise.race([ready[index], settled])
+        signal.throwIfAborted()
+      })
+      await downloads
+    } finally {
+      controller.abort()
+      await settled
+    }
+  }
+
   protected async prepareVolumeImages(queue: VolumeImages) {
-    // 按卷跨日期排队。头像和正文中重复的地址只占一个下载位，避免逐页等待慢请求。
+    // 从图片池复制到当前卷，后续卷的下载只写入图片池。
     await runImageQueue([...queue.values()], this.signal, sources => this.resolveImage(sources))
     queue.clear()
   }
@@ -209,17 +260,20 @@ class GenerateBase extends Base {
       local = await this.localImage(source)
       if (local) break
     }
+    this.recordImage(sources, local?.source ?? 'failed')
+    return local?.path
+  }
+
+  private recordImage(sources: string[], outcome: ImageStatus) {
     const key = this.onImages && imageKey(sources)
     const previous = key && this.imageState.get(key)
-    if (previous === 'pending' || (previous === 'failed' && local?.source)) {
+    if (previous === 'pending' || (previous === 'failed' && outcome !== 'failed')) {
       // 另一卷可能成功补回之前失败的同一张图。
       if (previous === 'failed') this.counts.failed--
-      const outcome = local?.source ?? 'failed'
       this.imageState.set(key, outcome)
       this.counts[outcome]++
       this.onImages({ ...this.counts })
     }
-    return local?.path
   }
 
   private async localImage(source: string): Promise<LocalImage | undefined> {
@@ -262,13 +316,19 @@ class GenerateBase extends Base {
     if (archived) return { ...archived, path: archived.path + fragment }
   }
 
-  private async archiveImage(url: URL) {
-    if (this.failedUrls.has(url.href)) return
-    const cached = await cacheArchiveImageWithSource(url, this.signal)
-    if (!cached) {
-      this.failedUrls.add(url.href)
-      return
+  private poolFile(url: URL, signal?: AbortSignal) {
+    url.hash = ''
+    let file = this.poolFiles.get(url.href)
+    if (!file) {
+      file = cacheArchiveImageWithSource(url, signal)
+      this.poolFiles.set(url.href, file)
     }
+    return file
+  }
+
+  private async archiveImage(url: URL) {
+    const cached = await this.poolFile(url, this.signal)
+    if (!cached) return
     this.signal?.throwIfAborted()
     const filename = path.basename(cached.filename)
     await copyFile(cached.filename, path.join(this.htmlCacheImgPath, filename))

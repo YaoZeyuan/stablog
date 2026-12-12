@@ -37,6 +37,7 @@ async function loadForm() {
       constructor() {
         super([
           ['targets', field('targets').value],
+          ['order', field('order').value || 'asc'],
           ['fetchStartDate', start.value], ['fetchEndDate', end.value],
           ['outputFrom', '2024-02-29'], ['outputTo', '2024-02-29'],
         ])
@@ -44,6 +45,7 @@ async function loadForm() {
         if (field('only-retry').checked) this.set('onlyRetry', 'on')
         if (field('offline').checked) this.set('offline', 'on')
         if (field('export-pdf').checked) this.set('exportPdf', 'on')
+        if (field('export-markdown').checked) this.set('exportMarkdown', 'on')
         if (field('export-html').checked) this.set('exportHtml', 'on')
         if (field('split-year').checked) this.set('volumeSplitBy', 'year')
         if (!field('html-limits').disabled) this.set('volumeSplitCount', field('volumeSplitCount').value)
@@ -203,6 +205,31 @@ test('分卷表单使用共用的年份开关，HTML 和 PDF 分别限制条数�
     assert.equal(/\brequired\b/.test(tag), value !== undefined)
     assert.equal(tag.match(/\bvalue="([^"]*)"/)?.[1] ?? '', String(value ?? ''))
   }
+})
+
+test('默认整卷按发布时间升序，单独勾选纯文本不检测浏览器', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  assert.match(markup, /导出 PDF[\s\S]*导出纯文本[\s\S]*导出 HTML[\s\S]*按年分卷/)
+  assert.match(markup, /自定义导出设置[\s\S]*发布时间排序<\/span>\s*<select name="order"><option value="asc">从旧到新/)
+  assert.match(markup, /仅原创微博[\s\S]*仅微博文章/)
+  assert.doesNotMatch(markup.split('</form>')[0], /同日排序|填入抓取日期/)
+  const { browser, field } = await loadForm()
+  browser.window.matchMedia = () => ({ matches: false })
+  browser.refreshState = async () => {}
+  browser.fetch = () => assert.fail('导出纯文本不应检查浏览器')
+  let posted
+  browser.post = async (path, config) => { posted = config }
+  assert.equal(browser.taskConfig().postAtOrderBy, 'asc')
+  changeBackupOption(field, 'offline', true)
+  changeBackupOption(field, 'export-pdf', false)
+  changeBackupOption(field, 'export-markdown', true)
+  field('order').value = 'desc'
+  assert.equal(field('markdown-hint').hidden, false)
+  assert.equal(field('image-quality').hidden, true)
+  await browser.createBackup(browser.taskConfig())
+  assert.equal(posted.exportMarkdown, true)
+  assert.equal(posted.exportPdf || posted.exportHtml, false)
+  assert.equal(posted.postAtOrderBy, 'desc')
 })
 
 test('按年开关独立于条数，PDF 额度随导出方式切换，空白条数不继承 HTML 上限', async () => {
@@ -1223,6 +1250,11 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   assert.equal(packing.bar.value, 2)
   assert.equal(packing.bar.max, 3)
   assert.match(packing.text, /已完成 2 \/ 3 卷.*图片已处理 100 \/ 100 张/)
+  assert.doesNotMatch(packing.text, /正在下载后续图片/)
+  for (const stage of ['packing', 'pdf']) {
+    assert.match(render({ ...images, stage }).text, /图片已处理 44 \/ 100 张.*正在下载后续图片/)
+    assert.doesNotMatch(render({ ...images, stage }, { status: 'paused' }).text, /正在下载后续图片/)
+  }
   const noImages = render({ stage: 'packing', total: 0 })
   assert.equal(noImages.bar.max, 3)
   assert.doesNotMatch(noImages.text, /图片|下载|NaN|Infinity/)

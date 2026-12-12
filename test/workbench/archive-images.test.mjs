@@ -328,6 +328,26 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       '合成账号(42)-微博整理-HTML-第001卷(共002卷)-1条-(2024-12-31~2024-12-31).zip',
       '合成账号(42)-微博整理-HTML-第002卷(共002卷)-4条-(2025-01-01~2025-01-01).zip',
     ])
+    const descending = { ...config, postAtOrderBy: 'desc', exportMarkdown: true }
+    const mixed = await renderHtml({ jobId: 'midnight-desc', config: descending })
+    const html = mixed.find(item => item.filename.endsWith('.zip'))
+    assert.equal(html.filename, archive.filename)
+    const reversed = readZipEntries(await readFile(html.archivePath))
+    assert.match(reversed.get('index.html').toString(), /2024-12-31 至 2025-01-01[\s\S]*#year-2025[\s\S]*#year-2024/)
+    assert.ok(reversed.get('html/2025-01-01.html').includes('href="./2024-12-31.html">下一页'))
+    assert.ok(reversed.get('html/2024-12-31.html').includes('href="./2025-01-01.html">上一页'))
+    const markdown = await readFile(mixed.find(item => item.filename.endsWith('.md')).archivePath, 'utf8')
+    assert.match(markdown, /## 2025-01-01 00:00[\s\S]*## 2024-12-31 23:59\s+跨年前一秒/)
+    assert.doesNotMatch(markdown, /sinaimg|video\.weibo|<img|data:image/)
+    const beforeText = requests.length
+    const textFiles = await renderHtml({ jobId: 'plain-text', onProgress: options.onProgress,
+      config: { ...descending, exportHtml: false, volumeSplitBy: 'year', imageQuilty: 'default' } })
+    assert.equal(requests.length, beforeText)
+    assert.deepEqual(textFiles.map(item => item.filename), [
+      '合成账号(42)-微博整理-纯文本-第001卷(共002卷)-4条-(2025-01-01~2025-01-01).md',
+      '合成账号(42)-微博整理-纯文本-第002卷(共002卷)-1条-(2024-12-31~2024-12-31).md',
+    ])
+    assert.partialDeepStrictEqual(progress.at(-1), { stage: 'complete', pages: 0, total: 0, markdownProcessed: 5, markdownVolumes: 2 })
   })
 
   await t.test('按年时仍限制每卷条数，超限的单日按阅读顺序拆分，每卷可从根目录独立阅读', async () => {
@@ -383,6 +403,65 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.equal(after[0].fingerprint, before[0].fingerprint)
     assert.notEqual(after[1].fingerprint, before[1].fingerprint)
     assert.notEqual(after[0].groupFingerprint, group)
+  })
+
+  await t.test('当前卷导出时持续下载后续卷，重复地址只计一次，下载结果仅复制到引用它的卷', { timeout: 15000 }, async t => {
+    const author = { id: '76', screen_name: '连续下载', avatar_hd: 'https://wx1.sinaimg.cn/large/shared.png' }
+    const url = i => `https://wx1.sinaimg.cn/large/volume-${i}.png`
+    await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
+    await knex('total_mblog').insert([1, 2, 3].map(i => ({
+      id: '76' + i, account_uid: author.id, post_publish_at: timestamp + i,
+      raw_json: JSON.stringify({ id: '76' + i, user: author, created_timestamp_at: timestamp + i, text: `图${i}<img src="${url(i)}">` }),
+    })))
+    const packing = Promise.withResolvers()
+    const started = []
+    t.mock.method(globalThis, 'fetch', async input => {
+      started.push(String(input))
+      if (String(input) !== url(1) && String(input) !== author.avatar_hd) await packing.promise
+      return new Response(image, { headers: { 'content-type': 'image/png' } })
+    })
+    const snapshots = []
+    const volumes = await renderHtml({
+      config: { ...options.config, configList: [{ uid: author.id }], outputEndAtMs: (timestamp + 3) * 1000, volumeSplitCount: 1 },
+      jobId: 'continuous-images',
+      onProgress(snapshot) {
+        snapshots.push(snapshot)
+        if (snapshot.stage === 'packing') packing.resolve()
+      },
+      async onVolumePublished(artifact) {
+        if (artifact.id !== '76-1') return
+        // 模拟首卷保存较慢，后两卷的图片应该在此期间完成。
+        for (let i = 0; i < 200 && snapshots.at(-1).downloaded < 4; i++) await new Promise(resolve => setTimeout(resolve, 10))
+        assert.partialDeepStrictEqual(snapshots.at(-1), { stage: 'packing', total: 4, downloaded: 4, completedVolumes: 0 })
+      },
+    })
+    assert.equal(snapshots.find(s => s.stage === 'packing').downloaded, 2)
+    assert.deepEqual(started.sort(), [author.avatar_hd, url(1), url(2), url(3)].sort())
+    assert.equal(volumes.length, 3)
+    for (const [index, part] of volumes.entries()) {
+      const files = readZipEntries(await readFile(part.archivePath))
+      const images = [...files.keys()].filter(name => /^image\/.*\.png$/.test(name))
+      assert.deepEqual(images.sort(), [author.avatar_hd, url(index + 1)].map(src => 'image/' + createHash('md5').update(src).digest('hex') + '.png').sort())
+    }
+  })
+
+  await t.test('打包出错会取消仍在进行的后续卷图片请求', async t => {
+    const { default: Generator } = require('../../dist/command/generate/base.js')
+    const generator = new Generator()
+    const queues = [new Map(), new Map()]
+    generator.collectImages('<img src="https://wx1.sinaimg.cn/large/cancel-next-volume.png">', queues[1])
+    const started = Promise.withResolvers()
+    const aborted = Promise.withResolvers()
+    t.mock.method(globalThis, 'fetch', async (input, { signal }) => {
+      started.resolve()
+      await new Promise((_, reject) => signal.addEventListener('abort', () => { aborted.resolve(); reject(signal.reason) }, { once: true }))
+    })
+    await assert.rejects(generator.withImageDownloads(queues, async waitFor => {
+      await waitFor(0)
+      await started.promise
+      throw new Error('打包中断')
+    }), /打包中断/)
+    await aborted.promise
   })
 
   await t.test('导出下载图片期间允许同一账号继续入库，当前卷仍使用已读取的微博', async t => {

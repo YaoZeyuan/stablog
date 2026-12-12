@@ -87,7 +87,8 @@ export default class Mblog extends Base {
    * @param id
    */
   static async asyncGetMblogList(uid: string, startAt: number, endAt: number,
-    retweet_status_in = [0, 1], article_status_in = [0, 1], db = this.rawClient): Promise<Array<TypeWeibo.TypeMblog>> {
+    retweet_status_in = [0, 1], article_status_in = [0, 1], db = this.rawClient,
+    order: 'asc' | 'desc' = 'asc'): Promise<Array<TypeWeibo.TypeMblog>> {
     const recordList = await db<TypeMblogRecord>(this.TABLE_NAME)
       .select('raw_json')
       .where('account_uid', '=', uid)
@@ -95,6 +96,8 @@ export default class Mblog extends Base {
       .andWhere('post_publish_at', '<=', endAt)
       .whereIn('is_retweet', retweet_status_in)
       .whereIn('is_article', article_status_in)
+      // 与本地档案使用同一顺序，同秒微博用原始 ID 区分，避免转成数字丢失精度。
+      .orderBy('post_publish_at', order).orderBy('id', order)
 
     let mblogRecordList = []
     for (let record of recordList) {
@@ -109,21 +112,6 @@ export default class Mblog extends Base {
         mblogRecordList.push(mblogRecord)
       }
     }
-
-    mblogRecordList.sort((a, b) => {
-      // 先进行排序
-      // 根据接口 https://m.weibo.cn/feed/friends?max_id=4448802586999203 可以确认, id为确认时间线的关键
-      // 经测试, 仅通过id并不靠谱, 因此还是要使用发布日期作为排序依据.
-      // 同一日期内再用id排序
-      let aSortBy = a.created_timestamp_at
-      let bSortBy = b.created_timestamp_at
-      if (a.created_timestamp_at === b.created_timestamp_at) {
-        // 日期相同时, 以id作为排序依据
-        aSortBy = parseInt(a.id)
-        bSortBy = parseInt(b.id)
-      }
-      return aSortBy! - bSortBy!
-    })
 
     return mblogRecordList
   }

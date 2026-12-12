@@ -4,6 +4,7 @@ import { defaultTreeAdapter as tree, parse, serializeOuter, type DefaultTreeAdap
 import { PDFDocument } from 'pdf-lib'
 import type { Browser, Page } from 'playwright'
 import type { HtmlVolume } from '../command/generate/customer.js'
+import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import { imageElements } from '../library/archive-image-markup.js'
 import { sanitizePreviewBody } from './archive-preview.js'
 import { launchPdfBrowser } from './system-browser.js'
@@ -111,9 +112,11 @@ function localImagePath(url: URL | null) {
 }
 
 // 输入大小只用于限制 Chromium 单次加载量。内嵌图片已计入 HTML 字节，同一卷中的文件只查一次大小。
-async function* cardBatches(directory: string, skip: number, signal?: AbortSignal) {
+async function* cardBatches(directory: string, skip: number, order: BackupTaskConfig['postAtOrderBy'], signal?: AbortSignal) {
   const html = join(directory, 'html')
   const days = (await readdir(html)).filter(name => /^\d{4}-\d{2}-\d{2}\.html$/.test(name)).sort()
+  // HTML 已按阅读顺序排好同一天的微博。先恢复日期顺序，再跳过断点前的记录。
+  if (order === 'desc') days.reverse()
   const sizes = new Map<string, number>()
   const loaded = new Set<string>()
   let batch: PrintCard[] = []
@@ -272,7 +275,7 @@ export class PdfExporter {
     await browser?.close().catch(() => {})
   }
 
-  async *batches(directory: string, volume: HtmlVolume, skip = 0): AsyncGenerator<PrintedBatch> {
+  async *batches(directory: string, volume: HtmlVolume, skip = 0, order: BackupTaskConfig['postAtOrderBy'] = 'asc'): AsyncGenerator<PrintedBatch> {
     this.signal?.throwIfAborted()
     if (!Number.isSafeInteger(skip) || skip < 0 || skip > volume.postCount) throw new RangeError('PDF 续跑位置无效')
     const remaining = volume.postCount - skip
@@ -310,7 +313,7 @@ export class PdfExporter {
       await page.emulateMedia({ media: 'print' })
       const { title } = volume
       let processed = 0
-      for await (const batch of cardBatches(directory, skip, this.signal)) {
+      for await (const batch of cardBatches(directory, skip, order, this.signal)) {
         this.signal?.throwIfAborted()
         markup = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css.join('\n')}</style></head>` +
           `<body id="archive-preview"><div class="container">${batch.map(card => card.html).join('')}</div></body></html>`

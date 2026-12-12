@@ -49,8 +49,12 @@ function renderYear(year: Year) {
   </div>
 }
 
-export default function renderCatalog(title: string, days: TypeWeiboListByDay[]): string {
+export default function renderCatalog(title: string, days: TypeWeiboListByDay[], order: 'asc' | 'desc' = 'asc'): string {
   const records = days.filter(day => day.weiboList.length).sort((a, b) => a.title.localeCompare(b.title))
+  const first = records[0]?.title
+  const last = records.at(-1)?.title
+  // 年、月按阅读顺序展示，月历里的日期仍按星期排列。
+  if (order === 'desc') records.reverse()
   const years = new Map<string, Year>()
   let total = 0
   for (const { title, weiboList } of records) {
@@ -65,8 +69,6 @@ export default function renderCatalog(title: string, days: TypeWeiboListByDay[])
     year.months.set(m, month)
     years.set(y, year)
   }
-  const first = records[0]?.title
-  const last = records.at(-1)?.title
   const sections = [...years.values()]
   const monthCount = sections.reduce((sum, year) => sum + year.months.size, 0)
   const user = records[0]?.weiboList[0]?.user

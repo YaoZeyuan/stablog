@@ -1,6 +1,6 @@
 import React from 'react'
 import ReactDomServer from 'react-dom/server'
-import TypeWeibo, { TypeWeiboListByDay } from '../type/namespace/weibo'
+import TypeWeibo from '../type/namespace/weibo'
 import CommonUtil from '../library/util/common'
 import { renderWeiboText, webLink } from '../library/archive-image-markup'
 import { weiboDay, weiboTime } from '../library/weibo-date'
@@ -142,9 +142,7 @@ function PostStats({ post }: { post: TypeWeibo.TypeMblog }) {
 }
 
 class Base {
-  static renderIndex(bookname: string, recordList: TypeWeiboListByDay[]) {
-    return renderCatalog(bookname, recordList)
-  }
+  static renderIndex = renderCatalog
 
   static generatePageElement(title: string, contentElementList: Array<React.ReactElement<any>>) {
     return (

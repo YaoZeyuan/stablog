@@ -118,9 +118,10 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     throw new JobError('INVALID_CONFIG', error.message, 400)
   }
   const startDate = integerOption(input.outputStartAtMs, 0, 0)
-  const { exportPdf = true, exportHtml = false } = input
-  if (typeof exportPdf !== 'boolean' || typeof exportHtml !== 'boolean' || !(exportPdf || exportHtml)) {
-    throw new JobError('INVALID_CONFIG', '请至少选择一种导出格式（PDF 或 HTML）', 400)
+  const { exportPdf = true, exportMarkdown = false, exportHtml = false } = input
+  const formats = [exportPdf, exportMarkdown, exportHtml]
+  if (formats.some(value => typeof value !== 'boolean') || !formats.some(Boolean)) {
+    throw new JobError('INVALID_CONFIG', '请至少选择一种导出格式（PDF、纯文本或 HTML）', 400)
   }
   return {
     configList,
@@ -133,7 +134,7 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     outputStartAtMs: startDate,
     outputEndAtMs: integerOption(input.outputEndAtMs, undefined, startDate),
     imageQuilty: ['none', 'default', 'raw', 'hd'].includes(input.imageQuilty) ? input.imageQuilty : 'default',
-    postAtOrderBy: input.postAtOrderBy === 'asc' ? 'asc' : 'desc',
+    postAtOrderBy: input.postAtOrderBy === 'desc' ? 'desc' : 'asc',
     volumeSplitBy: input.volumeSplitBy === 'year' ? 'year' : 'single',
     volumeSplitCount: exportHtml ? integerOption(input.volumeSplitCount, 5000, 1, 5000) : 5000,
     pdfVolumeSizeMb: exportPdf ? integerOption(input.pdfVolumeSizeMb, 500, 100, 1000) : undefined,
@@ -141,6 +142,7 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     onlyRetry: input.isSkipFetch !== true && input.onlyRetry === true,
     isSkipFetch: input.isSkipFetch === true,
     exportPdf,
+    exportMarkdown,
     exportHtml,
     isOnlyArticle: input.isOnlyArticle === true,
     isOnlyOriginal: input.isOnlyOriginal === true,
@@ -152,6 +154,7 @@ function savedConfig(json: string): BackupTaskConfig {
   // 旧任务创建时一定包含 HTML，恢复时保留原来选择的格式。
   config.exportHtml ??= true
   config.exportPdf = config.exportPdf === true
+  config.exportMarkdown = config.exportMarkdown === true
   return config
 }
 
@@ -212,7 +215,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     // 历史成品只更新下载名。已知的总卷数沿用原值，仅在任务完成后才按账号、格式推算缺失值。
     const complete = ['complete', 'needs_rescan'].includes(job.status)
     const counts = new Map<string, number>()
-    const group = (file: HtmlArtifact) => file.accountUid + (file.id.endsWith('-pdf') ? '/pdf' : '/zip')
+    const group = (file: HtmlArtifact) => file.accountUid + (file.id.endsWith('-pdf') ? '/pdf' : file.id.endsWith('-md') ? '/md' : '/zip')
     if (complete && files.some(file => !file.filename.includes('卷(共'))) {
       for (const file of files) counts.set(group(file), (counts.get(group(file)) ?? 0) + 1)
     }
@@ -481,9 +484,10 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         return mismatch
       })
       const pdfVolumes = artifacts.filter(artifact => artifact.id.endsWith('-pdf')).length
+      const markdownVolumes = artifacts.filter(artifact => artifact.id.endsWith('-md')).length
       onEvent?.(job.id, {
         event: problem ? 'needs_rescan' : 'job_complete', problem,
-        volumes: artifacts.length, pdfVolumes, htmlVolumes: artifacts.length - pdfVolumes,
+        volumes: artifacts.length, pdfVolumes, markdownVolumes, htmlVolumes: artifacts.length - pdfVolumes - markdownVolumes,
       })
     } catch (error) {
       onEvent?.(job.id, { event: signal.aborted ? 'job_stopped' : 'job_failed', phase, error })

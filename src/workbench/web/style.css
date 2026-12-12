@@ -163,7 +163,7 @@ nav button[aria-current="page"] { border-bottom-color: var(--accent); color: var
 .settings .panel-heading { margin: 0 }
 .task-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px }
 .job-input, .job-output { display: grid; align-content: start; min-width: 0; gap: 14px }
-.job-output { padding-left: 24px; border-left: 1px solid var(--line) }
+.job-output { padding-left: 24px; border-left: 1px solid var(--line); container-type: inline-size }
 .job-output > .volume-options > legend { padding-top: 0; border: 0 }
 #jump-jobs { font-size: 13px }
 .field { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; gap: 6px; font-size: 13px }
@@ -194,8 +194,9 @@ fieldset .check { margin-top: 11px }
 .fields { display: grid; gap: 10px }
 .fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .fields .field > span { color: var(--muted); font-size: 12px; font-weight: 500 }
-.export-dates { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px }
-.export-dates button { min-height: 30px; padding: 4px 9px; font-size: 12px }
+.export-dates { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px }
+.export-dates .date-hint { margin: 0 }
+.export-dates button { flex: none; min-height: 30px; padding: 4px 9px; font-size: 12px }
 .options { padding-top: 10px; border-top: 1px solid var(--line) }
 .options summary { display: flex; align-items: center; gap: 8px; min-height: 29px; font-size: 13px; font-weight: 600; list-style: none }
 .options summary::after, .log-summary::after, .job-menu summary::after {
@@ -205,9 +206,19 @@ fieldset .check { margin-top: 11px }
 details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .options summary:hover { color: var(--accent) }
 .options[open] summary { margin-bottom: 8px }
-.options .check { margin-top: 10px }
-.export-formats { display: flex; flex-wrap: wrap; gap: 8px 24px }
+.export-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px }
+.export-formats { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px }
 .export-formats .check { margin-top: 0; font-weight: 600 }
+.export-formats .split-year { margin-left: auto; font-weight: 400 }
+#image-quality[hidden] + .field { grid-column: 1 / -1 }
+@container (max-width: 414px) {
+  .export-formats { column-gap: 8px }
+  .export-formats .check { gap: 4px; font-size: 12px }
+}
+@container (max-width: 330px) {
+  .export-formats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .export-formats .split-year { margin-left: 0 }
+}
 .volume-options small { display: block; color: var(--muted); font-size: 12px }
 .volume-limit {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(88px, 35%); align-items: center;
@@ -760,7 +771,6 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
   nav .icon, h2 .icon { display: none }
   .fields.two { grid-template-columns: minmax(0, 1fr) }
   .volume-limit { grid-template-columns: minmax(0, 1fr); gap: 4px }
-  .volume-options .check { flex-wrap: wrap; row-gap: 2px }
   .date-presets button { font-size: 12px; padding-inline: 0 }
   .log-summary { grid-template-columns: auto minmax(0,1fr) 12px }
   .log-summary::after { grid-column: 3; grid-row: 1 }

@@ -32,6 +32,7 @@ type GenerateArguments = {
   signal?: AbortSignal
   onPage: (total: number) => void
   onImages: (counts: ImageCounts) => void
+  writeMarkdown: (uid: string, author: string, posts: TypeMblog[]) => Promise<void>
   prepareVolume: (volume: HtmlVolume) => Promise<string | undefined>
   writeVolume: (volume: HtmlVolume, render: (directory: string) => Promise<void>) => Promise<void>
 }
@@ -45,7 +46,7 @@ export class GenerateCustomer extends Base {
     return '导出微博电子书'
   }
 
-  async execute({ config, signal, onPage, onImages, prepareVolume, writeVolume }: GenerateArguments) {
+  async execute({ config, signal, onPage, onImages, writeMarkdown, prepareVolume, writeVolume }: GenerateArguments) {
     this.imageQuilty = config.imageQuilty
     this.signal = signal
     this.onImages = onImages
@@ -63,6 +64,7 @@ export class GenerateCustomer extends Base {
           config.isOnlyOriginal ? [0] : [0, 1],
           config.isOnlyArticle ? [1] : [0, 1],
           db,
+          config.postAtOrderBy,
         ) : []
         return { userInfo, posts }
       })
@@ -72,13 +74,16 @@ export class GenerateCustomer extends Base {
       }
 
       const authorName = userInfo.screen_name
+      // 三种格式读取同一份筛选结果。仅导出纯文本时跳过排版、资源收集和下载。
+      if (config.exportMarkdown && posts.length) await writeMarkdown(uid, authorName, posts)
+      if (!config.exportHtml && !config.exportPdf) continue
       const volumes = this.groupVolumes(posts, config)
       this.log(`开始排版 ${authorName} 的 ${posts.length} 条微博，共 ${volumes.length} 批`)
 
       const plans = volumes.map((days, index) => {
         this.signal?.throwIfAborted()
-        const firstDay = days[0].title
-        const lastDay = days[days.length - 1].title
+        // 文件名始终标注日期范围，正文与卷号则遵循阅读顺序。
+        const [firstDay, lastDay] = [days[0].title, days.at(-1).title].sort()
         const postCount = days.reduce((total, day) => total + day.weiboList.length, 0)
         const parts = [authorName, '微博整理']
         if (volumes.length > 1) parts.push(`第${String(index + 1).padStart(3, '0')}卷`)
@@ -103,21 +108,27 @@ export class GenerateCustomer extends Base {
         const volume: HtmlVolume = { ...metadata, groupFingerprint }
         const directory = await prepareVolume(volume)
         const images: VolumeImages = new Map()
-        const pages = directory ? await this.preparePages(days, config.exportHtml ? catalogTitle : undefined, directory, images, onPage) : []
+        const catalog = config.exportHtml ? { title: catalogTitle, order: config.postAtOrderBy } : undefined
+        const pages = directory ? await this.preparePages(days, catalog, directory, images, onPage) : []
         queue.push({ volume, pages, images, volumeCount: volumes.length })
       }
     }
 
     // 先统计所有未完成分卷的图片。开始下载后分母保持不变，不必把所有页面留在内存里。
-    for (const { volume, pages, images, volumeCount } of queue) {
-      this.signal?.throwIfAborted()
-      await writeVolume(volume, directory => this.renderVolume(pages, images, directory, config.exportHtml))
-      this.log(`第${volume.number}/${volumeCount}批微博处理完毕`)
-    }
+    await this.withImageDownloads(queue.map(item => item.images), async waitFor => {
+      for (const [index, { volume, pages, images, volumeCount }] of queue.entries()) {
+        this.signal?.throwIfAborted()
+        await writeVolume(volume, async directory => {
+          await waitFor(index)
+          await this.renderVolume(pages, images, directory, config.exportHtml)
+        })
+        this.log(`第${volume.number}/${volumeCount}批微博处理完毕`)
+      }
+    })
   }
 
   private groupVolumes(posts: TypeMblog[], config: TypeTaskConfig.Customer) {
-    // 数据库已经按发布时间、微博 ID 升序返回，倒序只改变同一日内的阅读顺序。
+    // 先按整本书的阅读顺序取数，再按北京时间分天、分卷。
     const days = new Map<string, TypeMblog[]>()
     for (const post of posts) {
       const title = weiboDay(post.created_timestamp_at ?? 0)
@@ -134,7 +145,6 @@ export class GenerateCustomer extends Base {
     let currentPeriod: string | undefined
 
     for (const [title, day] of days) {
-      if (config.postAtOrderBy === 'desc') day.reverse()
       const period = config.volumeSplitBy === 'year' ? title.slice(0, 4) : undefined
       // 优先保留完整日期。单日超限时按阅读顺序拆开，每卷只统计自己那一段。
       for (let offset = 0; offset < day.length; offset += maxPosts) {
@@ -160,14 +170,15 @@ export class GenerateCustomer extends Base {
     return volumes
   }
 
-  private async preparePages(days: TypeWeiboListByDay[], catalogTitle: string | undefined, directory: string, images: VolumeImages, onPage: (total: number) => void) {
+  private async preparePages(days: TypeWeiboListByDay[], catalog: { title: string; order: 'asc' | 'desc' } | undefined,
+    directory: string, images: VolumeImages, onPage: (total: number) => void) {
     const html = path.join(directory, 'html')
     await mkdir(html, { recursive: true })
     const pages: string[] = []
     for (const [index, day] of days.entries()) {
       this.signal?.throwIfAborted()
       const content = WeiboView.render(day.weiboList, {
-        renderGuideLine: catalogTitle !== undefined,
+        renderGuideLine: catalog !== undefined,
         beforeRecord: days[index - 1],
         nextRecord: days[index + 1],
       })
@@ -176,7 +187,7 @@ export class GenerateCustomer extends Base {
       pages.push(filename)
       onPage(this.collectImages(content, images))
     }
-    if (catalogTitle !== undefined) await writeFile(path.join(directory, 'index.html'), BaseView.renderIndex(catalogTitle, days))
+    if (catalog) await writeFile(path.join(directory, 'index.html'), BaseView.renderIndex(catalog.title, days, catalog.order))
     return pages
   }
 

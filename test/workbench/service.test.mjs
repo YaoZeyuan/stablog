@@ -8,7 +8,7 @@ import Database from 'better-sqlite3'
 import { WorkbenchService } from '../../dist/workbench/host.js'
 import manifest from '../../package.json' with { type: 'json' }
 
-test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML archive after restart', async t => {
+test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Markdown after restart', async t => {
   const temp = resolve('tmp')
   await mkdir(temp, { recursive: true })
   const dataDir = await mkdtemp(join(temp, 'stablog-service-'))
@@ -69,7 +69,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       configList: [{ uid: `https://m.weibo.cn/profile/${user.id}?source=fixture` }, { uid: user.id }, { uid: unknownUid }],
-      imageQuilty: 'none', isSkipFetch: true, exportPdf: false, exportHtml: true,
+      imageQuilty: 'none', isSkipFetch: true, exportPdf: false, exportMarkdown: true, exportHtml: true,
     }),
   })
   assert.equal(created.status, 201)
@@ -92,16 +92,17 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   }
   assert.equal(job?.status, 'complete', job?.error)
   assert.equal(job.config.exportPdf, false)
+  assert.equal(job.config.exportMarkdown, true)
   assert.equal(job.config.exportHtml, true)
   assert.equal(job.targets[0].avatarUrl, targets[0].avatarUrl)
   assert.deepEqual(job.targets.map(({ uid, screenName }) => [uid, screenName]), [
     [user.id, user.screen_name], [unknownUid, undefined],
   ])
-  assert.equal(job.artifacts.length, 1)
+  assert.equal(job.artifacts.length, 2)
   const focused = await (await fetchApi('/api/state?jobFilter=paused&focusJob=' + id)).json()
   assert.deepEqual(focused.jobPage, { page: 1, total: 1, matched: 0, ids: [] })
   assert.deepEqual(focused.jobs.map(task => task.id), [id])
-  const artifact = job.artifacts[0]
+  const [artifact, markdown] = job.artifacts
   assert.match(artifact.filename, /-微博整理-HTML-第001卷.*\.zip$/)
   const download = await fetchApi(`/api/artifacts/${job.id}/${artifact.id}`)
   assert.equal(download.status, 200)
@@ -110,6 +111,18 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const content = Buffer.from(await download.arrayBuffer())
   assert.equal(content.readUInt32LE(0), 0x04034b50)
   assert.ok(content.includes(Buffer.from('index.html')))
+  assert.equal(markdown.id, '42-1-md')
+  assert.match(markdown.filename, /-微博整理-纯文本-第001卷.*\.md$/)
+  const mdPath = `/api/artifacts/${job.id}/${markdown.id}`
+  assert.equal((await fetch(new URL(mdPath, address))).status, 403)
+  const mdFile = await fetchApi(mdPath)
+  assert.equal(mdFile.status, 200)
+  assert.equal(mdFile.headers.get('content-type'), 'text/markdown; charset=utf-8')
+  assert.equal(mdFile.headers.get('x-content-type-options'), 'nosniff')
+  assert.ok(decodeURIComponent(mdFile.headers.get('content-disposition')).endsWith(markdown.filename))
+  const contentMd = await mdFile.text()
+  assert.match(contentMd, /^# 合成账号（42）/)
+  assert.match(contentMd, /## 2025-01-01 08:00.*\n\n合成微博/)
 
   const diagnostic = `/api/diagnostics/${id}`
   const post = { method: 'POST' }
@@ -149,7 +162,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   })).json()
   const restored = state.jobs.find(candidate => candidate.id === id)
   assert.equal(restored?.status, 'complete')
-  assert.deepEqual(restored.artifacts, [artifact, pdf])
+  assert.deepEqual(restored.artifacts, [artifact, markdown, pdf])
   const pdfUrl = new URL(`/api/artifacts/${id}/${pdf.id}`, restarted)
   assert.equal((await fetch(pdfUrl)).status, 403)
   const pdfFile = await fetch(pdfUrl, { headers: { 'x-stablog-session': restarted.hash.slice(1) } })
@@ -175,10 +188,12 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const bytes = Buffer.from(await bundle.arrayBuffer())
   assert.equal(bytes.readUInt32LE(0), 0x04034b50)
   assert.equal(bytes.readUInt32LE(bytes.length - 22), 0x06054b50)
-  assert.equal(bytes.readUInt16LE(bytes.length - 12), 2)
+  assert.equal(bytes.readUInt16LE(bytes.length - 12), 3)
   assert.ok(bytes.includes(Buffer.from(`${user.id}/${artifact.filename}`)))
+  assert.ok(bytes.includes(Buffer.from(`${user.id}/${markdown.filename}`)))
   assert.ok(bytes.includes(Buffer.from(`${user.id}/${pdf.filename}`)))
   assert.ok(bytes.includes(content))
+  assert.ok(bytes.includes(Buffer.from(contentMd)))
   assert.ok(bytes.includes(Buffer.from(contentPdf)))
   const remove = new URL(`/api/jobs/${id}/delete`, restarted)
   assert.equal((await fetch(remove, post)).status, 403)
@@ -190,5 +205,6 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   assert.equal((await archive.json()).total, 1)
   const zip = await fetch(new URL(`/api/artifacts/${id}/${artifact.id}`, restarted), { headers })
   assert.deepEqual(Buffer.from(await zip.arrayBuffer()), content)
+  assert.equal(await (await fetch(new URL(mdPath, restarted), { headers })).text(), contentMd)
   assert.equal(await (await fetch(pdfUrl, { headers })).text(), contentPdf)
 })

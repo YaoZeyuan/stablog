@@ -16,7 +16,7 @@ function missing() {
 
 async function fileInfo(directory: string, artifact: Artifact) {
   const path = await realpath(artifact.archivePath)
-  const extension = artifact.id.endsWith('-pdf') ? '.pdf' : '.zip'
+  const extension = artifact.id.endsWith('-pdf') ? '.pdf' : artifact.id.endsWith('-md') ? '.md' : '.zip'
   if (dirname(path) !== directory || !path.endsWith(extension) || !artifact.filename.endsWith(extension)
     || /[\\/:*?"<>|\u0000-\u001f]/.test(artifact.filename)) throw missing()
   const info = await stat(path)
@@ -26,7 +26,8 @@ async function fileInfo(directory: string, artifact: Artifact) {
 
 function headers(filename: string) {
   return {
-    'Content-Type': filename.endsWith('.pdf') ? 'application/pdf' : 'application/zip',
+    'Content-Type': filename.endsWith('.pdf') ? 'application/pdf'
+      : filename.endsWith('.md') ? 'text/markdown; charset=utf-8' : 'application/zip',
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, char => '%' + char.charCodeAt(0).toString(16))}`,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',

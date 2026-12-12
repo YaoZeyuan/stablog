@@ -17,9 +17,7 @@ declare namespace TaskConfig {
      * 是否启用自动配置(自动配置会将用户配置的起止时间等参数还原, 默认启用)
      */
     enableAutoConfig: boolean
-    /**
-     * 微博排序方式: 按发布事件升序排列, 按发布时间降序排列
-     */
+    /** 整本书按发布时间排序，日期、正文和分卷使用相同方向。 */
     postAtOrderBy: 'desc' | 'asc'
     /** 北京时间 YYYY-MM-DD，包含起止当天。 */
     fetchStartDate: string
@@ -43,8 +41,10 @@ declare namespace TaskConfig {
      * 是否跳过备份阶段
      */
     isSkipFetch: boolean
-    /** 默认只导出 PDF。两种格式至少选择一种。 */
+    /** 默认只导出 PDF，至少选择一种格式。 */
     exportPdf: boolean
+    /** 保存不含图片和视频的 Markdown 纯文本。 */
+    exportMarkdown: boolean
     /** 另外保存可离线浏览的 HTML 压缩包。 */
     exportHtml: boolean
     /** PDF 每卷的文件大小上限，十进制 MB。 */
