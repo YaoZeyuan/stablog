@@ -638,11 +638,15 @@ test('任务卡补抓只处理原任务仍缺失的微博，补齐后保留原�
     ...original.config, onlyRetry: true, verifyDaily: false, isSkipFetch: false, retryDetailOf: id,
   })
   assert.equal((await state(jobs, 'complete', first.id)).pendingErrors, 1)
+  assert.deepEqual((await jobs.page(1, 'issue')).jobPage.ids, [first.id, id])
+  assert.deepEqual((await jobs.page(1, 'complete')).jobPage.ids, [])
   assert.deepEqual(calls, ['1', '2'])
   assert.deepEqual(await state(jobs, 'needs_rescan', id), { ...original, pendingErrors: 1 })
   const second = await jobs.retryDetails(first.id)
   assert.equal(second.config.retryDetailOf, first.id)
   assert.equal((await state(jobs, 'complete', second.id)).pendingErrors, 0)
+  assert.deepEqual((await jobs.page(1, 'issue')).jobPage.ids, [id])
+  assert.deepEqual((await jobs.page(1, 'complete')).jobPage.ids, [second.id, first.id])
   assert.deepEqual(calls, ['1', '2', '2'])
   assert.deepEqual(await state(jobs, 'needs_rescan', id), { ...original, pendingErrors: 0 })
   assert.deepEqual(await f.db()('pending_detail').pluck('post_id'), ['3'])
@@ -792,6 +796,37 @@ test('任务列表在最近 100 项之外保留两条队列里仍在执行和等
   assert.equal(list.length, 103)
   assert.deepEqual(list.filter(job => job.status === 'running').map(job => job.id).sort(), [online.id, offline.id].sort())
   assert.equal(list.find(job => job.status === 'queued')?.id, waiting.id)
+
+  const page = await jobs.page(1, 'all', 'history-0')
+  const ids = Array.from({ length: 10 }, (_, index) => 'history-' + (100 - index))
+  assert.deepEqual(page.jobPage, { page: 1, total: 104, matched: 104, ids })
+  assert.deepEqual(page.jobs.map(job => job.id), [...ids, 'history-0', waiting.id, offline.id, online.id])
+  const active = await jobs.page(1, 'active', online.id)
+  assert.deepEqual(active.jobPage.ids, [waiting.id, offline.id, online.id])
+  assert.equal(active.jobs.length, 3)
+  assert.deepEqual((await jobs.page(99, 'complete')).jobPage, {
+    page: 11, total: 104, matched: 101, ids: ['history-0'],
+  })
+  await jobs.remove('history-0')
+  const last = await jobs.page(11, 'complete', 'history-0')
+  assert.deepEqual(last.jobPage, {
+    page: 10, total: 103, matched: 100, ids: Array.from({ length: 10 }, (_, index) => 'history-' + (10 - index)),
+  })
+  assert.ok(!last.jobs.some(job => job.id === 'history-0'))
+})
+
+test('任务中心按筛选结果分页，同一时间创建的任务按写入顺序倒排', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const statuses = ['paused', 'interrupted', 'waiting_login', 'failed', 'waiting_network', 'complete', 'deleted']
+  await f.db()('backup_job').insert(statuses.map(status => ({
+    id: status, status, phase: 'fetch', config: JSON.stringify(config), created_at: 1, updated_at: 1,
+  })))
+  assert.deepEqual((await jobs.page(0, 'paused')).jobPage, {
+    page: 1, total: 6, matched: 2, ids: ['interrupted', 'paused'],
+  })
+  assert.deepEqual((await jobs.page(1, 'issue')).jobPage.ids, ['waiting_network', 'failed', 'waiting_login'])
+  assert.deepEqual((await jobs.page(2, 'active')).jobPage, { page: 1, total: 6, matched: 0, ids: [] })
 })
 
 test('删除任务会停止抓取和导出，重启后仍隐藏，保留已入库微博和已发布的分卷', async t => {

@@ -136,7 +136,12 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           throw new HttpError(403, '请通过 DSH 打开稳部落')
         }
         if (method === 'GET' && path === '/api/state') {
-          return json(response, { auth: auth.status(), jobs: await jobs.list(), requestIntervalMs, version })
+          const params = url.searchParams
+          const result = params.has('jobPage') || params.has('jobFilter') || params.has('focusJob')
+            ? await jobs.page(integer(params.get('jobPage'), 1, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+              params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
+            : { jobs: await jobs.list() }
+          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version })
         }
         if (method === 'GET' && path === '/api/pdf/browser') {
           return json(response, { available: await hasPdfBrowser() })

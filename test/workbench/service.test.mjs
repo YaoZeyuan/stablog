@@ -34,6 +34,11 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const firstState = await fetchApi('/api/state')
   assert.equal(firstState.status, 200)
   assert.equal((await firstState.json()).version, manifest.version)
+  const empty = await (await fetchApi('/api/state?jobPage=2&jobFilter=all')).json()
+  assert.deepEqual(empty.jobPage, { page: 1, total: 0, matched: 0, ids: [] })
+  assert.deepEqual(empty.jobs, [])
+  assert.equal((await fetchApi('/api/state?jobPage=1.5')).status, 400)
+  assert.equal((await fetchApi('/api/state?jobFilter=invalid')).status, 400)
   assert.equal((await fetch(new URL('/api/version', address))).status, 403)
   assert.equal((await fetch(new URL('/api/pdf/browser', address))).status, 403)
   const pdfBrowser = await fetchApi('/api/pdf/browser')
@@ -93,6 +98,9 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
     [user.id, user.screen_name], [unknownUid, undefined],
   ])
   assert.equal(job.artifacts.length, 1)
+  const focused = await (await fetchApi('/api/state?jobFilter=paused&focusJob=' + id)).json()
+  assert.deepEqual(focused.jobPage, { page: 1, total: 1, matched: 0, ids: [] })
+  assert.deepEqual(focused.jobs.map(task => task.id), [id])
   const artifact = job.artifacts[0]
   assert.match(artifact.filename, /-微博整理-HTML-第001卷.*\.zip$/)
   const download = await fetchApi(`/api/artifacts/${job.id}/${artifact.id}`)

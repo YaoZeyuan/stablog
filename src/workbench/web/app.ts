@@ -1,4 +1,4 @@
-type View = 'jobs' | 'archives' | 'logs'
+type View = 'config' | 'jobs' | 'archives' | 'logs'
 type Auth = { state: string; uid?: string; message?: string }
 type Artifact = { id: string; filename: string }
 type DetailCounts = { total: number; completed: number; failed: number }
@@ -38,7 +38,8 @@ type Job = {
   artifacts: Artifact[]
   exportProgress?: import('../html.js').HtmlProgress
 }
-type State = { auth: Auth; jobs: Job[]; requestIntervalMs: number; version: string }
+type JobPage = { page: number; total: number; matched: number; ids: string[] }
+type State = { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string }
 type VersionInfo = {
   current: string
   update?: string
@@ -120,6 +121,7 @@ const statusLabels: Record<string, string> = {
 const canPause = new Set(['queued', 'running'])
 const canResume = new Set(['paused', 'interrupted', 'waiting_login', 'waiting_network', 'needs_rescan', 'failed'])
 const pageSize = 20
+const jobsPerPage = 10
 const token = location.hash.slice(1)
 const validSession = /^[a-f0-9]{64}$/i.test(token)
 
@@ -150,6 +152,9 @@ const form = element<HTMLFormElement>('new-job')
 const myUid = element<HTMLButtonElement>('my-uid')
 const targetsField = element<HTMLTextAreaElement>('targets')
 const jobFilter = element<HTMLSelectElement>('job-filter')
+const jobPageInput = element<HTMLInputElement>('job-page')
+const previousJobButtons = ['prev-jobs', 'prev-jobs-top'].map(id => element<HTMLButtonElement>(id))
+const nextJobButtons = ['next-jobs', 'next-jobs-top'].map(id => element<HTMLButtonElement>(id))
 const fetchStart = element<HTMLInputElement>('fetch-start')
 const fetchEnd = element<HTMLInputElement>('fetch-end')
 const offline = element<HTMLInputElement>('offline')
@@ -197,7 +202,8 @@ const archivePage = element<HTMLInputElement>('archive-page')
 const archiveJump = element<HTMLButtonElement>('archive-jump')
 const previousPosts = element<HTMLButtonElement>('previous-posts')
 const nextPosts = element<HTMLButtonElement>('next-posts')
-let view: View = 'jobs'
+let view: View = 'config'
+let jobPageNumber = 1
 let offset = 0
 let shownTotal = 0
 let lastJobs = ''
@@ -336,15 +342,17 @@ myUid.addEventListener('click', () => {
   targetsField.scrollTop = targetsField.scrollHeight
 })
 
-function showJobs() {
-  const heading = element('job-heading')
-  heading.focus({ preventScroll: true })
-  heading.scrollIntoView({ block: 'start' })
+function resetJobFilter() {
+  jobPageNumber = 1
+  jobFilter.value = 'all'
 }
-element('jump-jobs').addEventListener('click', showJobs)
+element('jump-jobs').addEventListener('click', () => {
+  resetJobFilter()
+  document.querySelector<HTMLButtonElement>('nav [data-view="jobs"]').click()
+})
 element('jump-create').addEventListener('click', () => {
+  document.querySelector<HTMLButtonElement>('nav [data-view="config"]').click()
   targetsField.focus({ preventScroll: true })
-  form.scrollIntoView({ block: 'start' })
 })
 
 function showLoginCheckResult(message: string) {
@@ -370,6 +378,7 @@ function dateRange(start: string, end: string) {
 
 function fillDay(uid: string, date: string) {
   dailyDialog.close()
+  if (view !== 'config') document.querySelector<HTMLButtonElement>('nav [data-view="config"]').click()
   element<HTMLTextAreaElement>('targets').value = uid
   offline.checked = onlyRetry.checked = false
   verifyDaily.checked = true
@@ -468,9 +477,9 @@ async function retryRange(task: TaskDetails, range: RangeProgress) {
     const job = await (await post(path)).json() as Job
     const current = task.ranges.find(item => item.id === range.id)
     if (current) current.retryJobId = job.id
-    reportRetry(task, `已创建补查任务 · ${dateRange(range.startDate, range.endDate)}，可在任务列表查看进度。`)
-    jobFilter.value = 'all'
-    await refreshState().catch(onError)
+    reportRetry(task, `已创建补查任务 · ${dateRange(range.startDate, range.endDate)}，可在任务中心查看进度。`)
+    resetJobFilter()
+    await refreshState(true).catch(onError)
   } catch (error) {
     reportRetry(task, error instanceof Error ? error.message : '补查任务创建失败，请稍后重试。', true)
   } finally {
@@ -948,9 +957,9 @@ function detailRetryButton(job: Job) {
     pendingRetries.add(path)
     try {
       await post(path)
-      jobFilter.value = 'all'
+      resetJobFilter()
       showNotice('已创建详情重试任务。只补抓尚未取得的长文和文章，完成后请保存新文件。')
-      await refreshState()
+      await refreshState(true)
     } finally {
       pendingRetries.delete(path)
     }
@@ -1048,7 +1057,7 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
   item.append(section)
 }
 
-function jobItem(job: Job) {
+function jobItem(job: Job, includeDownloads = true) {
   const item = node('article', undefined, 'job')
   item.dataset.group = jobGroup(job)
   const title = node('div', undefined, 'job-title')
@@ -1135,7 +1144,7 @@ function jobItem(job: Job) {
   })
   menu.append(more, remove)
   actions.append(inspect, menu)
-  if (job.artifacts.length) appendDownloads(item, job)
+  if (includeDownloads && job.artifacts.length) appendDownloads(item, job)
   if (job.createdAt) {
     const date = new Date(job.createdAt)
     const created = node('time', date.toLocaleString('zh-CN', {
@@ -1149,8 +1158,12 @@ function jobItem(job: Job) {
   return item
 }
 
+function visibleJobList() {
+  return element(view === 'config' ? 'running-list' : 'job-list')
+}
+
 function openJobMenu() {
-  return element('job-list').querySelector<HTMLDetailsElement>('.job-menu[open]')
+  return visibleJobList().querySelector<HTMLDetailsElement>('.job-menu[open]')
 }
 window.addEventListener('click', event => {
   const menu = openJobMenu()
@@ -1164,17 +1177,51 @@ window.addEventListener('keydown', event => {
   menu.querySelector('summary').focus({ preventScroll: true })
 })
 
-function displayJobs() {
+function renderJobCards(jobs: Job[]) {
+  const list = visibleJobList()
+  // 进度轮询会重绘卡片，按任务 ID 恢复菜单和键盘焦点。
+  const previous = openJobMenu() ?? list.querySelector<HTMLDetailsElement>('.job-menu:focus-within')
+  const focus = previous?.contains(document.activeElement) ? document.activeElement.localName : ''
+  list.replaceChildren(...jobs.map(job => jobItem(job, view === 'jobs')))
+  if (previous) {
+    const menu = [...list.querySelectorAll<HTMLDetailsElement>('.job-menu')].find(item => item.dataset.jobId === previous.dataset.jobId)
+    if (menu) {
+      menu.open = previous.open
+      if (focus) menu.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true })
+    }
+  }
+}
+
+function displayJobs(page?: JobPage) {
+  if (view === 'config') {
+    const running = currentJobs.filter(job => job.status === 'running').slice(0, 2)
+    element('running-jobs').hidden = !running.length
+    renderJobCards(running)
+    return
+  }
+  if (view !== 'jobs') return
   const all = jobFilter.value === 'all'
-  const jobs = all ? currentJobs : currentJobs.filter(job => jobGroup(job) === jobFilter.value)
-  const total = currentJobs.length
+  // 轮询还会带回其他页的运行、等待和正在查看明细的任务。列表只展示本页 ID。
+  const ids = page && new Set(page.ids)
+  const jobs = currentJobs.filter(job => ids ? ids.has(job.id) : all || jobGroup(job) === jobFilter.value)
+  const total = page?.total ?? currentJobs.length
+  const matched = page?.matched ?? jobs.length
+  jobPageNumber = page?.page ?? 1
+  const pages = Math.max(1, Math.ceil(matched / jobsPerPage))
   jobFilter.hidden = !total
-  element('jump-jobs').hidden = !total
   element('empty-jobs').hidden = !!total
-  element('job-count').textContent = !total ? '' : all ? String(total) : `${jobs.length} / ${total}`
-  const active = jobs.filter(job => canPause.has(job.status))
+  element('job-count').textContent = !total ? '' : all ? `共 ${total} 项` : `${matched} / ${total} 项`
+  element('job-paging').hidden = element('job-page-switch').hidden = pages <= 1
+  element('job-current-page').textContent = `${jobPageNumber} / ${pages}`
+  element('job-page-count').textContent = `页，共 ${pages} 页`
+  jobPageInput.max = String(pages)
+  if (document.activeElement !== jobPageInput) jobPageInput.value = String(jobPageNumber)
+  for (const button of previousJobButtons) button.disabled = jobPageNumber <= 1
+  for (const button of nextJobButtons) button.disabled = jobPageNumber >= pages
+
+  const active = currentJobs.filter(job => canPause.has(job.status))
   const summary = element('job-queue')
-  summary.hidden = active.length < 2
+  summary.hidden = (!all && jobFilter.value !== 'active') || active.length < 2
   if (!summary.hidden) {
     const counts = new Map<string, number>()
     for (const job of active) {
@@ -1184,30 +1231,33 @@ function displayJobs() {
     summary.textContent = ['抓取中', '等待抓取', '导出中', '等待导出']
       .filter(label => counts.has(label)).map(label => `${label} ${counts.get(label)} 项`).join(' · ')
   }
-  const list = element('job-list')
-  // 进度轮询会重绘卡片，按任务 ID 恢复菜单和键盘焦点。
-  const previous = openJobMenu() ?? list.querySelector<HTMLDetailsElement>('.job-menu:focus-within')
-  const focus = previous?.contains(document.activeElement) ? document.activeElement.localName : ''
-  list.replaceChildren(...jobs.map(jobItem))
-  if (previous) {
-    const menu = [...list.querySelectorAll<HTMLDetailsElement>('.job-menu')].find(item => item.dataset.jobId === previous.dataset.jobId)
-    if (menu) {
-      menu.open = previous.open
-      if (focus) menu.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true })
-    }
-  }
-  if (total && !jobs.length) list.append(node('p', '当前状态下没有任务', 'empty'))
+  renderJobCards(jobs.slice(0, jobsPerPage))
+  if (total && !matched) element('job-list').append(node('p', '当前状态下没有任务', 'empty'))
 }
-jobFilter.addEventListener('change', displayJobs)
 
-function updateJobs(jobs: Job[]) {
-  const snapshot = JSON.stringify(jobs)
+function goToJobPage(page: number) {
+  jobPageNumber = page
+  const heading = element('job-heading')
+  heading.focus({ preventScroll: true })
+  heading.scrollIntoView({ block: 'start' })
+  void refreshState(true).catch(onError)
+}
+jobFilter.addEventListener('change', () => goToJobPage(1))
+for (const button of previousJobButtons) button.addEventListener('click', () => goToJobPage(jobPageNumber - 1))
+for (const button of nextJobButtons) button.addEventListener('click', () => goToJobPage(jobPageNumber + 1))
+element('job-paging').addEventListener('submit', event => {
+  event.preventDefault()
+  goToJobPage(jobPageInput.valueAsNumber)
+})
+
+function updateJobs(jobs: Job[], page?: JobPage) {
+  const snapshot = JSON.stringify([view, jobs, page, jobFilter.value])
   if (snapshot === lastJobs) return
   lastJobs = snapshot
   currentJobs = jobs
-  if (!jobs.length) jobFilter.value = 'all'
+  if (!jobs.length && !page?.total) resetJobFilter()
   updateLogJobs(jobs)
-  displayJobs()
+  displayJobs(page)
 }
 
 cancelDeleteJob.addEventListener('click', () => deleteJobDialog.close())
@@ -1239,11 +1289,9 @@ confirmDeleteJob.addEventListener('click', async () => {
     resetLog()
     lastJobs = ''
   }
-  // 删除前发出的轮询可能仍在途中，忽略它的旧任务列表。
-  statePending = undefined
-  updateJobs(currentJobs.filter(job => job.id !== id))
   showNotice('任务已删除，已保存的微博、图片和导出文件均已保留。')
-  void refreshState().catch(onError)
+  // 后端会填满当前页，删除末页最后一项时会返回新的末页。
+  await refreshState(true).catch(onError)
 })
 
 let intervalHint = ''
@@ -1253,9 +1301,15 @@ function updateQueryHint() {
     : '默认沿用已查完的历史记录，从上次查询往前一个月起重查。'
 }
 
-async function refreshState() {
-  if (statePending) return
-  const request = read<State>('/api/state')
+async function refreshState(force = false) {
+  if (statePending && !force) return
+  let path = '/api/state'
+  if (view === 'config' || view === 'jobs') {
+    path += view === 'config' ? '?jobPage=1&jobFilter=active' : `?jobPage=${jobPageNumber}&jobFilter=${jobFilter.value}`
+    if (dailyDialog.open && details) path += '&focusJob=' + encodeURIComponent(details.jobId)
+  }
+  // 翻页、筛选和删除可以抢先发出请求。较早的轮询返回时不再覆盖最新选择。
+  const request = read<State>(path)
   statePending = request
   try {
     const state = await request
@@ -1264,7 +1318,7 @@ async function refreshState() {
     updateAuth(state.auth)
     intervalHint = state.requestIntervalMs > 0 ? `请求间隔至少 ${state.requestIntervalMs / 1000} 秒。` : ''
     updateQueryHint()
-    updateJobs(state.jobs)
+    updateJobs(state.jobs, state.jobPage)
     if (dailyDialog.open) void loadDetails(true)
     if (openArchive) void updateArchiveDetails(openArchive)
   } finally {
@@ -2239,6 +2293,8 @@ function onError(error: unknown) {
 for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]')) {
   tab.addEventListener('click', () => {
     const previousView = view
+    if (tab.dataset.view === view) return
+    if (view === 'jobs' || view === 'config') visibleJobList().replaceChildren()
     view = tab.dataset.view as View
     for (const other of document.querySelectorAll<HTMLButtonElement>('nav [data-view]')) {
       const selected = other === tab
@@ -2247,6 +2303,8 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]'
       element(`view-${other.dataset.view}`).hidden = !selected
     }
     if (!validSession) return
+    lastJobs = ''
+    void refreshState(true).catch(onError)
     if (view === 'archives') void listArchives().catch(onError)
     else if (previousView === 'archives') {
       archiveRequest?.abort()
@@ -2338,10 +2396,9 @@ async function createBackup(config: Job['config']) {
   // 若刚勾选就提交，等待同一次本机检测，避免重复请求或静默跳过 PDF。
   if (config.exportPdf && !await (pdfReady ??= checkPdfBrowser())) return
   await post('/api/jobs', config)
-  jobFilter.value = 'all'
-  showNotice(config.onlyRetry ? '已创建详情补抓任务' : '备份任务已创建')
-  await refreshState()
-  if (window.matchMedia('(max-width: 759px)').matches) showJobs()
+  resetJobFilter()
+  showNotice((config.onlyRetry ? '已创建详情补抓任务' : '备份任务已创建') + '，可在任务中心查看进度和保存文件。')
+  await refreshState(true)
 }
 form.addEventListener('submit', event => {
   event.preventDefault()

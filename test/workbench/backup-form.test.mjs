@@ -15,6 +15,8 @@ async function loadForm() {
   start.min = '2009-09-01'
   field('targets').value = '123'
   field('job-list').querySelector = () => null
+  field('running-list').querySelector = () => null
+  field('job-filter').value = 'all'
   field('pdf-hint').textContent = '使用本机 Edge 或 Chrome 排版，Linux 也支持 Chromium。'
   Object.assign(field('export-pdf'), { checked: true, setCustomValidity(value) { this.validationMessage = value } })
   field('export-html').checked = false
@@ -381,6 +383,58 @@ test('task filter keeps recoverable failures and unfinished details under 需处
   assert.equal(group('complete'), 'complete')
 })
 
+test('备份配置只显示两项执行中的任务，任务中心只显示筛选页内的记录', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const running = field('running-list')
+  const list = field('job-list')
+  list.append = item => list.children.push(item)
+  running.replaceChildren = list.replaceChildren = field('log-jobs').replaceChildren = function (...items) { this.children = items }
+  const make = (id, status, phase = 'html') => ({
+    id, status, phase, targets: [{ uid: id }], config: { isSkipFetch: true }, artifacts: [],
+  })
+  const queue = [make('wait', 'queued'), make('fetch', 'running', 'fetch'), make('export', 'running')]
+  const page = Array.from({ length: 10 }, (_, i) => make(String(i + 11), 'complete'))
+  const jobs = [...queue, ...page]
+  browser.updateJobs([...jobs, make('extra', 'running')])
+  assert.equal(field('running-jobs').hidden, false)
+  assert.deepEqual(running.children.map(card => card.children[0].children[1].children[0].textContent), ['fetch', 'export'])
+  browser.updateJobs([queue[0], ...page])
+  assert.equal(field('running-jobs').hidden, true)
+  new Script("view = 'jobs'").runInContext(browser)
+  browser.updateJobs(jobs, { page: 2, matched: 21, total: 21, ids: page.map(job => job.id) })
+  assert.equal(list.children.length, 10)
+  assert.equal(list.children[0].children[0].children[1].children[0].textContent, '11')
+  assert.equal(field('job-current-page').textContent, '2 / 3')
+  assert.equal(field('job-page').value, '2')
+  assert.equal(field('next-jobs-top').disabled, false)
+  assert.equal(field('prev-jobs').disabled, false)
+  const requests = []
+  browser.read = async path => {
+    requests.push(path)
+    if (path.endsWith('jobFilter=paused')) {
+      return { auth: { state: 'authenticated' }, jobs: queue, jobPage: { page: 1, matched: 0, total: 21, ids: [] } }
+    }
+    return { auth: { state: 'authenticated' }, jobs, jobPage: { page: 3, matched: 21, total: 21, ids: ['11'] } }
+  }
+  field('job-heading').focus = field('job-heading').scrollIntoView = () => {}
+  field('next-jobs-top').click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests[0], '/api/state?jobPage=3&jobFilter=all')
+  assert.equal(field('next-jobs').disabled, true)
+  assert.equal(list.children.length, 1)
+  field('job-page').valueAsNumber = 2
+  field('job-paging').submit({ preventDefault() {} })
+  assert.equal(requests[1], '/api/state?jobPage=2&jobFilter=all')
+  field('job-filter').value = 'paused'
+  field('job-filter').change()
+  assert.equal(requests[2], '/api/state?jobPage=1&jobFilter=paused')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(list.children[0].textContent, '当前状态下没有任务')
+  assert.equal(field('job-paging').hidden, true)
+  assert.equal(field('job-page-switch').hidden, true)
+})
+
 test('任务卡和日志选择器分别显示抓取、导出和各自排队的任务', async () => {
   const { browser, field } = await loadForm()
   enableMarkup(browser)
@@ -395,7 +449,7 @@ test('任务卡和日志选择器分别显示抓取、导出和各自排队的�
     make('image-3', 'html', 'queued', 'images'), make('paused', 'html', 'paused', 'packing'),
   ]
   browser.jobs = jobs
-  new Script('currentJobs = jobs').runInContext(browser)
+  new Script("view = 'jobs'; currentJobs = jobs").runInContext(browser)
   const list = field('job-list')
   const summary = field('job-queue')
   const options = field('log-jobs')
@@ -423,6 +477,7 @@ function jobMenu(card) {
 
 test('任务卡的更多菜单默认折叠，轮询后仍对应原任务，切换卡片、点击外部和 Esc 可收起', async () => {
   const { browser, field } = await loadForm()
+  new Script("view = 'jobs'").runInContext(browser)
   enableMarkup(browser)
   const list = field('job-list')
   list.children = []
@@ -465,6 +520,7 @@ test('任意状态的任务都可删除，确认前不发送请求，成功后�
   const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
   assert.match(markup, /<dialog id="delete-job-dialog"[^]*?正在执行[^]*?停止[^]*?已保存的微博、图片和导出文件都会保留。[^]*?<\/dialog>/)
   const { browser, field } = await loadForm()
+  new Script("view = 'jobs'").runInContext(browser)
   enableMarkup(browser)
   const list = field('job-list')
   const options = field('log-jobs')
@@ -490,7 +546,7 @@ test('任意状态的任务都可删除，确认前不发送请求，成功后�
   const state = { auth: { state: 'authenticated' }, jobs: [other] }
   let polls = 0
   browser.fetch = async (path, options) => {
-    if (path === '/api/state') return ++polls === 1 ? stale.promise : Response.json(state)
+    if (path.startsWith('/api/state?')) return ++polls === 1 ? stale.promise : Response.json(state)
     posts.push([path, options.method, options.body])
     return posts.length === 1 ? Response.json({ error: '请稍后再试' }, { status: 409 }) : Response.json({ deleted: true })
   }

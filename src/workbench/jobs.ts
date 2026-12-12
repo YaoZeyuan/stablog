@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { Knex } from 'knex'
 import { normalizeFetchRange } from './date-range.js'
 import { PdfBrowserError } from './system-browser.js'
-import { pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
+import { incompleteJobIds, pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
 import type { FetchOptions, WorkbenchFetcher } from '../command/fetch/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { HtmlArtifact, HtmlProgress, renderHtml as renderBackupHtml } from './html.js'
@@ -61,12 +61,30 @@ export const DEFAULT_REQUEST_INTERVAL_MS = 1_000
 const JOBS = 'backup_job'
 const TARGETS = 'backup_target'
 const ARTIFACTS = 'backup_artifact'
+const JOB_PAGE_SIZE = 10
+const ACTIVE = ['queued', 'running']
 const RESUMABLE = ['paused', 'interrupted', 'waiting_login', 'waiting_network', 'needs_rescan', 'failed']
 const NETWORK_ERRORS = new Set(['WEIBO_UNAVAILABLE', 'WEIBO_RATE_LIMITED'])
 
 class JobError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) {
     super(message)
+  }
+}
+
+function filteredJobs(db: Knex, filter: string) {
+  const query = db(JOBS).whereNot('status', 'deleted')
+  switch (filter) {
+    case 'all': return query
+    case 'active': return query.whereIn('status', ACTIVE)
+    case 'paused': return query.whereIn('status', ['paused', 'interrupted'])
+    case 'complete': return query.where('status', 'complete').whereNotIn('id', incompleteJobIds(db))
+    case 'issue':
+      return query.where(function () {
+        this.whereIn('status', ['waiting_login', 'waiting_network', 'needs_rescan', 'failed'])
+          .orWhereIn('id', incompleteJobIds(db))
+      })
+    default: throw new JobError('INVALID_JOB_FILTER', '任务状态筛选无效', 400)
   }
 }
 
@@ -536,9 +554,27 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       // 导出可能持续很久，不能让新建任务把仍在运行或等待的任务挤出可操作列表。
       const recent = knex(JOBS).select('id').whereNot('status', 'deleted')
         .orderBy('created_at', 'desc').orderBy('rowid', 'desc').limit(100)
-      const jobs = await knex(JOBS).whereIn('id', recent).orWhereIn('status', ['queued', 'running'])
+      const jobs = await knex(JOBS).whereIn('id', recent).orWhereIn('status', ACTIVE)
         .orderBy('created_at', 'desc').orderBy('rowid', 'desc')
       return Promise.all(jobs.map(job => snapshot(job)))
+    },
+    async page(requested: number, filter = 'all', focusJob?: string) {
+      return knex.transaction(async db => {
+        const all = filteredJobs(db, 'all')
+        const filtered = filteredJobs(db, filter)
+        const total = Number((await all.clone().count({ n: '*' }).first()).n)
+        const matched = filter === 'all' ? total : Number((await filtered.clone().count({ n: '*' }).first()).n)
+        const page = Math.max(1, Math.min(requested, Math.ceil(matched / JOB_PAGE_SIZE)))
+        const ids: string[] = await filtered.orderBy('created_at', 'desc').orderBy('rowid', 'desc')
+          .limit(JOB_PAGE_SIZE).offset((page - 1) * JOB_PAGE_SIZE).pluck('id')
+        // 两条执行队列和正在查看的任务明细不受筛选、翻页影响，也不占本页名额。
+        const rows = await all.where(function () {
+          this.whereIn('id', ids).orWhereIn('status', ACTIVE)
+          if (focusJob) this.orWhere('id', focusJob)
+        }).orderBy('created_at', 'desc').orderBy('rowid', 'desc')
+        const jobs = await Promise.all(rows.map(row => snapshot(row, db)))
+        return { jobs, jobPage: { page, total, matched, ids } }
+      })
     },
     create(input: Partial<BackupTaskConfig>) {
       return enqueue({ input })

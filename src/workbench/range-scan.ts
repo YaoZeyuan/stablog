@@ -213,17 +213,32 @@ async function insertRanges(db: Knex, jobId: string, uid: string, ranges: DateRa
   }
 }
 
-export function pendingDetails(db: Knex, config: BackupTaskConfig, jobId?: string) {
-  const { startAt, endAt } = rangeBounds(config.fetchStartDate, config.fetchEndDate)
+function pendingPosts(db: Knex, jobId?: string | Knex.Raw) {
   // SQLite keeps the left side of CROSS JOIN as the outer loop. State polling
   // should look up the few pending details, not scan every archived post.
   const query = db('pending_detail').crossJoin('total_mblog', 'total_mblog.id', 'pending_detail.post_id')
-    .whereBetween('post_publish_at', [startAt, endAt])
   // 一条微博的正文和转发原文可以分别登记，用 EXISTS 保证只补抓、计数一次。
   if (jobId) query.whereExists(db('backup_detail').select('post_id').where({ job_id: jobId })
     .whereRaw('backup_detail.post_id = pending_detail.post_id')
     .whereRaw('backup_detail.account_uid = total_mblog.account_uid'))
   return query
+}
+
+export function pendingDetails(db: Knex, config: BackupTaskConfig, jobId?: string) {
+  const { startAt, endAt } = rangeBounds(config.fetchStartDate, config.fetchEndDate)
+  return pendingPosts(db, jobId).whereBetween('post_publish_at', [startAt, endAt])
+}
+
+// 和 scanProgress 一样，只核对登记过未补详情的任务。其他任务可能已将其补全。
+export function incompleteJobIds(db: Knex) {
+  return db('backup_detail_progress as progress')
+    .crossJoin('backup_job as job', 'job.id', 'progress.job_id')
+    .where('progress.pending_posts', '>', 0).where('job.status', 'complete')
+    .whereRaw("coalesce(json_extract(job.config, '$.isSkipFetch'), 0) = 0")
+    .whereExists(pendingPosts(db, db.ref('job.id')).select('pending_detail.post_id')
+      .whereRaw(`date(post_publish_at, 'unixepoch', '+8 hours')
+        BETWEEN json_extract(job.config, '$.fetchStartDate') AND json_extract(job.config, '$.fetchEndDate')`))
+    .select('progress.job_id')
 }
 
 export async function scanProgress(db: Knex, jobId: string, config: BackupTaskConfig) {

@@ -149,7 +149,7 @@ nav button[aria-current="page"] { border-bottom-color: var(--accent); color: var
 #notice[data-error="true"], .job-error { color: var(--error); background: var(--error-bg) }
 
 /* Task editor */
-.workspace { display: grid; grid-template-columns: clamp(334px, 34%, 374px) minmax(0, 1fr); gap: 22px; align-items: start }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px }
 .panel, .job {
   min-width: 0;
   border: 1px solid var(--line);
@@ -161,6 +161,11 @@ nav button[aria-current="page"] { border-bottom-color: var(--accent); color: var
 .panel-heading { margin-bottom: 14px; min-height: 28px }
 .settings { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; scroll-margin: 14px }
 .settings .panel-heading { margin: 0 }
+.task-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px }
+.job-input, .job-output { display: grid; align-content: start; min-width: 0; gap: 14px }
+.job-output { padding-left: 24px; border-left: 1px solid var(--line) }
+.job-output > .volume-options > legend { padding-top: 0; border: 0 }
+#jump-jobs { font-size: 13px }
 .field { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; gap: 6px; font-size: 13px }
 .field > span, .field-heading label, legend { font-size: 13px; font-weight: 600 }
 .field :is(input, textarea, select) { width: 100% }
@@ -211,16 +216,23 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .volume-options fieldset { background: var(--surface); border-radius: 9px; margin-top: 9px; padding: 11px 12px }
 .volume-options .volume-limit:first-child { margin-top: 0 }
 .volume-options .date-hint { margin: 9px 0 0 }
-#create-job { min-height: 41px; font-size: 14px; font-weight: 600 }
-.jump { display: none }
+#create-job { min-height: 41px; font-size: 14px; font-weight: 600; margin-top: 3px }
 
 /* Task list */
 .task-board { min-width: 0 }
 .task-board .panel-heading { gap: 6px; margin: 1px 0 13px }
 #job-heading { scroll-margin-top: 18px; outline: none }
 #job-count { color: var(--muted); font-size: 13px; font-weight: 500 }
-#job-filter { min-height: 32px; padding: 4px 8px; font-size: 13px }
-#job-list { display: grid; gap: 13px; grid-template-columns: minmax(0,1fr) }
+#job-filter, #jump-create { min-height: 34px; padding: 5px 10px; font-size: 13px }
+#job-list, #running-list { display: grid; gap: 13px; grid-template-columns: minmax(0,1fr) }
+#job-paging, .page-switch {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.page-switch { margin-right: 6px }
+.page-switch button { min-height: 32px; padding: 5px 6px }
+#job-paging { margin-top: 18px; flex-wrap: wrap }
+#job-page { width: 68px; text-align: center; color: var(--text) }
 .empty-state { padding: 64px 22px 76px; text-align: center }
 .empty-state svg { width: min(80%, 190px); display: block; margin: 0 auto 18px }
 .empty-state h3 { font-size: 16px }
@@ -678,14 +690,17 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 }
 @media (max-width: 940px) {
   .workspace { gap: 14px }
+  .task-options { gap: 16px }
+  .job-output { padding-left: 16px }
   .panel, .job { padding: 16px }
   .job-title { gap: 8px }
   .job-avatar { width: 34px; height: 34px; font-size: 16px }
   .empty-state { padding-block: 44px }
 }
 @media (max-width: 759px) {
-  .workspace { grid-template-columns: minmax(0,1fr); gap: 23px }
-  .jump { display: inline-flex }
+  .task-options { grid-template-columns: minmax(0,1fr) }
+  .job-output { padding-left: 0; border-left: 0 }
+  .job-output > .volume-options > legend { padding-top: 14px; border-top: 1px solid var(--line) }
   .masthead { margin-bottom: 10px }
   nav { margin-bottom: 15px }
   .log-summary {
@@ -721,6 +736,12 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
   .job-avatar { width: 30px; height: 30px; font-size: 14px }
   .job-title h3 { font-size: 14px }
   .job-status { padding-inline: 7px }
+  nav .icon { display: none }
+  .board-tools:has(.page-switch:not([hidden])) { width: 100%; justify-content: space-between; gap: 6px }
+  .page-switch { gap: 5px; margin: 0 }
+  #job-paging { gap: 5px }
+  #job-paging button, #job-filter, #jump-create { padding-inline: 7px }
+  #job-page { width: 52px; padding-inline: 3px }
   .job-actions button { padding-inline: 7px }
   .job-range { font-size: 12px }
   .segmented button { padding-inline: 7px }

@@ -5,9 +5,9 @@ import { withBase } from 'vitepress'
 const previews = [
   {
     id: 'backup',
-    title: '备份任务',
-    description: '粘贴主页链接或 UID，按日期备份微博。重扫指定时段，补入漏抓的记录。',
-    alt: '稳部落工作台显示示例账号、备份进度和任务状态',
+    title: '备份配置',
+    description: '粘贴主页链接或 UID，按日期备份微博。到任务中心查看进度、保存电子书。',
+    alt: '稳部落的备份配置页显示示例账号和抓取日期范围',
   },
   {
     id: 'archive',
