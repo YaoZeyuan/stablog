@@ -132,7 +132,7 @@ type Loader = {
         apply(context) {
           context.effect(() => context.sidebarRightTabs.register({
             id: tab, kind: tab, title: () => title,
-            guide: [{ id: tab, order: 35, title: () => title, description: () => '备份微博并生成 HTML 电子书' }],
+            guide: [{ id: tab, order: 35, title: () => title, description: () => '备份微博，导出 PDF 或 HTML 电子书' }],
           }))
           context.slots.inject('sidebar.right.pane.tab', () => context.slots.register({
             name: 'sidebar.right.pane.tab', key: tab,

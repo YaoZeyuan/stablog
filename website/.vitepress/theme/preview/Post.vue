@@ -21,7 +21,7 @@ const gallery = [photos[1], photos[3], photos[5], photos[2], photos[4], photos[8
       </div>
       <div class="byline">
         <strong>{{ author.name }}
-          <svg v-if="scene.author === 1" width="17" height="16" viewBox="0 0 18 16" fill="#ff9300" aria-label="微博会员">
+          <svg v-if="scene.author === 1 && !pdf" width="17" height="16" viewBox="0 0 18 16" fill="#ff9300" aria-label="微博会员">
             <path d="M1 4l4.5 2.5L9 1l3.5 5.5L17 4l-2 8H3zm2.3 9h11.4v1.6H3.3z" />
             <path d="M7 7.5 9 10l2-2.5" fill="none" stroke="white" stroke-width="1.5" />
           </svg>
@@ -158,16 +158,38 @@ const gallery = [photos[1], photos[3], photos[5], photos[2], photos[4], photos[8
 .md-note ol { list-style: decimal; padding-left: 24px }
 .md-note code { font-size: .9em; background: #eee; padding: 2px 4px; border-radius: 3px }
 .md-note pre { white-space: pre-wrap; font-size: 14px; margin: 0 }
-.paper .wb-post { padding: 0; font-size: 16px; line-height: 27px }
-.paper .post-body { margin: 14px 0 0 }
-.paper .portrait { width: 44px; height: 44px }
-.paper .metadata { color: #717875 }
-.paper .quote { padding: 12px 16px 16px; border-radius: 0; background: #f6f7f7; border-left: 3px solid #ccd7d1 }
+.paper .wb-post { padding: 0; font-size: 26px; line-height: 40px }
+.paper .wb-post header { align-items: flex-start; padding-top: 5px; gap: 14px }
+.paper .post-body { margin: 26px 0 0 }
+.paper .portrait { width: 54px; height: 54px }
+.paper .byline { min-width: 0; padding-top: 4px }
+.paper .byline strong { font-size: 23px; line-height: 32px; font-weight: 400; gap: 12px }
+.paper .byline strong::after {
+  content: ""; flex: none; font-size: 24px; width: 1em; height: 1em; margin-inline: 3px; transform: scaleX(1.25);
+  background: url("../../../../src/public/image/sprite.svg") no-repeat -1em -55em / 3em 57em;
+}
+.paper .metadata { color: #939393; font-size: 18px; line-height: 26px; margin-top: 2px; column-gap: 6px }
+.paper .face { width: 1.2em; height: 1.2em; vertical-align: -.2em }
+.paper .quote {
+  margin: 13px calc(-1 * var(--paper-gutter)) 0; padding: 20px var(--paper-gutter);
+  border-radius: 0; background: #f8f8f8; color: #666; line-height: 43px;
+}
+.paper .quote strong { font-weight: 400; color: #436d92 }
+.paper .quote strong::after { content: ": "; color: #666 }
+.paper .quote p { display: inline; margin: 0 }
 .paper .reply-line { border-top: 1px solid #e0e5e2; padding: 12px 0; margin-top: 12px }
-.paper .highlight { color: #bd5729 }
+.paper .highlight { color: #436d92; white-space: normal }
+.paper .essay h2, .paper .md-note h1 { font-size: 30px; line-height: 44px; break-after: avoid }
+.paper .md-note h2, .paper .md-note code { font-size: inherit; line-height: inherit }
+.paper .md-note ol { padding-left: 1.6em }
+.paper .md-heading, .paper .movie figcaption { font-size: 17px; line-height: 26px }
+.paper .md-heading b { font-size: 14px; width: 18px; line-height: 18px }
 .paper .movie img { aspect-ratio: auto; height: auto }
 .paper .movie figcaption { position: static; color: #606b65; background: transparent; padding: 4px 0 }
-.paper .wb-post footer { display: flex; gap: 24px; min-height: auto; margin: 18px 0 0; color: #686f6c; font-size: 13px }
+.paper .wb-post footer {
+  display: flex; flex-wrap: wrap; gap: 4px 24px; min-height: auto; margin: 18px 0 0;
+  color: #686f6c; font-size: 17px; line-height: 26px;
+}
 @media (max-width: 540px) {
   .wb-post { padding: 14px 13px 0 }
   .portrait { width: 42px; height: 42px }
@@ -175,6 +197,9 @@ const gallery = [photos[1], photos[3], photos[5], photos[2], photos[4], photos[8
   .wb-post footer { margin-inline: -13px }
   .quote { padding: 9px }
   .metadata { font-size: 12px }
-  .paper .wb-post { font-size: 15px; line-height: 24px }
+}
+@media screen and (max-width: 540px) {
+  .paper .wb-post footer { column-gap: 12px }
+  .paper .md-note { padding-inline: 12px }
 }
 </style>

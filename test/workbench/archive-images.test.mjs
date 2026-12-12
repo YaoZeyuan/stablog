@@ -114,7 +114,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const progress = []
   const options = {
     jobId: 'archive-images', onProgress: snapshot => progress.push(snapshot),
-    config: { configList: [{ uid: user.id }], imageQuilty: 'default', outputStartAtMs: 0,
+    config: { exportPdf: false, exportHtml: true, configList: [{ uid: user.id }], imageQuilty: 'default', outputStartAtMs: 0,
       outputEndAtMs: (timestamp + 1) * 1000, postAtOrderBy: 'asc', volumeSplitBy: 'single' },
   }
   const artifacts = await renderHtml(options)
@@ -295,7 +295,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       id: previous.id, account_uid: user.id, post_publish_at: timestamp - 1, raw_json: JSON.stringify(previous),
     })
     const config = {
-      configList: [{ uid: user.id }], imageQuilty: 'none', postAtOrderBy: 'asc',
+      exportPdf: false, exportHtml: true, configList: [{ uid: user.id }], imageQuilty: 'none', postAtOrderBy: 'asc',
       outputStartAtMs: (timestamp - 1) * 1000, outputEndAtMs: timestamp * 1000, volumeSplitBy: 'single',
     }
     const [archive] = await renderHtml({ jobId: 'midnight', config, onProgress: options.onProgress })
@@ -308,7 +308,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       completedVolumes: 2, volumes: 2, reusedVolumes: 0,
     })
     assert.ok(progress.filter(item => item.stage === 'images').every(item => item.total === 7))
-    assert.equal(archive.filename, '合成账号-微博整理-5条-(2024-12-31~2025-01-01).zip')
+    assert.equal(archive.filename, '合成账号(42)-微博整理-HTML-第001卷(共001卷)-5条-(2024-12-31~2025-01-01).zip')
     const days = readZipEntries(await readFile(archive.archivePath))
     const before = days.get('html/2024-12-31.html').toString('utf8')
     const after = days.get('html/2025-01-01.html').toString('utf8')
@@ -323,8 +323,8 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.equal(after.includes('跨年前一秒'), false)
     const volumes = await renderHtml({ jobId: 'midnight-by-year', config: { ...config, volumeSplitBy: 'year' } })
     assert.deepEqual(volumes.map(item => item.filename), [
-      '合成账号-微博整理-第001卷-1条-(2024-12-31~2024-12-31).zip',
-      '合成账号-微博整理-第002卷-4条-(2025-01-01~2025-01-01).zip',
+      '合成账号(42)-微博整理-HTML-第001卷(共002卷)-1条-(2024-12-31~2024-12-31).zip',
+      '合成账号(42)-微博整理-HTML-第002卷(共002卷)-4条-(2025-01-01~2025-01-01).zip',
     ])
   })
 
@@ -335,8 +335,8 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     }
     const parts = await renderHtml({ jobId: 'split-day', config })
     assert.deepEqual(parts.map(item => item.filename), [
-      '合成账号-微博整理-第001卷-3条-(2025-01-01~2025-01-01).zip',
-      '合成账号-微博整理-第002卷-1条-(2025-01-01~2025-01-01).zip',
+      '合成账号(42)-微博整理-HTML-第001卷(共002卷)-3条-(2025-01-01~2025-01-01).zip',
+      '合成账号(42)-微博整理-HTML-第002卷(共002卷)-1条-(2025-01-01~2025-01-01).zip',
     ])
     const ids = []
     for (const [index, part] of parts.entries()) {
@@ -374,7 +374,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     const group = createHash('sha256').update(before.map(v => v.fingerprint).join('')).digest('hex')
     for (const volume of before) {
       assert.partialDeepStrictEqual(volume, { authorName: '山/海', firstDay: '2025-01-01', lastDay: '2025-01-01', groupFingerprint: group })
-      assert.match(volume.title, /^山／海-微博整理-/)
+      assert.match(volume.title, /^山／海\(85\)-微博整理-/)
     }
     await knex('total_mblog').where('id', '8502').update({ raw_json: record('8502', '湖').raw_json })
     const after = await plan()

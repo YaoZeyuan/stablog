@@ -57,12 +57,14 @@ export function addDateBookmarks(pdf: PDFDocument, dates: string[]) {
 
 export async function numberPages(document: PDFDocument) {
   const font = await document.embedFont(StandardFonts.Helvetica)
+  // 与 archive-pdf.css 的正文右边距对齐，将 CSS 像素换算为 PDF 点。
+  const rightMargin = 27 * 72 / 96
   const pages = document.getPages()
   for (const [index, page] of pages.entries()) {
     const label = String(index + 1).padStart(2, '0') + ' / ' + pages.length
     page.drawText(label, {
       font, size: 9, color: rgb(100 / 255, 128 / 255, 117 / 255),
-      x: page.getWidth() - 22.5 - font.widthOfTextAtSize(label, 9), y: 14,
+      x: page.getWidth() - rightMargin - font.widthOfTextAtSize(label, 9), y: 14,
     })
   }
 }

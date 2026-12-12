@@ -35,6 +35,7 @@ export interface RenderHtmlOptions {
   jobId: string
   signal?: AbortSignal
   onVolumePublished?: (artifact: HtmlArtifact) => void | Promise<void>
+  onPdfNamesReady?: (files: HtmlArtifact[]) => Promise<void>
   runtimeDirectory?: string
 }
 
@@ -63,11 +64,12 @@ async function createZip(directory: string, archivePath: string, signal?: AbortS
 }
 
 export async function renderHtml({
-  config, jobId, signal, onProgress, onVolumePublished, runtimeDirectory = defaultRuntimeDirectory,
+  config, jobId, signal, onProgress, onVolumePublished, onPdfNamesReady, runtimeDirectory = defaultRuntimeDirectory,
 }: RenderHtmlOptions): Promise<HtmlArtifact[]> {
   if (typeof jobId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(jobId)) {
-    throw new Error('无效的 HTML 归档任务编号')
+    throw new Error('无效的归档任务编号')
   }
+  if (!config.exportHtml && !config.exportPdf) throw new Error('请至少选择一种导出格式（PDF 或 HTML）')
   const { default: Generator } = require(join(runtimeDirectory, 'command/generate/customer.js')) as {
     default: typeof GenerateCustomer
   }
@@ -80,7 +82,7 @@ export async function renderHtml({
   await mkdir(plannedJobDirectory, { recursive: true })
   const jobDirectory = realpathSync(plannedJobDirectory)
   if (dirname(jobDirectory) !== outputDirectory) {
-    throw new Error('HTML 归档目录超出输出范围')
+    throw new Error('归档目录超出输出范围')
   }
   const archiveList: HtmlArtifact[] = []
 
@@ -105,7 +107,7 @@ export async function renderHtml({
   }
   function volumePaths({ authorUid, number, fingerprint }: HtmlVolume) {
     if (!/^\d+$/.test(authorUid) || !Number.isSafeInteger(number) || number < 1 || !/^[a-f0-9]{64}$/.test(fingerprint)) {
-      throw new Error('无效的微博 HTML 分卷编号')
+      throw new Error('无效的微博分卷编号')
     }
     const id = `${authorUid}-${number}`
     const stagingDirectory = join(stagingRoot, id)
@@ -126,7 +128,7 @@ export async function renderHtml({
       async prepareVolume(volume) {
         signal?.throwIfAborted()
         const { id, archivePath, htmlDirectory } = volumePaths(volume)
-        if (await archiveReady(archivePath)) {
+        if (config.exportHtml && await archiveReady(archivePath)) {
           ready.add(archivePath)
           progress.reusedVolumes++
         }
@@ -148,8 +150,9 @@ export async function renderHtml({
           skippedPosts.set(id, skip)
           progress.pdfTotal += volume.postCount - skip
         }
-        update({ volumes: progress.volumes + 1 })
-        if (!ready.has(archivePath) || (config.exportPdf && skippedPosts.get(id) < volume.postCount)) return htmlDirectory
+        if (config.exportHtml) progress.volumes++
+        update({})
+        if ((config.exportHtml && !ready.has(archivePath)) || (config.exportPdf && skippedPosts.get(id) < volume.postCount)) return htmlDirectory
       },
       async writeVolume(volume, render) {
         signal?.throwIfAborted()
@@ -157,20 +160,23 @@ export async function renderHtml({
         const account = pdfAccounts.get(volume.authorUid)
         const skipped = skippedPosts.get(id) ?? 0
         const print = account && skipped < volume.postCount
-        if (!ready.has(archivePath) || print) {
+        const pack = config.exportHtml && !ready.has(archivePath)
+        if (pack || print) {
           update({ stage: 'images' })
           await render(htmlDirectory)
         }
-        if (!ready.has(archivePath)) {
+        if (pack) {
           const pendingArchive = join(stagingDirectory, 'archive.zip')
           update({ stage: 'packing' })
           await createZip(htmlDirectory, pendingArchive, signal)
           signal?.throwIfAborted()
           await rename(pendingArchive, archivePath)
         }
-        // 先发布 ZIP，即使系统浏览器无法启动，HTML 仍可保存。
-        await publish({ id, accountUid: volume.authorUid, filename: `${volume.title}.zip`, archivePath })
-        update({ completedVolumes: progress.completedVolumes + 1 })
+        if (config.exportHtml) {
+          // 两种格式都选时先发布 ZIP，即使系统浏览器无法启动，HTML 仍可保存。
+          await publish({ id, accountUid: volume.authorUid, filename: `${volume.title}.zip`, archivePath })
+          update({ completedVolumes: progress.completedVolumes + 1 })
+        }
         if (print) {
           signal?.throwIfAborted()
           update({ stage: 'pdf' })
@@ -180,7 +186,10 @@ export async function renderHtml({
             update({ pdfProcessed: progress.pdfProcessed + batch.posts.length })
           }
         }
-        if (account && volume.lastVolume) await account.flush()
+        if (account && volume.lastVolume) {
+          const files = await account.flush()
+          await onPdfNamesReady?.(files)
+        }
         await rm(stagingDirectory, { recursive: true, force: true })
       },
     })

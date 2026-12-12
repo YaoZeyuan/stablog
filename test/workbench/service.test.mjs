@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -41,7 +42,12 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   assert.equal((await fetch(new URL('/api/version/dismiss', address), { method: 'POST' })).status, 403)
 
   const database = new Database(join(dataDir, 'stablog.sqlite'))
-  const user = { id: '42', screen_name: '合成账号' }
+  const user = {
+    id: '42', screen_name: '合成账号', avatar_hd: 'https://invalid.test/blocked.png',
+    avatar_large: '//wx1.sinaimg.cn/large/avatar.png',
+  }
+  const hash = createHash('md5').update('https:' + user.avatar_large).digest('hex')
+  await writeFile(join(dataDir, '缓存文件', 'imgPool', hash + '.png'), 'cached-avatar')
   const unknownUid = '43'
   const timestamp = 1735689600
   try {
@@ -58,7 +64,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       configList: [{ uid: `https://m.weibo.cn/profile/${user.id}?source=fixture` }, { uid: user.id }, { uid: unknownUid }],
-      imageQuilty: 'none', isSkipFetch: true,
+      imageQuilty: 'none', isSkipFetch: true, exportPdf: false, exportHtml: true,
     }),
   })
   assert.equal(created.status, 201)
@@ -66,6 +72,12 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   assert.deepEqual(targets.map(({ uid, screenName }) => [uid, screenName]), [
     [user.id, user.screen_name], [unknownUid, undefined],
   ])
+  assert.match(targets[0].avatarUrl, /^\/archive-images\/[a-f0-9]{64}$/)
+  assert.equal(targets[1].avatarUrl, undefined)
+  const avatar = await fetch(new URL(targets[0].avatarUrl, address))
+  assert.equal(avatar.headers.get('content-type'), 'image/png')
+  assert.match(avatar.headers.get('cache-control'), /private, max-age=/)
+  assert.equal(await avatar.text(), 'cached-avatar')
   let job
   for (let attempt = 0; attempt < 60; attempt++) {
     const { jobs } = await (await fetchApi('/api/state')).json()
@@ -75,14 +87,18 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   }
   assert.equal(job?.status, 'complete', job?.error)
   assert.equal(job.config.exportPdf, false)
+  assert.equal(job.config.exportHtml, true)
+  assert.equal(job.targets[0].avatarUrl, targets[0].avatarUrl)
   assert.deepEqual(job.targets.map(({ uid, screenName }) => [uid, screenName]), [
     [user.id, user.screen_name], [unknownUid, undefined],
   ])
   assert.equal(job.artifacts.length, 1)
   const artifact = job.artifacts[0]
+  assert.match(artifact.filename, /-微博整理-HTML-第001卷.*\.zip$/)
   const download = await fetchApi(`/api/artifacts/${job.id}/${artifact.id}`)
   assert.equal(download.status, 200)
   assert.equal(download.headers.get('content-type'), 'application/zip')
+  assert.ok(decodeURIComponent(download.headers.get('content-disposition')).endsWith(artifact.filename))
   const content = Buffer.from(await download.arrayBuffer())
   assert.equal(content.readUInt32LE(0), 0x04034b50)
   assert.ok(content.includes(Buffer.from('index.html')))
@@ -109,14 +125,14 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   await service.stop()
   await assert.rejects(fetch(address))
   // 下载接口只读取已登记的本地文件，不需要真实浏览器或微博账号。
-  const pdf = { id: artifact.id + '-pdf', filename: '合成账号.pdf' }
+  const pdf = { id: artifact.id + '-pdf', filename: '合成账号(42)-微博整理-第001卷(共001卷)-1条-(2025-01-01~2025-01-01).pdf' }
   const pdfPath = join(dataDir, '稳部落输出的电子书', id, 'fixture.pdf')
   const contentPdf = '%PDF-1.7\n%%EOF'
   await writeFile(pdfPath, contentPdf)
   const db = new Database(join(dataDir, 'stablog.sqlite'), { fileMustExist: true })
   try {
     db.prepare('INSERT INTO backup_artifact (account_uid, job_id, id, filename, archive_path) VALUES (?, ?, ?, ?, ?)')
-      .run(user.id, id, pdf.id, pdf.filename, pdfPath)
+      .run(user.id, id, pdf.id, '合成账号-微博整理-第001卷-1条-(2025-01-01~2025-01-01).pdf', pdfPath)
   } finally { db.close() }
   await service.start()
   const restarted = new URL(service.status().url)
@@ -131,7 +147,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const pdfFile = await fetch(pdfUrl, { headers: { 'x-stablog-session': restarted.hash.slice(1) } })
   assert.equal(pdfFile.status, 200)
   assert.equal(pdfFile.headers.get('content-type'), 'application/pdf')
-  assert.ok(pdfFile.headers.get('content-disposition').includes(encodeURIComponent(pdf.filename)))
+  assert.ok(decodeURIComponent(pdfFile.headers.get('content-disposition')).endsWith(pdf.filename))
   assert.equal(await pdfFile.text(), contentPdf)
   assert.equal(restored.targets[0].screenName, user.screen_name)
   const previous = await (await fetch(new URL('/api/log?jobId=' + id, restarted), {

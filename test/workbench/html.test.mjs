@@ -42,7 +42,7 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
       }
     `)
 
-    const options = { config: {}, jobId: 'test-job', runtimeDirectory }
+    const options = { config: { exportPdf: false, exportHtml: true }, jobId: 'test-job', runtimeDirectory }
     const first = []
     await assert.rejects(
       renderHtml({ ...options, onVolumePublished: artifact => { first.push(artifact.id) } }),
@@ -65,7 +65,7 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
       assert.ok(zip.includes(Buffer.from('index.html')))
     }
 
-    const updated = await renderHtml({ ...options, config: { version: 2 } })
+    const updated = await renderHtml({ ...options, config: { ...options.config, version: 2 } })
     assert.deepEqual(updated.map(artifact => artifact.id), artifacts.map(artifact => artifact.id))
     assert.equal(updated[0].archivePath, artifacts[0].archivePath)
     assert.notEqual(updated[1].archivePath, artifacts[1].archivePath)

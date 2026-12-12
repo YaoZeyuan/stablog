@@ -42,7 +42,7 @@ export class GenerateCustomer extends Base {
   }
 
   static get description() {
-    return '输出微博 HTML 归档'
+    return '导出微博电子书'
   }
 
   async execute({ config, signal, onPage, onImages, prepareVolume, writeVolume }: GenerateArguments) {
@@ -73,7 +73,7 @@ export class GenerateCustomer extends Base {
 
       const authorName = userInfo.screen_name
       const volumes = this.groupVolumes(posts, config)
-      this.log(`开始输出 ${authorName} 的 ${posts.length} 条微博，共 ${volumes.length} 卷`)
+      this.log(`开始排版 ${authorName} 的 ${posts.length} 条微博，共 ${volumes.length} 批`)
 
       const plans = volumes.map((days, index) => {
         this.signal?.throwIfAborted()
@@ -84,7 +84,8 @@ export class GenerateCustomer extends Base {
         if (volumes.length > 1) parts.push(`第${String(index + 1).padStart(3, '0')}卷`)
         // 目录单独展示日期和条数，不从转义后的文件名反推书名。
         const catalogTitle = parts.join(' · ')
-        const title = StringUtil.encodeFilename(`${parts.join('-')}-${postCount}条-(${firstDay}~${lastDay})`)
+        const title = StringUtil.volumeTitle(authorName, uid, index + 1, volumes.length, postCount, firstDay, lastDay,
+          config.exportHtml ? 'html' : 'pdf')
         const digest = createHash('sha256').update(JSON.stringify([HtmlArchiveVersion, catalogTitle, this.imageQuilty]))
         for (const day of days) {
           digest.update(JSON.stringify(day)).update('\n')
@@ -102,7 +103,7 @@ export class GenerateCustomer extends Base {
         const volume: HtmlVolume = { ...metadata, groupFingerprint }
         const directory = await prepareVolume(volume)
         const images: VolumeImages = new Map()
-        const pages = directory ? await this.preparePages(days, catalogTitle, directory, images, onPage) : []
+        const pages = directory ? await this.preparePages(days, config.exportHtml ? catalogTitle : undefined, directory, images, onPage) : []
         queue.push({ volume, pages, images, volumeCount: volumes.length })
       }
     }
@@ -110,8 +111,8 @@ export class GenerateCustomer extends Base {
     // 先统计所有未完成分卷的图片。开始下载后分母保持不变，不必把所有页面留在内存里。
     for (const { volume, pages, images, volumeCount } of queue) {
       this.signal?.throwIfAborted()
-      await writeVolume(volume, directory => this.renderVolume(pages, images, directory))
-      this.log(`第${volume.number}/${volumeCount}卷 HTML 归档输出完毕`)
+      await writeVolume(volume, directory => this.renderVolume(pages, images, directory, config.exportHtml))
+      this.log(`第${volume.number}/${volumeCount}批微博处理完毕`)
     }
   }
 
@@ -125,7 +126,7 @@ export class GenerateCustomer extends Base {
       else days.set(title, [post])
     }
 
-    const limit = config.volumeSplitCount
+    const limit = config.exportHtml ? config.volumeSplitCount : MaxPostsPerVolume
     const maxPosts = Number.isSafeInteger(limit) && limit > 0 ? Math.min(MaxPostsPerVolume, limit) : MaxPostsPerVolume
     const volumes: TypeWeiboListByDay[][] = []
     let currentDays: TypeWeiboListByDay[] = []
@@ -159,14 +160,14 @@ export class GenerateCustomer extends Base {
     return volumes
   }
 
-  private async preparePages(days: TypeWeiboListByDay[], title: string, directory: string, images: VolumeImages, onPage: (total: number) => void) {
+  private async preparePages(days: TypeWeiboListByDay[], catalogTitle: string | undefined, directory: string, images: VolumeImages, onPage: (total: number) => void) {
     const html = path.join(directory, 'html')
     await mkdir(html, { recursive: true })
     const pages: string[] = []
     for (const [index, day] of days.entries()) {
       this.signal?.throwIfAborted()
       const content = WeiboView.render(day.weiboList, {
-        renderGuideLine: true,
+        renderGuideLine: catalogTitle !== undefined,
         beforeRecord: days[index - 1],
         nextRecord: days[index + 1],
       })
@@ -175,14 +176,14 @@ export class GenerateCustomer extends Base {
       pages.push(filename)
       onPage(this.collectImages(content, images))
     }
-    await writeFile(path.join(directory, 'index.html'), BaseView.renderIndex(title, days))
+    if (catalogTitle !== undefined) await writeFile(path.join(directory, 'index.html'), BaseView.renderIndex(catalogTitle, days))
     return pages
   }
 
-  private async renderVolume(pages: string[], images: VolumeImages, directory: string) {
+  private async renderVolume(pages: string[], images: VolumeImages, directory: string, exportHtml: boolean) {
     this.workingDirectory = directory
     try {
-      this.prepareHtmlResources()
+      this.prepareResources(exportHtml)
       await this.prepareVolumeImages(images)
       for (const filename of pages) {
         this.signal?.throwIfAborted()

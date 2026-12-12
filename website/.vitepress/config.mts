@@ -20,7 +20,7 @@ function sampleBook() {
 export default defineConfig({
   lang: 'zh-CN',
   title: '稳部落',
-  description: '在 DeepSeek Harness 中备份微博，浏览本地档案，导出离线 HTML 电子书和可搜索正文的 PDF。',
+  description: '在 DeepSeek Harness 中备份微博，浏览本地档案，导出可搜索正文的 PDF 或离线 HTML 电子书。',
   appearance: false,
   buildEnd({ outDir }) {
     for (const [name, data] of Object.entries(sampleBook())) {

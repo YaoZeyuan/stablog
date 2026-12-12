@@ -155,11 +155,12 @@ class GenerateBase extends Base {
     return path.resolve(this.htmlCachePath, 'image')
   }
 
-  protected prepareHtmlResources() {
+  protected prepareResources(exportHtml: boolean) {
     this.archivedImages.clear()
     fs.mkdirSync(this.htmlCacheHtmlPath, { recursive: true })
+    // PDF 排版直接加载插件内的样式，只需准备图片。
     const resources = {
-      css: ['archive-preview.css', 'catalog.css', 'customer.css', 'markdown.css', 'normalize.css'],
+      ...(exportHtml && { css: ['archive-preview.css', 'catalog.css', 'customer.css', 'markdown.css', 'normalize.css'] }),
       image: ['default-avatar.gif'],
     }
     for (const [directory, filenames] of Object.entries(resources)) {

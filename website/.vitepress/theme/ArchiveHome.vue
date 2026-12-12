@@ -18,7 +18,7 @@ const previews = [
   {
     id: 'book',
     title: '离线电子书',
-    description: '按年、月或条数分卷。解压 ZIP 可离线阅读，也能另存为可搜索正文的 PDF。',
+    description: '默认导出可搜索正文的 PDF。勾选 HTML，还能离线翻阅日历、放大配图。',
     alt: '浏览器中的离线 HTML 电子书，展示实际导出页面',
   },
 ] as const
@@ -68,7 +68,7 @@ function navigateTabs(event: KeyboardEvent, current: number) {
         <p class="plugin-label"><span aria-hidden="true"></span>DeepSeek Harness 插件</p>
         <h1 id="cover-title">把微博，<br /><em>收进自己的书架。</em></h1>
         <p class="intro">
-          用稳部落把微博文字、转发和图片保存在本地。随时翻阅自己的时间线，也可以导出离线 HTML 电子书和 PDF。
+          用稳部落把微博文字、转发和图片保存在本地。随时翻阅自己的时间线，也可以导出 PDF 或离线 HTML 电子书。
         </p>
         <div class="cover-actions">
           <a class="preview-link" href="#workbench">看看工作台 </a>

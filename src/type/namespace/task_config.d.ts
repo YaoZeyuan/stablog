@@ -43,8 +43,10 @@ declare namespace TaskConfig {
      * 是否跳过备份阶段
      */
     isSkipFetch: boolean
-    /** 生成 HTML 压缩包的同时，单独导出 PDF。 */
+    /** 默认只导出 PDF。两种格式至少选择一种。 */
     exportPdf: boolean
+    /** 另外保存可离线浏览的 HTML 压缩包。 */
+    exportHtml: boolean
     /** PDF 每卷的文件大小上限，十进制 MB。 */
     pdfVolumeSizeMb?: number
     /** 留空时 PDF 不按条数拆分。 */

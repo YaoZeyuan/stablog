@@ -131,7 +131,7 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
 
   const artifacts = await renderHtml({
     jobId: 'preview-cache',
-    config: { configList: [{ uid: user.id }, { uid: other.id }], imageQuilty: 'hd', outputStartAtMs: 0,
+    config: { exportHtml: true, exportPdf: false, configList: [{ uid: user.id }, { uid: other.id }], imageQuilty: 'hd', outputStartAtMs: 0,
       outputEndAtMs: (timestamp + 1) * 1000, postAtOrderBy: 'asc', volumeSplitBy: 'single' },
   })
   assert.equal(artifacts.length, 2)

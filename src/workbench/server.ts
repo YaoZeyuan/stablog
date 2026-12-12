@@ -102,6 +102,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
     const accounts = require('../model/mblog_user.js').default as typeof import('../model/mblog_user.js').default
     const jobs = await createJobs({
       knex, auth, dataDir, runtimeDirectory: directory, requestIntervalMs,
+      avatarUrl: preview.jobAvatar,
       renderHtml: options => logger.forJob(
         (level, message) => diagnostics.record(options.jobId, { event: 'html_log', level, message }),
         () => renderHtml(options),

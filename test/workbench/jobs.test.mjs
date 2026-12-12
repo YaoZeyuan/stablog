@@ -870,7 +870,69 @@ test('本地导出无需等待抓取，暂停抓取不打断导出，导出失�
   assert.equal(completed.exportProgress, undefined)
 })
 
-test('仅布尔 true 启用 PDF，导出失败后 ZIP 仍可下载，重启继续时保留两个独立文件', async t => {
+test('新建和跳过抓取均默认仅 PDF，格式至少选一种，分卷名在列表和下载中同步更新', async t => {
+  const f = await fixture(t)
+  let jobs = await f.open()
+  const filename = '合成账号(123)-微博整理-第001卷(共001卷)-1条-(2024-02-29~2024-02-29).pdf'
+  f.html(async (_signal, _report, { config, onVolumePublished, onPdfNamesReady }) => {
+    assert.equal(config.exportPdf, true)
+    assert.equal(config.exportHtml, false)
+    const file = { id: '123-1-pdf', accountUid: '123', filename: filename.replace('(共001卷)', ''), archivePath: 'fixture.pdf' }
+    await onVolumePublished(file)
+    await onPdfNamesReady([{ ...file, filename }])
+    return [{ ...file, filename }]
+  })
+  for (const invalid of [{ exportHtml: false, exportPdf: false }, { exportHtml: 1 }, { exportPdf: 'true' }, { exportPdf: null }]) {
+    await assert.rejects(jobs.create({ ...config, ...invalid }), { status: 400, code: 'INVALID_CONFIG' })
+  }
+  for (const isSkipFetch of [false, true]) {
+    const { id } = await jobs.create({ ...config, isSkipFetch, volumeSplitCount: 99999 })
+    const result = await state(jobs, 'complete', id)
+    assert.deepEqual(result.artifacts, [{ id: '123-1-pdf', filename }])
+    assert.equal(result.config.pdfVolumeSizeMb, 500)
+    assert.equal(result.config.exportHtml, false)
+    jobs = await f.open()
+    assert.equal((await jobs.getArtifact(id, '123-1-pdf')).filename, filename)
+    assert.equal((await jobs.listArtifacts(id))[0].filename, filename)
+    await assert.rejects(jobs.getArtifact(id, '123-1'), { status: 404 })
+  }
+})
+
+test('旧分卷再次保存时补全 UID 和总卷数，同名账号和不同格式各自计数，不改原始记录', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const { id } = await jobs.create({ ...config, configList: [{ uid: '123' }, { uid: '456' }], isSkipFetch: true })
+  await state(jobs, 'complete', id)
+  const old = name => '示例-微博整理-' + name + '1条-(2024-02-29~2024-02-29)'
+  const saved = [
+    ['123-1', old('') + '.zip'], ['123-1-pdf', old('第001卷-') + '.pdf'],
+    ['123-2-pdf', old('第002卷-') + '.pdf'], ['456-1-pdf', old('第001卷-') + '.pdf'],
+  ]
+  await f.db()('backup_artifact').insert(saved.map(([key, filename]) => ({
+    job_id: id, account_uid: key.split('-')[0], id: key, filename, archive_path: 'file-' + key,
+  }))).onConflict(['job_id', 'id']).merge()
+  const files = await jobs.listArtifacts(id)
+  const expected = [
+    '示例(123)-微博整理-HTML-第001卷(共001卷)-1条-(2024-02-29~2024-02-29).zip',
+    '示例(123)-微博整理-第001卷(共002卷)-1条-(2024-02-29~2024-02-29).pdf',
+    '示例(123)-微博整理-第002卷(共002卷)-1条-(2024-02-29~2024-02-29).pdf',
+    '示例(456)-微博整理-第001卷(共001卷)-1条-(2024-02-29~2024-02-29).pdf',
+  ]
+  assert.deepEqual(files.map(file => file.filename), expected)
+  assert.deepEqual((await jobs.list())[0].artifacts.map(file => file.filename), expected)
+  assert.equal((await jobs.getArtifact(id, '123-2-pdf')).filename, expected[2])
+  assert.equal((await f.db()('backup_artifact').where({ job_id: id, id: '123-2-pdf' }).first()).filename, saved[2][1])
+  const zip = f.db()('backup_artifact').where({ job_id: id, id: '123-1' })
+  const named = expected[0].replace('共001卷', '共003卷')
+  await zip.clone().update({ filename: named.replace('-HTML-', '-') })
+  assert.equal((await jobs.getArtifact(id, '123-1')).filename, named)
+  await zip.clone().update({ filename: named })
+  assert.equal((await jobs.listArtifacts(id))[0].filename, named)
+  await zip.clone().update({ filename: '示例-微博整理-(2024-02-29~2024-03-01).zip' })
+  assert.equal((await jobs.getArtifact(id, '123-1')).filename, '示例-微博整理-HTML-(2024-02-29~2024-03-01).zip')
+})
+
+test('两种格式分别保存，PDF 导出失败后 ZIP 仍可下载，重启继续时保留两个独立文件', async t => {
   const f = await fixture(t)
   let jobs = await f.open()
   const zip = { id: '123-1', accountUid: '123', filename: '微博归档.zip', archivePath: 'fixture.zip' }
@@ -878,19 +940,17 @@ test('仅布尔 true 启用 PDF，导出失败后 ZIP 仍可下载，重启继�
   const requested = []
   let browserAvailable = false
   f.html(async (_signal, _report, { config, onVolumePublished }) => {
-    requested.push(config.exportPdf)
+    requested.push([config.exportPdf, config.exportHtml])
     await onVolumePublished(zip)
     if (!config.exportPdf) return [zip]
     if (!browserAvailable) throw new PdfBrowserError('找不到 Edge 或 Chrome')
     await onVolumePublished(pdf)
     return [zip, pdf]
   })
-  const offline = { ...config, isSkipFetch: true }
-  for (const exportPdf of [undefined, 'true', 1]) {
-    const job = await jobs.create({ ...offline, exportPdf })
-    assert.equal(job.config.exportPdf, false)
-    assert.equal((await state(jobs, 'complete', job.id)).artifacts.length, 1)
-  }
+  const offline = { ...config, isSkipFetch: true, exportHtml: true }
+  const job = await jobs.create({ ...offline, exportPdf: false, pdfVolumeSizeMb: 1 })
+  assert.equal(job.config.exportPdf, false)
+  assert.equal((await state(jobs, 'complete', job.id)).artifacts.length, 1)
   const { id } = await jobs.create({ ...offline, exportPdf: true })
   const failed = await state(jobs, 'failed', id)
   assert.equal(failed.phase, 'html')
@@ -904,7 +964,7 @@ test('仅布尔 true 启用 PDF，导出失败后 ZIP 仍可下载，重启继�
   const done = await state(jobs, 'complete', id)
   assert.deepEqual(done.artifacts, [zip, pdf].map(({ id, filename }) => ({ id, filename })))
   assert.equal((await jobs.getArtifact(id, pdf.id)).archivePath, pdf.archivePath)
-  assert.deepEqual(requested, [false, false, false, true, true])
+  assert.deepEqual(requested, [[false, true], [true, true], [true, true]])
 })
 
 test('生成 HTML 时实时显示图片进度，合并写入，暂停与重启后保留最后进度', async t => {

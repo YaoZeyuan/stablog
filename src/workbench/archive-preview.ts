@@ -15,7 +15,7 @@ const { archiveImageLinks, archiveImages, imageSources, isAvatarImage, replaceMi
 const { cacheArchiveImage, isDefaultWeiboAvatar, isWeiboImageUrl } =
   require('../library/archive-image-cache.js') as typeof import('../library/archive-image-cache.js')
 type Parent = DefaultTreeAdapterTypes.ParentNode
-type PreviewImage = { sources: URL[]; avatar: boolean }
+type PreviewImage = { sources: URL[]; kind: 'photo' | 'avatar' | 'job-avatar' }
 
 const stylesheetNames = ['customer.css', 'markdown.css', 'normalize.css', 'archive-preview.css']
 const staticFiles = new Map([
@@ -75,6 +75,11 @@ function readImageSource(source: string) {
   return url && isWeiboImageUrl(url) ? url : undefined
 }
 
+function imageUrls(values: unknown[]) {
+  return [...new Set(values)].filter((value): value is string => typeof value === 'string')
+    .map(readImageSource).filter((url): url is URL => Boolean(url))
+}
+
 function assetHeaders(type: string) {
   return {
     'Content-Type': type,
@@ -85,26 +90,34 @@ function assetHeaders(type: string) {
   }
 }
 
-async function sendAsset(response: ServerResponse, filename: string, type: string) {
+async function sendAsset(response: ServerResponse, filename: string, type: string, cache = false) {
   const metadata = await stat(filename)
-  response.writeHead(200, { ...assetHeaders(type), 'Content-Length': metadata.size })
+  response.writeHead(200, {
+    ...assetHeaders(type), 'Content-Length': metadata.size,
+    ...(cache && { 'Cache-Control': 'private, max-age=3600' }),
+  })
   await pipeline(createReadStream(filename), response)
 }
 
 export function createArchivePreview(resourcePath: string, imageCachePath: string, session: string) {
   const WeiboView = require('../view/weibo.js').default as typeof import('../view/weibo.js').default
   // Browsers can't attach the API session header to an img request. Capabilities are
-  // issued only while rendering authenticated archive records and contain no user URLs.
+  // issued for authenticated archive and job records and contain no user URLs.
   const references = new Map<string, PreviewImage>()
 
   function registerImage(image: PreviewImage) {
     const token = createHmac('sha256', session)
-      .update(JSON.stringify([image.avatar, image.sources.map(source => source.href)]))
+      .update(JSON.stringify([image.kind, image.sources.map(source => source.href)]))
       .digest('hex')
     references.delete(token)
     references.set(token, image)
     if (references.size > maxImageReferences) references.delete(references.keys().next().value!)
     return `/archive-images/${token}`
+  }
+
+  function jobAvatar(values: unknown[]) {
+    const sources = imageUrls(values).filter(url => !isDefaultWeiboAvatar(url))
+    return sources.length ? registerImage({ sources, kind: 'job-avatar' }) : undefined
   }
 
   function render(posts: TypeMblog[]) {
@@ -140,15 +153,15 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
         const inline = original[0]
         if (inline && isEmotionUrl(inline)) continue
         const avatar = isAvatarImage(image)
-        const sources = [...new Set(original)].map(readImageSource).filter((url): url is URL => Boolean(url))
+        const sources = imageUrls(original)
         if (inline && /^data:image\//i.test(inline)) setImageSource(image, inline)
-        else if (sources.length) setImageSource(image, registerImage({ sources, avatar }))
+        else if (sources.length) setImageSource(image, registerImage({ sources, kind: avatar ? 'avatar' : 'photo' }))
         else if (avatar) setImageSource(image, '/image/default-avatar.gif')
         else replaceMissingImage(image)
       }
       sanitizePreviewBody(node)
       for (const { link, source } of archiveImageLinks(node)) {
-        setImageLink(link, registerImage({ sources: [source], avatar: false }))
+        setImageLink(link, registerImage({ sources: [source], kind: 'photo' }))
         link.attrs = link.attrs.filter(attr => attr.name !== 'aria-haspopup')
         link.attrs.push({ name: 'aria-haspopup', value: 'dialog' })
       }
@@ -190,10 +203,14 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
         if (!filename) continue
         const file = await realpath(filename)
         if (dirname(file) !== await realpath(imageCachePath)) continue
-        await sendAsset(response, file, imageTypes[extname(file)] ?? 'image/jpeg')
+        // 任务进度刷新时会重绘卡片，允许浏览器复用本次会话的头像。
+        await sendAsset(response, file, imageTypes[extname(file)] ?? 'image/jpeg', reference.kind === 'job-avatar')
         return true
       }
-      if (reference.avatar) {
+      if (reference.kind === 'job-avatar') {
+        response.writeHead(404, { ...assetHeaders('text/plain'), 'Cache-Control': 'private, max-age=60' })
+        response.end()
+      } else if (reference.kind === 'avatar') {
         await sendAsset(response, join(resourcePath, 'image/default-avatar.gif'), 'image/gif')
       } else {
         response.writeHead(200, assetHeaders('image/svg+xml'))
@@ -207,5 +224,5 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
     return true
   }
 
-  return { render, serve }
+  return { render, jobAvatar, serve }
 }

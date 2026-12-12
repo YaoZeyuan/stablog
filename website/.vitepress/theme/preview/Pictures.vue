@@ -71,7 +71,7 @@ const rows = computed(() => {
 .inline-photo svg { width: 15px }
 .inline-photo:hover { text-decoration: underline }
 .print-photos { margin: 10px 0 0 }
-.print-photos figcaption { margin-bottom: 4px; color: #68716f; font-size: 13px }
+.print-photos figcaption { margin-bottom: 4px; color: #68716f; font-size: 17px; line-height: 26px; break-after: avoid }
 .print-photos div { display: flex; align-items: flex-start; gap: 8px; break-inside: avoid }
 .print-photos div + div { margin-top: 8px }
 .print-photos img { width: 0; min-width: 0; height: auto; border-radius: 4px }

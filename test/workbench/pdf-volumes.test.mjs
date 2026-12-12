@@ -60,9 +60,9 @@ test('PDF 书签按年、月、日跳到本卷当日首条，跨批次同日不�
   const volumes = make()
   await volumes.append(await batch([['2024-02-29', 3], ['2024-03-01']]))
   await volumes.append(await batch([['2024-03-01'], ['2025-01-03']]))
-  await volumes.flush()
+  const files = await volumes.flush()
   assert.equal(published.length, 1)
-  assert.match(published[0].filename, /第001卷-4条-\(2024-02-29~2025-01-03\)\.pdf$/)
+  assert.equal(files[0].filename, '山水手记(123)-微博整理-第001卷(共001卷)-4条-(2024-02-29~2025-01-03).pdf')
   assert.deepEqual(await bookmarks(published[0]), { count: 6, output: {
     '2024年': 0, '2024年02月': 0, '2024年02月29日': 0, '2024年03月': 3, '2024年03月01日': 3,
     '2025年': 5, '2025年01月': 5, '2025年01月03日': 5,
@@ -73,8 +73,9 @@ test('年界、条数、按文件长度恢复都以微博为单位，损坏的�
   const { make, published } = await setup(t, { byYear: true, maxPosts: 2 })
   const volumes = make()
   await volumes.append(await batch([['2024-12-31', 2], ['2025-01-01'], ['2025-01-01'], ['2025-01-01']]))
-  await volumes.flush()
+  const files = await volumes.flush()
   assert.equal(published.length, 3)
+  assert.ok(files.every((file, index) => file.filename.includes(`山水手记(123)-微博整理-第00${index + 1}卷(共003卷)`)))
   assert.deepEqual((await Promise.all(published.map(bookmarks))).map(item => item.count), [2, 2, 1])
   await truncate(published[1].archivePath, 10)
   published.length = 0

@@ -149,7 +149,8 @@ aside p { color: #677371; font-size: 13px; line-height: 1.8; padding: 0 12px }
 .credits { color: #697572; font-size: 13px; padding: 22px 6px }
 .credits a { color: var(--forest); white-space: nowrap }
 .paper .feed section {
-  padding: 28px 30px 15px; background: #fff; border: 1px solid #e1e5e4;
+  --paper-gutter: 27px;
+  padding: 20px var(--paper-gutter) 15px; background: #fff; border: 1px solid #e1e5e4;
   box-shadow: 0 2px 6px #17342c0a; print-color-adjust: exact;
 }
 .folio {
@@ -175,7 +176,8 @@ aside p { color: #677371; font-size: 13px; line-height: 1.8; padding: 0 12px }
   nav button { padding-inline: 11px; font-size: 14px; height: 34px; margin: 0; gap: 6px; width: auto }
   nav button svg { width: 16px }
   .feed section { scroll-margin-top: calc(var(--top) + 54px) }
-  .paper .feed section { padding: 18px 16px 12px }
+  .paper .feed { container-type: inline-size }
+  .paper .feed section { --paper-gutter: calc(100cqw * 27 / 642); padding-block: calc(100% * 20 / 642) 12px }
 }
 @media (max-width: 600px) {
   .layout-preview { padding-inline: 8px }

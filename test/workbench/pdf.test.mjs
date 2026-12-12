@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib'
 import { renderHtml } from '../../dist/workbench/html.js'
@@ -60,6 +60,12 @@ function fixture(index) {
 function hasTextLayer(page) {
   const fonts = page.node.Resources()?.lookupMaybe(PDFName.of('Font'), PDFDict)
   return fonts?.keys().some(key => fonts.lookup(key, PDFDict).has(PDFName.of('ToUnicode')))
+}
+
+function pageCommands(page) {
+  const streams = page.node.Contents()
+  return Array.from({ length: streams.size() }, (_, index) =>
+    Buffer.from(decodePDFRawStream(streams.lookup(index, PDFRawStream)).decode()).toString('latin1')).join('\n')
 }
 
 function assertFolio(page, number, total) {
@@ -130,7 +136,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
 
   const config = {
     configList: [{ uid: user.id }], imageQuilty: 'default', postAtOrderBy: 'asc', volumeSplitBy: 'single',
-    outputStartAtMs: start * 1000, outputEndAtMs: (start + 3 * day - 1) * 1000, exportPdf: true,
+    outputStartAtMs: start * 1000, outputEndAtMs: (start + 3 * day - 1) * 1000, exportPdf: true, exportHtml: true,
   }
   await t.test('不勾选 PDF 时只生成 ZIP', async () => {
     const artifacts = await renderHtml({
@@ -167,6 +173,13 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const pages = document.getPages()
     assert.equal(pages.length, 81)
     const [short, markdown, quoted] = pages
+    // 在最终 PDF 里核对字号，防止打印样式重新被网页模板的固定小字号覆盖。
+    const content = pageCommands(short)
+    assert.match(content, /\s23 Tf\b/, '昵称为 23 px')
+    assert.match(content, /\s26 Tf\b/, '正文为 26 px')
+    assert.match(content, /\s18 Tf\b/, '日期为 18 px')
+    // #f8f8f8 对应三个 248/255 分量。矩形从纸张左边缘开始，覆盖全部 642 px。
+    assert.match(pageCommands(quoted), /(?:0?\.972\d*\s+){3}rg\s+0 \d+ 642 \d+ re\b/, '转发背景通栏且为中性浅灰')
     assertFolio(short, 1, 81)
     assertFolio(pages.at(-1), 81, 81)
     assert.ok(Math.abs(short.getWidth() - 642 * 72 / 96) < 1)
@@ -200,6 +213,31 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.partialDeepStrictEqual(progress.at(-1), { stage: 'complete', reusedVolumes: 1, reusedPdfs: 1 })
     for (const file of files) assert.equal((await stat(file.archivePath)).mtimeMs, stamp.getTime())
     assert.deepEqual(requests.toSorted(), expectedRequests)
+  })
+
+  await t.test('仅导 PDF 跳过网页目录和打包，断点复用后不生成多余的 ZIP，卷名更新总数', { skip }, async t => {
+    const { default: View } = require('../../dist/view/base.js')
+    t.mock.method(View, 'renderIndex', () => assert.fail('PDF 不生成 HTML 目录'))
+    const progress = []
+    const names = []
+    const options = {
+      jobId: 'pdf-only', config: { ...config, exportHtml: false, pdfVolumePostCount: 1, outputEndAtMs: (start + day - 1) * 1000 },
+      onProgress: event => progress.push(event),
+      onPdfNamesReady: files => names.push(files.map(file => file.filename)),
+    }
+    const files = await renderHtml(options)
+    assert.deepEqual(files.map(file => file.id), ['42-1-pdf', '42-2-pdf'])
+    assert.deepEqual(names, [[
+      '合成账号(42)-微博整理-第001卷(共002卷)-1条-(2025-01-01~2025-01-01).pdf',
+      '合成账号(42)-微博整理-第002卷(共002卷)-1条-(2025-01-01~2025-01-01).pdf',
+    ]])
+    assert.deepEqual(await renderHtml(options), files)
+    assert.deepEqual(names[0], names[1])
+    assert.ok(progress.every(p => p.stage !== 'packing' && !p.volumes && !p.completedVolumes && !p.reusedVolumes))
+    assert.partialDeepStrictEqual(progress.at(-1), { pages: 0, stage: 'complete', pdfVolumes: 2, reusedPdfs: 2 })
+    const saved = await readdir(dirname(files[0].archivePath))
+    assert.equal(saved.filter(name => name.endsWith('.pdf')).length, 2)
+    assert.ok(saved.every(name => /\.(pdf|jsonl)$/.test(name)))
   })
 
   await t.test('超长单条微博允许跨页，续页仍有文字层', { skip }, async () => {

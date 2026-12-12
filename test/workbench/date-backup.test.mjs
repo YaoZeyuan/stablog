@@ -100,7 +100,7 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   const localFetch = globalThis.fetch
   t.mock.method(globalThis, 'fetch', () => assert.fail('Only the local workbench should be contacted'))
   const waitingId = randomUUID()
-  const jobConfig = JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, imageQuilty: 'none' })
+  const jobConfig = JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, imageQuilty: 'none', exportPdf: false, exportHtml: true })
   const seed = new Database(join(dataDir, 'stablog.sqlite'))
   try {
     seed.exec(readFileSync(new URL('../../dist/command/init.sql', import.meta.url), 'utf8'))
@@ -263,7 +263,7 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   })
   const created = await api('/api/jobs', {
     method: 'POST',
-    body: JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, verifyDaily: true, imageQuilty: 'none' }),
+    body: JSON.stringify({ ...JSON.parse(jobConfig), verifyDaily: true }),
   })
   const interrupted = (await created.json()).id
   const waitFor = async status => {

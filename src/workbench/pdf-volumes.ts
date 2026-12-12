@@ -51,7 +51,7 @@ async function assemble(posts: PendingPost[], title: string, signal?: AbortSigna
 export class PdfVolumes {
   private readonly prefix: string
   private readonly manifest: string
-  private number = 0
+  private readonly saved: { part: Part; file: HtmlArtifact }[] = []
   private sequence = 0
   private skip = 0
   private pending: PendingPost[] = []
@@ -64,16 +64,13 @@ export class PdfVolumes {
     private readonly publish: Publish, private readonly signal?: AbortSignal,
   ) {
     const key = createHash('sha256').update(JSON.stringify([account.groupFingerprint, policy])).digest('hex')
-    this.prefix = join(output, account.authorUid + '-pdf-v2-' + key)
+    this.prefix = join(output, account.authorUid + '-pdf-v5-' + key)
     this.manifest = this.prefix + '.jsonl'
   }
 
-  private artifact(part: Part) {
-    const number = this.number + 1
+  private artifact(part: Part, number = this.saved.length + 1, total?: number) {
     const { authorName, authorUid } = this.account
-    const label = '第' + String(number).padStart(3, '0') + '卷'
-    const filename = StringUtil.encodeFilename(
-      authorName + '-微博整理-' + label + '-' + part.posts + '条-(' + part.first + '~' + part.last + ').pdf')
+    const filename = StringUtil.volumeTitle(authorName, authorUid, number, total, part.posts, part.first, part.last, 'pdf') + '.pdf'
     return { id: authorUid + '-' + number + '-pdf', accountUid: authorUid, filename, archivePath: this.prefix + '-' + number + '.pdf' }
   }
 
@@ -95,7 +92,7 @@ export class PdfVolumes {
       const artifact = this.artifact(part)
       const info = await stat(artifact.archivePath).catch(() => undefined)
       if (!info?.isFile() || info.size !== part.bytes) break
-      this.number++
+      this.saved.push({ part, file: artifact })
       this.skip += part.posts
       valid.push(line + '\n')
       await this.publish(artifact, true, part.bytes > this.policy.maxBytes)
@@ -117,7 +114,7 @@ export class PdfVolumes {
     let start = 0
     for (const post of batch.posts) {
       if (this.pending.length && this.policy.byYear && post.date.slice(0, 4) !== this.pending[0].date.slice(0, 4)) {
-        await this.flush(file)
+        while (this.pending.length) await this.commit(file)
       }
       this.pending.push({ ...post, file, start, estimate })
       this.estimated += estimate
@@ -129,8 +126,13 @@ export class PdfVolumes {
     if (!this.pending.length) await unlink(file)
   }
 
-  async flush(activeFile?: string) {
-    while (this.pending.length) await this.commit(activeFile)
+  async flush() {
+    while (this.pending.length) await this.commit()
+    // 打印最后一卷后才知道总数。仅更新下载名，保留已写好的 PDF 和断点路径。
+    return this.saved.map(({ part, file }, index) => {
+      file.filename = this.artifact(part, index + 1, this.saved.length).filename
+      return file
+    })
   }
 
   private async commit(activeFile?: string) {
@@ -155,7 +157,7 @@ export class PdfVolumes {
       this.signal?.throwIfAborted()
       await rename(pendingFile, file.archivePath)
       await appendFile(this.manifest, JSON.stringify(part) + '\n')
-      this.number++
+      this.saved.push({ part, file })
       await this.publish(file, false, part.bytes > this.policy.maxBytes)
       this.pending.splice(0, count)
       this.estimated = this.pending.reduce((sum, post) => sum + post.estimate, 0)

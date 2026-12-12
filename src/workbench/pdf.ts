@@ -204,7 +204,7 @@ async function layout(page: Page, title: string) {
     await document.fonts.ready
 
     // 续页也为页眉、页脚留白。Chromium 对物理尺寸做舍入，额外留几个像素避免多出空白页。
-    const top = 28, bottom = 46
+    const top = 20, bottom = 46
     const heights = cards.map(card => Math.ceil((card.getBoundingClientRect().height + top + bottom + 4) / 4) * 4)
     const rules = document.createElement('style')
     rules.textContent = heights.map((height, index) =>
@@ -300,6 +300,9 @@ export class PdfExporter {
           } })
         }
         const image = request.resourceType() === 'image' && localImagePath(url)
+        if (image === 'image/sprite.svg') {
+          return route.fulfill({ contentType: 'image/svg+xml', body: await readFile(new URL('../public/image/sprite.svg', import.meta.url)) })
+        }
         if (image) return route.fulfill({ path: join(directory, image) }).catch(() => route.abort())
         return route.abort()
       })

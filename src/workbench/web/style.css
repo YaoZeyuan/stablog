@@ -184,7 +184,7 @@ legend span { float: right; color: var(--muted); font-size: 12px; font-weight: 4
   background: var(--card); color: var(--accent); font-weight: 650; box-shadow: 0 1px 4px #1632261a;
 }
 .date-hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.6 }
-#daily-cost, #pdf-hint { margin: 3px 0 0 23px }
+#daily-cost { margin: 3px 0 0 23px }
 fieldset .check { margin-top: 11px }
 .fields { display: grid; gap: 10px }
 .fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)) }
@@ -201,15 +201,16 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .options summary:hover { color: var(--accent) }
 .options[open] summary { margin-bottom: 8px }
 .options .check { margin-top: 10px }
-.volume-options > .check:first-of-type { margin-top: 0 }
+.export-formats { display: flex; flex-wrap: wrap; gap: 8px 24px }
+.export-formats .check { margin-top: 0; font-weight: 600 }
 .volume-options small { display: block; color: var(--muted); font-size: 12px }
 .volume-limit {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(88px, 35%); align-items: center;
   gap: 8px; margin-top: 10px; font-size: 13px;
 }
-#pdf-limits { background: var(--surface); border-radius: 9px; margin-top: 9px; padding: 11px 12px }
-#pdf-limits .volume-limit:first-child { margin-top: 0 }
-#pdf-limits .date-hint { margin: 9px 0 0 }
+.volume-options fieldset { background: var(--surface); border-radius: 9px; margin-top: 9px; padding: 11px 12px }
+.volume-options .volume-limit:first-child { margin-top: 0 }
+.volume-options .date-hint { margin: 9px 0 0 }
 #create-job { min-height: 41px; font-size: 14px; font-weight: 600 }
 .jump { display: none }
 
@@ -238,9 +239,11 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .job[data-group="active"] { --status: var(--info); --tint: var(--info-bg) }
 .job-title { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 11px }
 .job-avatar {
+  position: relative; overflow: hidden;
   display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%;
   background: var(--tint); color: var(--status); font-size: 18px; font-weight: 600;
 }
+.job-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
 .job-title h3 { font-size: 16px; overflow-wrap: anywhere }
 .job-title h3 span { margin-left: 5px; font-size: 13px; font-weight: 400; color: var(--muted) }
 .job-status { padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--status); background: var(--tint) }
@@ -309,10 +312,13 @@ progress::-moz-progress-bar { background: var(--status); border-radius: 8px }
   justify-content: space-between; gap: 12px; width: 100%; min-width: 0; padding: 10px 12px;
   border-color: transparent; text-align: left; background: var(--surface); color: var(--text);
 }
-.download span { overflow-wrap: anywhere; font-weight: 400 }
+.download span {
+  min-width: 0; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+  font-weight: 400; font-variant-numeric: tabular-nums; line-height: 1.5;
+}
 .download strong { flex: none; color: var(--accent); font-weight: 600 }
 .download strong::before { content: "↓"; margin-right: 4px }
-.job .download-all { background: var(--soft); color: var(--accent) }
+.job .download-all { justify-content: center; background: var(--soft); color: var(--accent) }
 .download-list summary { width: fit-content; font-size: 13px; color: var(--muted); padding-block: 4px }
 .download-list summary:hover { color: var(--accent) }
 .download-list .download { margin-top: 8px }
@@ -712,8 +718,7 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
   .settings { gap: 12px }
   .empty-state { padding-block: 30px }
   .empty-state svg { width: 135px }
-  .job-title { grid-template-columns: minmax(0,1fr) auto }
-  .job-avatar { display: none }
+  .job-avatar { width: 30px; height: 30px; font-size: 14px }
   .job-title h3 { font-size: 14px }
   .job-status { padding-inline: 7px }
   .job-actions button { padding-inline: 7px }

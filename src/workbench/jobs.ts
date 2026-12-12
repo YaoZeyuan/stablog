@@ -1,5 +1,6 @@
 import { prepareArchiveSchema } from './archive-schema.js'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Knex } from 'knex'
 import { normalizeFetchRange } from './date-range.js'
@@ -7,7 +8,9 @@ import { PdfBrowserError } from './system-browser.js'
 import { pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
 import type { FetchOptions, WorkbenchFetcher } from '../command/fetch/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
-import type { HtmlProgress, renderHtml as renderBackupHtml } from './html.js'
+import type { HtmlArtifact, HtmlProgress, renderHtml as renderBackupHtml } from './html.js'
+
+const { default: StringUtil } = createRequire(import.meta.url)('../library/util/string.js') as typeof import('../library/util/string.js')
 
 type BackupStatus = 'queued' | 'running' | 'paused' | 'interrupted' | 'waiting_login' |
   'waiting_network' | 'needs_rescan' | 'complete' | 'failed' | 'deleted'
@@ -24,7 +27,7 @@ type BackupJobRow = {
   updated_at: number
 }
 type BackupTargetWithUser = ScanTarget & {
-  screen_name: string | null
+  profile: string | null
   added_posts: number
   details_completed: number
   pages_committed: number
@@ -43,6 +46,7 @@ type JobOptions = {
     requireLogin(uid: string): void
   }
   createFetcher(jobId: string): WorkbenchFetcher
+  avatarUrl?(sources: unknown[]): string | undefined
   renderHtml: typeof renderBackupHtml
   runtimeDirectory?: string
   schemaSql: string
@@ -96,6 +100,10 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     throw new JobError('INVALID_CONFIG', error.message, 400)
   }
   const startDate = integerOption(input.outputStartAtMs, 0, 0)
+  const { exportPdf = true, exportHtml = false } = input
+  if (typeof exportPdf !== 'boolean' || typeof exportHtml !== 'boolean' || !(exportPdf || exportHtml)) {
+    throw new JobError('INVALID_CONFIG', '请至少选择一种导出格式（PDF 或 HTML）', 400)
+  }
   return {
     configList,
     bookTitle: String(input.bookTitle ?? '').slice(0, 200),
@@ -109,12 +117,13 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     imageQuilty: ['none', 'default', 'raw', 'hd'].includes(input.imageQuilty) ? input.imageQuilty : 'default',
     postAtOrderBy: input.postAtOrderBy === 'asc' ? 'asc' : 'desc',
     volumeSplitBy: input.volumeSplitBy === 'year' ? 'year' : 'single',
-    volumeSplitCount: integerOption(input.volumeSplitCount, 5000, 1, 5000),
-    pdfVolumeSizeMb: integerOption(input.pdfVolumeSizeMb, 500, 100, 1000),
-    pdfVolumePostCount: integerOption(input.pdfVolumePostCount, undefined, 1, 500000),
+    volumeSplitCount: exportHtml ? integerOption(input.volumeSplitCount, 5000, 1, 5000) : 5000,
+    pdfVolumeSizeMb: exportPdf ? integerOption(input.pdfVolumeSizeMb, 500, 100, 1000) : undefined,
+    pdfVolumePostCount: exportPdf ? integerOption(input.pdfVolumePostCount, undefined, 1, 500000) : undefined,
     onlyRetry: input.isSkipFetch !== true && input.onlyRetry === true,
     isSkipFetch: input.isSkipFetch === true,
-    exportPdf: input.exportPdf === true,
+    exportPdf,
+    exportHtml,
     isOnlyArticle: input.isOnlyArticle === true,
     isOnlyOriginal: input.isOnlyOriginal === true,
   }
@@ -122,7 +131,8 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
 
 function savedConfig(json: string): BackupTaskConfig {
   const config: BackupTaskConfig = JSON.parse(json)
-  // 已保存的任务没有这个字段时，继续沿用只导出 HTML 的行为。
+  // 旧任务创建时一定包含 HTML，恢复时保留原来选择的格式。
+  config.exportHtml ??= true
   config.exportPdf = config.exportPdf === true
   return config
 }
@@ -146,7 +156,7 @@ function fetchProblem(error: { code?: string; reason?: string; httpStatus?: numb
   return `${reason}，已保留进度。可点「排查问题」查看原因`
 }
 
-export async function createJobs({ knex, auth, createFetcher, renderHtml, runtimeDirectory, schemaSql, dataDir, onEvent,
+export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderHtml, runtimeDirectory, schemaSql, dataDir, onEvent,
   requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS }: JobOptions) {
   await prepareArchiveSchema(knex, schemaSql, dataDir)
   // 上个进程遗留的排队任务也要暂停，避免新建或继续其他任务时一起执行。
@@ -178,6 +188,36 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     }
   }
 
+  async function readArtifacts(job: Pick<BackupJobRow, 'id' | 'status'>, database = knex): Promise<HtmlArtifact[]> {
+    const files: HtmlArtifact[] = await database(ARTIFACTS).where({ job_id: job.id })
+      .select('id', 'filename', 'archive_path as archivePath', 'account_uid as accountUid')
+    // 历史成品只更新下载名。已知的总卷数沿用原值，仅在任务完成后才按账号、格式推算缺失值。
+    const complete = ['complete', 'needs_rescan'].includes(job.status)
+    const counts = new Map<string, number>()
+    const group = (file: HtmlArtifact) => file.accountUid + (file.id.endsWith('-pdf') ? '/pdf' : '/zip')
+    if (complete && files.some(file => !file.filename.includes('卷(共'))) {
+      for (const file of files) counts.set(group(file), (counts.get(group(file)) ?? 0) + 1)
+    }
+    for (const file of files) {
+      if (file.id.endsWith('-pdf') && (!complete || file.filename.includes('卷(共'))) continue
+      const record = /^(.+)-微博整理-(?:第\d+卷(?:\(共(\d+)卷\))?-)?(?:(\d+)条-)?\((\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})\)(\.pdf|\.zip)$/.exec(file.filename)
+      if (!record) continue
+      const [, name, savedTotal, posts, first, last, extension] = record
+      // 早期只记录了日期范围，无法从文件名推算条数。
+      if (!posts) {
+        if (extension === '.zip') file.filename = file.filename.replace(/^(.*-微博整理-)/, '$1HTML-')
+        continue
+      }
+      const number = Number(file.id.split('-')[1])
+      if (!Number.isSafeInteger(number) || number < 1) continue
+      const author = name.endsWith(`(${file.accountUid})`) ? name.slice(0, -file.accountUid.length - 2) : name
+      const total = savedTotal ? Number(savedTotal) : counts.get(group(file))
+      file.filename = StringUtil.volumeTitle(author, file.accountUid, number, total, Number(posts), first, last,
+        extension === '.zip' ? 'html' : 'pdf') + extension
+    }
+    return files.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))
+  }
+
   async function snapshot(job: BackupJobRow, database = knex) {
     const config = savedConfig(job.config)
     const exporting = workers.html.active
@@ -187,26 +227,28 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       database<BackupTargetWithUser>(TARGETS)
         .select(`${TARGETS}.*`, database.raw(`
           CASE WHEN json_valid(total_user.raw_json) THEN
-            CASE WHEN json_type(total_user.raw_json, '$.screen_name') = 'text'
-              THEN json_extract(total_user.raw_json, '$.screen_name')
-            END
-          END AS screen_name
+            json_extract(total_user.raw_json, '$.screen_name', '$.avatar_hd', '$.avatar_large', '$.profile_image_url')
+          END AS profile
         `))
         .leftJoin('total_user', 'total_user.account_uid', `${TARGETS}.account_uid`)
         .where(`${TARGETS}.job_id`, job.id)
         .orderBy(`${TARGETS}.sequence`),
-      database(ARTIFACTS).select('id', 'filename').where({ job_id: job.id }).orderBy('id'),
+      readArtifacts(job, database),
       scanProgress(database, job.id, config),
     ])
     return {
       id: job.id, status: job.status, phase: job.phase, config,
       accountUid: job.account_uid, loginUid: job.login_uid, error: job.error, createdAt: job.created_at, updatedAt: job.updated_at,
-      targets: targets.map(target => ({
-        uid: target.account_uid, screenName: target.screen_name?.trim() || undefined, stage: target.stage,
-        pagesCommitted: target.pages_committed, addedPosts: target.added_posts,
-        detailsCompleted: target.details_completed, ...progress.target(target.account_uid),
-      })),
-      artifacts: artifacts.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true })), pendingErrors: progress.pendingErrors,
+      targets: targets.map(target => {
+        const [name, ...avatars]: unknown[] = target.profile ? JSON.parse(target.profile) : []
+        return {
+          uid: target.account_uid, screenName: typeof name === 'string' ? name.trim() || undefined : undefined,
+          avatarUrl: avatarUrl?.(avatars), stage: target.stage,
+          pagesCommitted: target.pages_committed, addedPosts: target.added_posts,
+          detailsCompleted: target.details_completed, ...progress.target(target.account_uid),
+        }
+      }),
+      artifacts: artifacts.map(({ id, filename }) => ({ id, filename })), pendingErrors: progress.pendingErrors,
       ...(exportProgress && { exportProgress: { ...exportProgress } }),
     }
   }
@@ -350,6 +392,12 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
             .onConflict(['job_id', 'id']).merge()
           onEvent?.(task.id, { event: 'volume_saved', id, filename, archivePath })
         },
+        onPdfNamesReady: files => knex.transaction(async db => {
+          for (const { id, filename } of files) {
+            task.controller.signal.throwIfAborted()
+            await db(ARTIFACTS).where({ job_id: task.id, id }).update({ filename })
+          }
+        }),
       })
     } finally {
       // 先等定时写入结束，再将最终进度与任务状态一起保存，避免旧进度覆盖下一次导出。
@@ -414,8 +462,11 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         }, database)
         return mismatch
       })
-      const volumes = artifacts.filter(artifact => !artifact.id.endsWith('-pdf')).length
-      onEvent?.(job.id, { event: problem ? 'needs_rescan' : 'job_complete', problem, volumes })
+      const pdfVolumes = artifacts.filter(artifact => artifact.id.endsWith('-pdf')).length
+      onEvent?.(job.id, {
+        event: problem ? 'needs_rescan' : 'job_complete', problem,
+        volumes: artifacts.length, pdfVolumes, htmlVolumes: artifacts.length - pdfVolumes,
+      })
     } catch (error) {
       onEvent?.(job.id, { event: signal.aborted ? 'job_stopped' : 'job_failed', phase, error })
       let status: BackupStatus = 'failed'
@@ -531,15 +582,15 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       if (!['complete', 'needs_rescan'].includes(job.status)) {
         throw new JobError('JOB_NOT_READY', '导出完成后才能一次保存全部文件')
       }
-      const rows = await knex(ARTIFACTS).where({ job_id: jobId })
-        .select('id', 'filename', 'archive_path as archivePath', 'account_uid as accountUid')
+      const rows = await readArtifacts(job)
       if (!rows.length) throw new JobError('ARTIFACT_NOT_FOUND', '本次任务没有可下载的文件', 404)
-      return rows.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))
+      return rows
     },
     async getArtifact(jobId: string, id: string) {
-      const artifact = await knex(ARTIFACTS).where({ job_id: jobId, id }).first()
+      const job = await knex(JOBS).where({ id: jobId }).first('id', 'status')
+      const artifact = job && (await readArtifacts(job)).find(file => file.id === id)
       if (!artifact) throw new JobError('ARTIFACT_NOT_FOUND', '生成文件不存在', 404)
-      return { id, filename: artifact.filename, archivePath: artifact.archive_path }
+      return { id, filename: artifact.filename, archivePath: artifact.archivePath }
     },
     async shutdown() {
       shutdown = true

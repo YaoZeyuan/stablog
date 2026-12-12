@@ -104,18 +104,22 @@
           <label class="check"><input type="checkbox" name="onlyArticle"><span>仅文章</span></label>
         </details>
         <fieldset class="volume-options">
-          <legend>分卷设置</legend>
+          <legend>导出格式与分卷 <span>至少选择一种格式</span></legend>
+          <div class="export-formats">
+            <label class="check">
+              <input type="checkbox" name="exportPdf" id="export-pdf" aria-controls="pdf-limits" aria-describedby="pdf-hint" checked>
+              <span>导出 PDF</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="exportHtml" id="export-html" aria-controls="html-limits">
+              <span>导出 HTML</span>
+            </label>
+          </div>
           <label class="check">
             <input type="checkbox" name="volumeSplitBy" value="year" id="split-year">
-            <span>按年份分别导出</span><small>HTML 和 PDF 共用</small>
+            <span>按年份分别导出</span>
           </label>
-          <label class="volume-limit">
-            <span>HTML 每卷最多条数</span>
-            <input type="number" name="volumeSplitCount" min="1" max="5000" step="1" value="5000" required>
-          </label>
-          <label class="check"><input type="checkbox" name="exportPdf" id="export-pdf" aria-controls="pdf-limits" aria-describedby="pdf-hint"><span>同时导出 PDF</span></label>
-          <p id="pdf-hint" class="date-hint" role="status">HTML 压缩包和 PDF 文件可分别保存。</p>
-          <fieldset id="pdf-limits" aria-label="PDF 分卷设置" disabled hidden>
+          <fieldset id="pdf-limits" aria-label="PDF 分卷设置">
             <label class="volume-limit">
               <span>PDF 每卷上限（MB）<small>100–1,000 MB</small></span>
               <input type="number" name="pdfVolumeSizeMb" min="100" max="1000" step="1" value="500" required>
@@ -124,7 +128,14 @@
               <span>PDF 每卷最多条数</span>
               <input type="number" name="pdfVolumePostCount" min="1" max="500000" step="1" placeholder="不限制">
             </label>
-            <p class="date-hint">PDF 独立分卷，达到大小或条数上限时另起一卷。</p>
+            <p id="pdf-hint" class="date-hint" role="status">使用本机 Edge 或 Chrome 排版，Linux 也支持 Chromium。</p>
+          </fieldset>
+          <fieldset id="html-limits" aria-label="HTML 分卷设置" disabled hidden>
+            <label class="volume-limit">
+              <span>HTML 每卷最多条数</span>
+              <input type="number" name="volumeSplitCount" min="1" max="5000" step="1" value="5000" required>
+            </label>
+            <p class="date-hint">每卷保存为一个 ZIP，解压后打开最外层的 index.html。</p>
           </fieldset>
         </fieldset>
         <button type="submit" id="create-job"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>创建备份任务</button>
@@ -285,7 +296,7 @@
         <label class="field"><span>起始日期</span><input type="date" id="json-from"></label>
         <label class="field"><span>结束日期</span><input type="date" id="json-to"></label>
       </div>
-      <p class="log-note">按北京时间筛选，留空导出全部日期。文件包含账号资料、微博正文和图片链接，可导入另一台设备。离线看图请保存 HTML 电子书。</p>
+      <p class="log-note">按北京时间筛选，留空导出全部日期。文件包含账号资料、微博正文和图片链接，可导入另一台设备。离线看图请导出带图的 PDF 或 HTML 电子书。</p>
       <p id="export-json-error" class="job-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" id="cancel-export-json" class="secondary">取消</button>

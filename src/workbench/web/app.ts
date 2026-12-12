@@ -5,6 +5,7 @@ type DetailCounts = { total: number; completed: number; failed: number }
 type Target = {
   uid: string
   screenName?: string
+  avatarUrl?: string
   stage: string
   rangeStart?: string
   rangeEnd?: string
@@ -153,7 +154,9 @@ const fetchStart = element<HTMLInputElement>('fetch-start')
 const fetchEnd = element<HTMLInputElement>('fetch-end')
 const offline = element<HTMLInputElement>('offline')
 const exportPdf = element<HTMLInputElement>('export-pdf')
+const exportHtml = element<HTMLInputElement>('export-html')
 const pdfLimits = element<HTMLFieldSetElement>('pdf-limits')
+const htmlLimits = element<HTMLFieldSetElement>('html-limits')
 const pdfBrowserDialog = element<HTMLDialogElement>('pdf-browser-dialog')
 const retryPdfBrowser = element<HTMLButtonElement>('retry-pdf-browser')
 const pdfHint = element('pdf-hint')
@@ -922,9 +925,9 @@ function jobStatus(job: Job) {
   if (job.status === 'running') {
     if (job.phase !== 'html') return '正在抓取'
     switch (job.exportProgress?.stage) {
-      case 'preparing': return '正在整理 HTML'
+      case 'preparing': return '正在整理微博'
       case 'images': return '正在处理图片'
-      case 'packing': return '正在打包 ZIP'
+      case 'packing': return '正在打包 HTML'
       case 'pdf': return '正在生成 PDF'
       case 'complete': return '正在收尾'
       default: return '正在导出'
@@ -957,33 +960,50 @@ function detailRetryButton(job: Job) {
   return button
 }
 
-function appendExportProgress(item: HTMLElement, job: Job) {
-  if (job.phase !== 'html' || job.status === 'queued' || !job.exportProgress) return
-  const { stage, total, downloaded, cached, failed, pages, volumes, completedVolumes, reusedVolumes } = job.exportProgress
-  const { pdfTotal = 0, pdfProcessed = 0, reusedPdfs = 0, oversizedPdfs = 0 } = job.exportProgress
-  const pdfVolumes = job.exportProgress.pdfVolumes ?? job.artifacts.filter(file => file.id.endsWith('-pdf')).length
-  const withPdf = job.config.exportPdf
+const isPdf = (file: Artifact) => /\.pdf$/i.test(file.filename)
+
+function exportSummary(job: Job) {
+  // 旧任务可能没保存格式开关，已完成的任务直接按可下载的文件统计。
+  if (job.artifacts.length && ['complete', 'needs_rescan'].includes(job.status)) {
+    const pdfVolumes = job.artifacts.filter(isPdf).length
+    const volumes = job.artifacts.length - pdfVolumes
+    return { withPdf: pdfVolumes > 0, withHtml: volumes > 0, pdfVolumes, volumes }
+  }
+  return {
+    withPdf: job.config.exportPdf, withHtml: job.config.exportHtml,
+    pdfVolumes: job.exportProgress?.pdfVolumes ?? job.artifacts.filter(isPdf).length,
+    volumes: job.exportProgress?.volumes ?? 0,
+  }
+}
+
+function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<typeof exportSummary>) {
+  if (job.phase !== 'html' || job.status === 'queued') return
+  const { withPdf, withHtml, pdfVolumes, volumes } = summary
+  const progress = job.exportProgress
+  if (!progress && !['complete', 'needs_rescan'].includes(job.status)) return
+  const { stage = 'complete', total = 0, downloaded = 0, cached = 0, failed = 0, pages = 0, completedVolumes = 0,
+    reusedVolumes = 0, pdfTotal = 0, pdfProcessed = 0, reusedPdfs = 0, oversizedPdfs = 0 } = progress ?? {}
   const complete = stage === 'complete'
-  if (complete && !volumes) return
+  if (complete && !volumes && !pdfVolumes) return
   const processed = downloaded + cached + failed
-  const images = stage === 'images' && total > 0
+  const images = stage === 'images'
   const preparing = stage === 'preparing'
   const reuse = reusedVolumes ? `（复用 ${reusedVolumes} 卷）` : ''
   const section = node('div', undefined, 'export-progress')
   const stats = node('p', undefined, 'export-stats')
   if (!complete) {
     const heading = node('div', undefined, 'export-heading')
-    let label = '打包 ZIP'
+    let label = '打包 HTML'
     let count = volumes ? `已完成 ${completedVolumes} / ${volumes} 卷${withPdf ? '' : reuse}` : ''
     let max = volumes
     let value = completedVolumes
     if (preparing) {
-      label = '整理 HTML 页面'
+      label = '整理微博'
       count = `已整理 ${pages} 页`
       max = 0
     } else if (images) {
       label = '处理图片'
-      count = `已处理 ${processed} / ${total} 张 · ${Math.floor(processed * 100 / total)}%`
+      count = total ? `已处理 ${processed} / ${total} 张 · ${Math.floor(processed * 100 / total)}%` : ''
       max = total
       value = processed
     } else if (stage === 'pdf') {
@@ -1006,12 +1026,12 @@ function appendExportProgress(item: HTMLElement, job: Job) {
     }
   }
   if (complete) {
-    stats.append(node('span', `ZIP 共 ${volumes} 卷${reuse}`))
     if (withPdf) stats.append(node('span', `PDF 共 ${pdfVolumes} 卷` + (reusedPdfs ? `（复用 ${reusedPdfs} 卷）` : '')))
+    if (withHtml) stats.append(node('span', `HTML 共 ${volumes} 卷${reuse}`))
   } else if (withPdf) {
-    if ((images || stage === 'pdf') && volumes) stats.append(node('span', `ZIP 已导出 ${completedVolumes} / ${volumes} 卷`))
+    if (withHtml && (images || stage === 'pdf') && volumes) stats.append(node('span', `HTML 已导出 ${completedVolumes} / ${volumes} 卷`))
     if (pdfVolumes) stats.append(node('span', `PDF 已生成 ${pdfVolumes} 卷`))
-    if (reusedVolumes) stats.append(node('span', `复用 ZIP ${reusedVolumes} 卷`))
+    if (withHtml && reusedVolumes) stats.append(node('span', `复用 HTML ${reusedVolumes} 卷`))
     if (reusedPdfs) stats.append(node('span', `复用 PDF ${reusedPdfs} 卷`))
   }
   if (preparing) {
@@ -1021,7 +1041,7 @@ function appendExportProgress(item: HTMLElement, job: Job) {
     if (!images) stats.append(node('span', complete ? `图片 ${total} 张` : `图片已处理 ${processed} / ${total} 张`))
     stats.append(node('span', `新下载 ${downloaded} 张`), node('span', `使用缓存 ${cached} 张`))
     if (failed) stats.append(node('span', `失败 ${failed} 张`, 'export-failed'))
-    if (!withPdf && images && volumes) stats.append(node('span', `ZIP 已完成 ${completedVolumes} / ${volumes} 卷${reuse}`))
+    if (!withPdf && images && volumes) stats.append(node('span', `HTML 已完成 ${completedVolumes} / ${volumes} 卷${reuse}`))
   }
   if (oversizedPdfs) stats.append(node('span', `${oversizedPdfs} 条微博单独成卷后仍超过大小上限，已完整保留。`, 'export-failed'))
   if (stats.children.length) section.append(stats)
@@ -1036,6 +1056,14 @@ function jobItem(job: Job) {
   const first = job.targets[0]
   const avatar = node('span', Array.from(first?.screenName || '微')[0], 'job-avatar')
   avatar.setAttribute('aria-hidden', 'true')
+  if (first?.avatarUrl) {
+    const image = node('img')
+    image.alt = ''
+    image.loading = 'lazy'
+    image.addEventListener('error', () => image.remove())
+    image.src = first.avatarUrl
+    avatar.append(image)
+  }
   const account = node('div', undefined, 'job-account')
   const name = node('h3', first?.screenName || first?.uid || '微博备份')
   if (first?.screenName) name.append(node('span', `(${first.uid})`))
@@ -1043,8 +1071,10 @@ function jobItem(job: Job) {
   account.append(name)
   const { fetchStartDate, fetchEndDate, isSkipFetch, onlyRetry } = job.config
   const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
-  const description = isSkipFetch ? '从本地数据导出 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`
-  account.append(node('p', description + (job.config.exportPdf ? ' · 同时导出 PDF' : ''), 'job-range'))
+  const summary = exportSummary(job)
+  const formats = [summary.withPdf && 'PDF', summary.withHtml && 'HTML'].filter(Boolean).join(' 和 ')
+  const description = isSkipFetch ? '从本地数据导出 ' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)} · `
+  account.append(node('p', description + formats, 'job-range'))
   title.append(avatar, account, node('span', jobStatus(job), 'job-status'))
   item.append(title)
   if (!isSkipFetch) {
@@ -1058,9 +1088,9 @@ function jobItem(job: Job) {
       item.append(node('p', '当时未取得的详情已在后续任务中补全。要更新电子书，可用本地档案重新导出。', 'job-range'))
     }
   }
-  appendExportProgress(item, job)
+  appendExportProgress(item, job, summary)
   if (job.status === 'complete' && !job.artifacts.length) {
-    item.append(node('p', '本地档案中没有符合导出条件的微博，未生成 ZIP' + (job.config.exportPdf ? ' 或 PDF。' : '。'), 'job-range'))
+    item.append(node('p', '本地档案中没有符合导出条件的微博，未生成文件。', 'job-range'))
   }
   if (job.error) item.append(node('p', job.error, 'job-error'))
   const actions = node('div', undefined, 'job-actions')
@@ -1272,6 +1302,8 @@ function taskConfig() {
   const values = new FormData(form)
   const get = (name: string) => String(values.get(name) ?? '')
   const withPdf = values.has('exportPdf')
+  const withHtml = values.has('exportHtml')
+  if (!withPdf && !withHtml) throw new Error('请至少选择一种导出格式')
   const pdfPostLimit = get('pdfVolumePostCount')
   const targets = [...new Set(get('targets').split(/\r?\n/).flatMap(line => {
     const value = line.trim()
@@ -1292,12 +1324,13 @@ function taskConfig() {
     outputStartAtMs,
     outputEndAtMs,
     exportPdf: withPdf,
+    exportHtml: withHtml,
     pdfVolumeSizeMb: withPdf ? Number(get('pdfVolumeSizeMb') || 500) : undefined,
     pdfVolumePostCount: withPdf && pdfPostLimit ? Number(pdfPostLimit) : undefined,
     imageQuilty: get('images'),
     postAtOrderBy: get('order'),
     volumeSplitBy: values.has('volumeSplitBy') ? 'year' : 'single',
-    volumeSplitCount: Number(get('volumeSplitCount') || 5000),
+    volumeSplitCount: withHtml ? Number(get('volumeSplitCount') || 5000) : undefined,
     verifyDaily: values.has('verifyDaily') && !values.has('offline') && !values.has('onlyRetry'),
     onlyRetry: values.has('onlyRetry'),
     isSkipFetch: values.has('offline'),
@@ -1730,22 +1763,25 @@ const fileOrder = new Intl.Collator('en', { numeric: true })
 
 function appendDownloads(item: HTMLElement, job: Job) {
   const count = job.artifacts.length
-  function download({ id, filename }: Artifact, label: string, description = filename) {
-    // 轮询重绘期间沿用正在保存的按钮，避免同一个大文件重复打包。
+  function download({ id, filename }: Artifact, label: string) {
+    // 保存期间沿用禁用中的按钮，分卷完成后同步新卷名供下次保存使用。
     const key = `${job.id}/${id}`
     const current = savingFiles.get(key)
-    if (current) return current
-    const button = action('', async control => {
+    const button = current ?? action('', async control => {
       savingFiles.set(key, control)
       try {
-        await saveArchive({ type: 'stablog:save', jobId: job.id, id, filename })
+        await saveArchive({ type: 'stablog:save', jobId: job.id, id, filename: control.dataset.filename })
       } finally {
         savingFiles.delete(key)
       }
     })
+    button.dataset.filename = filename
     button.className = 'secondary download' + (id === 'all' ? ' download-all' : '')
-    button.append(node('span', description), node('strong', label))
-    button.setAttribute('aria-label', id === 'all' ? `保存全部（${description}）` : `保存 ${filename}`)
+    if (!current) {
+      if (id !== 'all') button.append(node('span', filename))
+      button.append(node('strong', label))
+    } else if (id !== 'all') current.children[0].textContent = filename
+    button.setAttribute('aria-label', id === 'all' ? label : `保存 ${filename}`)
     return button
   }
   if (count > 1 && ['complete', 'needs_rescan'].includes(job.status)) {
@@ -1754,12 +1790,12 @@ function appendDownloads(item: HTMLElement, job: Job) {
     const others = job.targets.length > 1 ? `等${job.targets.length}个账号` : ''
     const stamp = job.createdAt ? queryTime(job.createdAt).replace(' ', '_').replace(':', '') : job.id
     const filename = `${name}${others}-全部分卷-${stamp}.zip`
-    item.append(download({ id: 'all', filename }, '保存全部', `${count} 个文件打包为 1 个 ZIP`))
+    item.append(download({ id: 'all', filename }, '保存全部'))
   }
   function appendFiles(container: HTMLElement) {
     const artifacts = [...job.artifacts].sort((a, b) => fileOrder.compare(a.id, b.id))
     for (const artifact of artifacts) {
-      const label = job.config.exportPdf ? (/\.pdf$/i.test(artifact.filename) ? '保存 PDF' : '保存 ZIP') : '保存'
+      const label = isPdf(artifact) ? '保存 PDF' : '保存 HTML'
       container.append(download(artifact, label))
     }
   }
@@ -2242,22 +2278,17 @@ element('clear-export-range').addEventListener('click', () => setExportDates('',
 
 let pdfCheck: AbortController | undefined
 let pdfReady: Promise<boolean> | undefined
-let pdfAutoSelected = false
 
-function disablePdf() {
-  pdfAutoSelected = false
+function resetPdfCheck() {
   pdfCheck?.abort()
   pdfReady = undefined
-  exportPdf.checked = false
-  pdfLimits.disabled = pdfLimits.hidden = true
   pdfHint.textContent = defaultPdfHint
 }
 
-function enablePdf(autoSelected = false) {
-  pdfAutoSelected = autoSelected
-  exportPdf.checked = true
-  pdfLimits.disabled = pdfLimits.hidden = false
-  pdfReady = checkPdfBrowser()
+function updateExportFormats() {
+  pdfLimits.disabled = pdfLimits.hidden = !exportPdf.checked
+  htmlLimits.disabled = htmlLimits.hidden = !exportHtml.checked
+  exportPdf.setCustomValidity(exportPdf.checked || exportHtml.checked ? '' : '请至少选择一种导出格式')
 }
 
 async function checkPdfBrowser() {
@@ -2272,7 +2303,7 @@ async function checkPdfBrowser() {
   if (current.signal.aborted) return false
   retryPdfBrowser.disabled = false
   if (result?.available) {
-    pdfHint.textContent = '已检测到本机浏览器。' + defaultPdfHint
+    pdfHint.textContent = '已检测到可用于生成 PDF 的浏览器。'
     if (pdfBrowserDialog.open) pdfBrowserDialog.close()
     return true
   }
@@ -2284,21 +2315,22 @@ async function checkPdfBrowser() {
   return false
 }
 
-offline.addEventListener('change', () => {
-  // 仅在切换到本地导出时默认开启，后续调整导出设置不覆盖用户的选择。
-  if (offline.checked && !exportPdf.checked) enablePdf(true)
-})
+exportHtml.addEventListener('change', updateExportFormats)
 exportPdf.addEventListener('change', () => {
-  if (exportPdf.checked) enablePdf()
-  else disablePdf()
+  updateExportFormats()
+  if (exportPdf.checked) pdfReady = checkPdfBrowser()
+  else resetPdfCheck()
 })
 retryPdfBrowser.addEventListener('click', () => { pdfReady = checkPdfBrowser() })
 element('download-chrome').addEventListener('click', () => {
   openExternalLink(new URL('https://www.google.cn/intl/zh-CN/chrome/'))
 })
-pdfBrowserDialog.addEventListener('cancel', disablePdf)
+pdfBrowserDialog.addEventListener('cancel', resetPdfCheck)
 element('cancel-pdf').addEventListener('click', () => {
-  disablePdf()
+  resetPdfCheck()
+  exportPdf.checked = false
+  exportHtml.checked = true
+  updateExportFormats()
   pdfBrowserDialog.close()
 })
 
@@ -2316,7 +2348,6 @@ form.addEventListener('submit', event => {
   void run(createJob, () => createBackup(taskConfig()))
 })
 function updateFormOptions() {
-  if (!offline.checked && pdfAutoSelected) disablePdf()
   element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked
   element('fetch-settings').hidden = offline.checked
   copyFetchRange.hidden = offline.checked
