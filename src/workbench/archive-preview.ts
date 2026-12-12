@@ -39,7 +39,7 @@ const maxImageReferences = 4096
 const localImage = /^\/archive-images\/([a-f0-9]{64})$/
 const imageActionAttributes = new Set(['tabindex', 'role', 'aria-haspopup', 'aria-label'])
 
-function sanitizePreviewBody(parent: Parent, inLink = false) {
+export function sanitizePreviewBody(parent: Parent, inLink = false) {
   for (const child of [...parent.childNodes]) {
     if (!tree.isElementNode(child)) continue
     if (child.namespaceURI !== 'http://www.w3.org/1999/xhtml' || removedElements.has(child.tagName)) {

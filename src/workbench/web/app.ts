@@ -35,6 +35,7 @@ type Job = {
   error?: string
   targets: Target[]
   artifacts: Artifact[]
+  exportProgress?: import('../html.js').HtmlProgress
 }
 type State = { auth: Auth; jobs: Job[]; requestIntervalMs: number; version: string }
 type VersionInfo = {
@@ -149,6 +150,11 @@ const jobFilter = element<HTMLSelectElement>('job-filter')
 const fetchStart = element<HTMLInputElement>('fetch-start')
 const fetchEnd = element<HTMLInputElement>('fetch-end')
 const offline = element<HTMLInputElement>('offline')
+const exportPdf = element<HTMLInputElement>('export-pdf')
+const pdfBrowserDialog = element<HTMLDialogElement>('pdf-browser-dialog')
+const retryPdfBrowser = element<HTMLButtonElement>('retry-pdf-browser')
+const pdfHint = element('pdf-hint')
+const defaultPdfHint = pdfHint.textContent
 const onlyRetry = element<HTMLInputElement>('only-retry')
 const verifyDaily = element<HTMLInputElement>('verify-daily')
 const dailyDialog = element<HTMLDialogElement>('daily-dialog')
@@ -887,7 +893,7 @@ function jobProgress(target: Target, job: Job) {
   }
   if (target.stage === 'details' && job.status === 'running') item.append(node('p', '正在补全长文和文章'))
   if (target.pendingRanges) {
-    const hint = job.phase === 'html' && job.status === 'running' ? '，生成 HTML 后可重扫' : ''
+    const hint = job.phase === 'html' && job.status === 'running' ? '，导出完成后可重扫' : ''
     item.append(node('p', `${target.pendingRanges} 个时段待核对${hint}`, 'target-issue'))
   }
   if (target.stage === 'complete' && !target.pendingRanges) {
@@ -919,7 +925,7 @@ function detailRetryButton(job: Job) {
     try {
       await post(path)
       jobFilter.value = 'all'
-      showNotice('已创建详情重试任务。只补抓尚未取得的长文和文章，完成后请保存新的 ZIP。')
+      showNotice('已创建详情重试任务。只补抓尚未取得的长文和文章，完成后请保存新文件。')
       await refreshState()
     } finally {
       pendingRetries.delete(path)
@@ -930,11 +936,79 @@ function detailRetryButton(job: Job) {
   return button
 }
 
+function appendExportProgress(item: HTMLElement, job: Job) {
+  if (job.phase !== 'html' || !job.exportProgress) return
+  const { stage, total, downloaded, cached, failed, pages, volumes, completedVolumes, reusedVolumes } = job.exportProgress
+  const { pdfTotal = 0, pdfProcessed = 0, reusedPdfs = 0 } = job.exportProgress
+  const withPdf = job.config.exportPdf
+  const complete = stage === 'complete'
+  if (complete && !volumes) return
+  const processed = downloaded + cached + failed
+  const images = stage === 'images' && total > 0
+  const preparing = stage === 'preparing'
+  const reuse = reusedVolumes ? `（复用 ${reusedVolumes} 卷）` : ''
+  const section = node('div', undefined, 'export-progress')
+  const stats = node('p', undefined, 'export-stats')
+  if (!complete) {
+    const heading = node('div', undefined, 'export-heading')
+    let label = '打包 ZIP'
+    let count = volumes ? `已完成 ${completedVolumes} / ${volumes} 卷${withPdf ? '' : reuse}` : ''
+    let max = volumes
+    let value = completedVolumes
+    if (preparing) {
+      label = '整理 HTML 页面'
+      count = `已整理 ${pages} 页`
+      max = 0
+    } else if (images) {
+      label = '处理图片'
+      count = `已处理 ${processed} / ${total} 张 · ${Math.floor(processed * 100 / total)}%`
+      max = total
+      value = processed
+    } else if (stage === 'pdf') {
+      label = '生成 PDF'
+      count = pdfTotal ? `已排版 ${pdfProcessed} / ${pdfTotal} 条微博` : ''
+      max = pdfTotal
+      value = pdfProcessed
+    }
+    heading.append(node('strong', label), node('span', count))
+    section.append(heading)
+    // 整理页面时图片总数仍在增加。停止任务时，隐藏无法量化的动态进度条。
+    if (max || job.status === 'running') {
+      const bar = node('progress')
+      bar.setAttribute('aria-label', label)
+      if (max) {
+        bar.max = max
+        bar.value = value
+      }
+      section.append(bar)
+    }
+  }
+  if (complete) {
+    stats.append(node('span', `ZIP 共 ${volumes} 卷${reuse}`))
+    if (withPdf) stats.append(node('span', `PDF 共 ${volumes} 卷` + (reusedPdfs ? `（复用 ${reusedPdfs} 卷）` : '')))
+  } else if (withPdf) {
+    if ((images || stage === 'pdf') && volumes) stats.append(node('span', `已导出 ${completedVolumes} / ${volumes} 卷`))
+    if (reusedVolumes) stats.append(node('span', `复用 ZIP ${reusedVolumes} 卷`))
+    if (reusedPdfs) stats.append(node('span', `复用 PDF ${reusedPdfs} 卷`))
+  }
+  if (preparing) {
+    if (total) stats.append(node('span', `已收集 ${total} 张图片`))
+    if (!withPdf && reusedVolumes) stats.append(node('span', `已复用 ${reusedVolumes} 卷`))
+  } else if (total) {
+    if (!images) stats.append(node('span', complete ? `图片 ${total} 张` : `图片已处理 ${processed} / ${total} 张`))
+    stats.append(node('span', `新下载 ${downloaded} 张`), node('span', `使用缓存 ${cached} 张`))
+    if (failed) stats.append(node('span', `失败 ${failed} 张`, 'export-failed'))
+    if (!withPdf && images && volumes) stats.append(node('span', `ZIP 已完成 ${completedVolumes} / ${volumes} 卷${reuse}`))
+  }
+  if (stats.children.length) section.append(stats)
+  item.append(section)
+}
+
 function jobItem(job: Job) {
   const item = node('article', undefined, 'job')
   item.dataset.group = jobGroup(job)
   const title = node('div', undefined, 'job-title')
-  const phase = job.phase === 'html' ? '正在生成 HTML' : '正在抓取'
+  const phase = job.phase !== 'html' ? '正在抓取' : job.exportProgress?.stage === 'pdf' ? '正在生成 PDF' : '正在生成 HTML'
   const needsAttention = item.dataset.group === 'issue'
   const status = job.status === 'running' ? phase : needsAttention && job.status === 'complete'
     ? '详情待补全' : statusLabels[job.status] ?? job.status
@@ -948,7 +1022,8 @@ function jobItem(job: Job) {
   account.append(name)
   const { fetchStartDate, fetchEndDate, isSkipFetch, onlyRetry } = job.config
   const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
-  account.append(node('p', isSkipFetch ? '使用本地档案生成 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`, 'job-range'))
+  const description = isSkipFetch ? '使用本地档案生成 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`
+  account.append(node('p', description + (job.config.exportPdf ? ' · 同时导出 PDF' : ''), 'job-range'))
   title.append(avatar, account, node('span', status, 'job-status'))
   item.append(title)
   if (!isSkipFetch) {
@@ -962,8 +1037,9 @@ function jobItem(job: Job) {
       item.append(node('p', '当时未取得的详情已在后续任务中补全。要更新电子书，可用本地档案重新导出。', 'job-range'))
     }
   }
+  appendExportProgress(item, job)
   if (job.status === 'complete' && !job.artifacts.length) {
-    item.append(node('p', '本地档案中没有符合导出条件的微博，未生成 ZIP。', 'job-range'))
+    item.append(node('p', '本地档案中没有符合导出条件的微博，未生成 ZIP' + (job.config.exportPdf ? ' 或 PDF。' : '。'), 'job-range'))
   }
   if (job.error) item.append(node('p', job.error, 'job-error'))
   const actions = node('div', undefined, 'job-actions')
@@ -996,7 +1072,8 @@ function jobItem(job: Job) {
       type: 'stablog:save', jobId: job.id, id: artifact.id, filename: artifact.filename,
     }))
     save.classList.add('download')
-    save.append(node('span', artifact.filename), node('strong', '保存'))
+    const saveLabel = job.config.exportPdf ? (/\.pdf$/i.test(artifact.filename) ? '保存 PDF' : '保存 ZIP') : '保存'
+    save.append(node('span', artifact.filename), node('strong', saveLabel))
     save.setAttribute('aria-label', `保存 ${artifact.filename}`)
     item.append(save)
   }
@@ -1104,6 +1181,7 @@ function taskConfig() {
     fetchEndDate: get('fetchEndDate') || undefined,
     outputStartAtMs,
     outputEndAtMs,
+    exportPdf: values.has('exportPdf'),
     imageQuilty: get('images'),
     postAtOrderBy: get('order'),
     volumeSplitBy: get('split'),
@@ -1971,7 +2049,57 @@ function setExportDates(from: string, to: string) {
 copyFetchRange.addEventListener('click', () => setExportDates(fetchStart.value, fetchEnd.value))
 element('clear-export-range').addEventListener('click', () => setExportDates('', ''))
 
+let pdfCheck: AbortController | undefined
+let pdfReady: Promise<boolean> | undefined
+
+function disablePdf() {
+  pdfCheck?.abort()
+  pdfReady = undefined
+  exportPdf.checked = false
+  pdfHint.textContent = defaultPdfHint
+}
+
+async function checkPdfBrowser() {
+  pdfCheck?.abort()
+  const current = pdfCheck = new AbortController()
+  const message = element('pdf-browser-message')
+  pdfHint.textContent = '正在检测本机浏览器…'
+  if (pdfBrowserDialog.open) message.textContent = pdfHint.textContent
+  retryPdfBrowser.disabled = true
+  const signal = AbortSignal.any([current.signal, AbortSignal.timeout(5000)])
+  const result = await read<{ available: boolean }>('/api/pdf/browser', signal).catch(() => undefined)
+  if (current.signal.aborted) return false
+  retryPdfBrowser.disabled = false
+  if (result?.available) {
+    pdfHint.textContent = '浏览器可用。' + defaultPdfHint
+    if (pdfBrowserDialog.open) pdfBrowserDialog.close()
+    return true
+  }
+  message.textContent = result
+    ? '未检测到可用的浏览器。请安装 Chrome 或 Edge 后重新检测。Linux 也支持 Chromium。'
+    : '暂时无法检测本机浏览器。请重新检测，也可以先仅导出 HTML。'
+  pdfHint.textContent = message.textContent
+  if (!pdfBrowserDialog.open) pdfBrowserDialog.showModal()
+  return false
+}
+
+exportPdf.addEventListener('change', () => {
+  if (exportPdf.checked) pdfReady = checkPdfBrowser()
+  else disablePdf()
+})
+retryPdfBrowser.addEventListener('click', () => { pdfReady = checkPdfBrowser() })
+element('download-chrome').addEventListener('click', () => {
+  openExternalLink(new URL('https://www.google.cn/intl/zh-CN/chrome/'))
+})
+pdfBrowserDialog.addEventListener('cancel', disablePdf)
+element('cancel-pdf').addEventListener('click', () => {
+  disablePdf()
+  pdfBrowserDialog.close()
+})
+
 async function createBackup(config: Job['config']) {
+  // 若刚勾选就提交，等待同一次本机检测，避免重复请求或静默跳过 PDF。
+  if (config.exportPdf && !await (pdfReady ??= checkPdfBrowser())) return
   await post('/api/jobs', config)
   jobFilter.value = 'all'
   showNotice(config.onlyRetry ? '已创建详情补抓任务' : '备份任务已创建')

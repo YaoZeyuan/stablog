@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   lang: 'zh-CN',
   title: '稳部落',
-  description: '在 DeepSeek Harness 中备份微博，浏览本地档案，导出可以离线阅读的 HTML 电子书。',
+  description: '在 DeepSeek Harness 中备份微博，浏览本地档案，导出离线 HTML 电子书和可搜索正文的 PDF。',
   appearance: false,
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],

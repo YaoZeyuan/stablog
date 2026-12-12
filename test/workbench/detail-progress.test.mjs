@@ -112,4 +112,10 @@ test('大批量登记可回滚，复用的长文计入完成数且账号相互�
     article: { total: 1100, completed: 551, failed: 0 },
     pendingPosts: 549,
   })
+  await recordDetails(db, 'first', uid, { ...posts[1], longTextUnavailable: true, article })
+  assert.deepEqual((await detailProgress(db, 'first')).get(uid), {
+    longText: { total: 1100, completed: 552, failed: 0 },
+    article: { total: 1100, completed: 552, failed: 0 },
+    pendingPosts: 548,
+  })
 })

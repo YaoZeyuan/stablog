@@ -14,7 +14,8 @@ function PostText({ post, className, sharedLinks }: {
   sharedLinks?: TypeWeibo.TypeMblog['url_struct']
 }) {
   const pending = needsLongText(post)
-  const markdown = !pending && markdownPost(post)
+  const useSummary = pending || post.longTextUnavailable
+  const markdown = !useSummary && markdownPost(post)
   if (markdown) {
     // 同一条原文可出现在多条转发中。每张卡片独立切换，离线打开也无需执行脚本。
     const toggle = 'markdown-' + CommonUtil.getUuid()
@@ -36,8 +37,8 @@ function PostText({ post, className, sharedLinks }: {
       </div>
     </div>
   }
-  const text = pending ? summaryText(post.text) : post.text
-  const plain = !pending && post.longTextLoaded && text === post.raw_text
+  const text = useSummary ? summaryText(post.text) : post.text
+  const plain = !useSummary && post.longTextLoaded && text === post.raw_text
   const markup = { __html: renderWeiboText(text, plain, post.url_struct, sharedLinks) }
   return <>
     {plain

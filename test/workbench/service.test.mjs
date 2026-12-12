@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -34,6 +34,10 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   assert.equal(firstState.status, 200)
   assert.equal((await firstState.json()).version, manifest.version)
   assert.equal((await fetch(new URL('/api/version', address))).status, 403)
+  assert.equal((await fetch(new URL('/api/pdf/browser', address))).status, 403)
+  const pdfBrowser = await fetchApi('/api/pdf/browser')
+  assert.equal(pdfBrowser.status, 200)
+  assert.equal(typeof (await pdfBrowser.json()).available, 'boolean')
   assert.equal((await fetch(new URL('/api/version/dismiss', address), { method: 'POST' })).status, 403)
 
   const database = new Database(join(dataDir, 'stablog.sqlite'))
@@ -70,6 +74,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
     await delay(100)
   }
   assert.equal(job?.status, 'complete', job?.error)
+  assert.equal(job.config.exportPdf, false)
   assert.deepEqual(job.targets.map(({ uid, screenName }) => [uid, screenName]), [
     [user.id, user.screen_name], [unknownUid, undefined],
   ])
@@ -77,6 +82,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const artifact = job.artifacts[0]
   const download = await fetchApi(`/api/artifacts/${job.id}/${artifact.id}`)
   assert.equal(download.status, 200)
+  assert.equal(download.headers.get('content-type'), 'application/zip')
   const content = Buffer.from(await download.arrayBuffer())
   assert.equal(content.readUInt32LE(0), 0x04034b50)
   assert.ok(content.includes(Buffer.from('index.html')))
@@ -102,6 +108,16 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
 
   await service.stop()
   await assert.rejects(fetch(address))
+  // 下载接口只读取已登记的本地文件，不需要真实浏览器或微博账号。
+  const pdf = { id: artifact.id + '-pdf', filename: '合成账号.pdf' }
+  const pdfPath = join(dataDir, '稳部落输出的电子书', id, 'fixture.pdf')
+  const contentPdf = '%PDF-1.7\n%%EOF'
+  await writeFile(pdfPath, contentPdf)
+  const db = new Database(join(dataDir, 'stablog.sqlite'), { fileMustExist: true })
+  try {
+    db.prepare('INSERT INTO backup_artifact (account_uid, job_id, id, filename, archive_path) VALUES (?, ?, ?, ?, ?)')
+      .run(user.id, id, pdf.id, pdf.filename, pdfPath)
+  } finally { db.close() }
   await service.start()
   const restarted = new URL(service.status().url)
   const state = await (await fetch(new URL('/api/state', restarted), {
@@ -109,6 +125,14 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   })).json()
   const restored = state.jobs.find(candidate => candidate.id === id)
   assert.equal(restored?.status, 'complete')
+  assert.deepEqual(restored.artifacts, [artifact, pdf])
+  const pdfUrl = new URL(`/api/artifacts/${id}/${pdf.id}`, restarted)
+  assert.equal((await fetch(pdfUrl)).status, 403)
+  const pdfFile = await fetch(pdfUrl, { headers: { 'x-stablog-session': restarted.hash.slice(1) } })
+  assert.equal(pdfFile.status, 200)
+  assert.equal(pdfFile.headers.get('content-type'), 'application/pdf')
+  assert.ok(pdfFile.headers.get('content-disposition').includes(encodeURIComponent(pdf.filename)))
+  assert.equal(await pdfFile.text(), contentPdf)
   assert.equal(restored.targets[0].screenName, user.screen_name)
   const previous = await (await fetch(new URL('/api/log?jobId=' + id, restarted), {
     headers: { 'x-stablog-session': restarted.hash.slice(1) },

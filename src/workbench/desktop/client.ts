@@ -184,10 +184,11 @@ type Loader = {
                 if (typeof request?.requestId !== 'string' || !idPattern.test(request.requestId)) return
                 const download = exportUrl(request)
                 if (!download) return
-                let filename = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200) : ''
-                if (request.type === 'stablog:save-json') {
-                  if (!/\.json$/i.test(filename)) filename = `稳部落-${request.uid}.json`
-                } else if (!filename) filename = '稳部落电子书.zip'
+                const json = request.type === 'stablog:save-json'
+                const extension = json ? '.json' : /^\d+-\d+-pdf$/.test(request.id) ? '.pdf' : '.zip'
+                const name = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') : ''
+                const stem = name.toLowerCase().endsWith(extension) ? name.slice(0, -extension.length) : ''
+                const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension
                 let result
                 try {
                   result = await context.fileActions.save({

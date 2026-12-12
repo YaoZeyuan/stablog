@@ -1,0 +1,51 @@
+/* 离线打印单独加载，宽度与排版时的视口一致。 */
+* { print-color-adjust: exact; -webkit-print-color-adjust: exact }
+html, body#archive-preview {
+  margin: 0;
+  padding: 0;
+  background: #f1f4f2;
+  color: #253831;
+}
+#archive-preview .container { display: block; width: 100%; max-width: none; margin: 0; padding: 0 }
+#archive-preview .mblog-container { display: flow-root; padding: 16px 16px 10px }
+#archive-preview .mblog-container + .mblog-container { break-before: page }
+#archive-preview .card { margin: 0; border: 1px solid #dce5e0; border-radius: 12px }
+#archive-preview .m-text-box h3 { color: #1f463a; font-size: 16px }
+#archive-preview .m-text-box h4 { color: #60746b }
+#archive-preview .m-avatar-box .m-icon,
+#archive-preview .weibo-markdown-actions,
+#archive-preview .weibo-markdown-switch { display: none }
+#archive-preview .weibo-main { font-size: 16px }
+#archive-preview .weibo-text { line-height: 27px }
+#archive-preview .weibo-og { padding: 14px 18px 16px }
+#archive-preview .weibo-markdown { padding: 6px 10px 9px; position: static }
+#archive-preview .markdown-body { font-size: 15px; line-height: 25px }
+#archive-preview .markdown-body h2 { color: #205140; font-size: 17px }
+#archive-preview .markdown-body blockquote { margin: 14px 0; color: #36564a; border-color: #9cb9ab }
+#archive-preview .markdown-body :is(pre, pre code) { white-space: pre-wrap; overflow-wrap: anywhere }
+#archive-preview .weibo-main table { display: table; width: 100%; table-layout: fixed }
+#archive-preview .weibo-main :is(th, td) { white-space: normal; overflow-wrap: anywhere; padding: 4px }
+#archive-preview .weibo-rp { font-size: 15px; padding: 12px 18px 15px; background: #f6f8f7 }
+#archive-preview .weibo-rp .weibo-text { margin: 0 0 10px }
+#archive-preview .weibo-rp .weibo-img-list-container .m-img-box { margin: 0 }
+#archive-preview .weibo-img-list-container,
+#archive-preview .weibo-img-list-container img { break-after: auto !important }
+#archive-preview .weibo-img-list-container img { display: block; max-height: 12000px; border-radius: 8px }
+#archive-preview .archive-photo-thumb { display: block; max-width: 100% }
+#archive-preview .m-ctrl-box { height: 42px; break-inside: avoid }
+#archive-preview .m-ctrl-box .m-diy-btn { color: #60746b }
+#archive-preview .m-ctrl-box .m-font,
+#archive-preview .m-ctrl-box .m-icon-like { font: 13px system-ui, sans-serif }
+#archive-preview .m-ctrl-box .m-icon-like { background: none; width: auto; height: auto }
+#archive-preview .m-font-forward::before { content: "转发" }
+#archive-preview .m-font-comment::before { content: "评论" }
+#archive-preview .m-icon-like::before { content: "点赞" }
+.print-index {
+  display: flex;
+  justify-content: space-between;
+  margin: 10px 4px 0;
+  font-size: 12px;
+  color: #52695f;
+  line-height: 18px;
+  break-before: avoid;
+}

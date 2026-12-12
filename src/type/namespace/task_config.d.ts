@@ -43,6 +43,8 @@ declare namespace TaskConfig {
      * 是否跳过备份阶段
      */
     isSkipFetch: boolean
+    /** 生成 HTML 压缩包的同时，单独导出 PDF。 */
+    exportPdf: boolean
     /**
      * 是否只看微博文章(微博文章一定是原创, 转发微博不算原创)
      */

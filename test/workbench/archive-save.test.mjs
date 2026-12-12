@@ -25,6 +25,7 @@ test('DSH 只转发授权的档案 JSON 导出路径与可选日期，保留 ZIP
     path, path + '?from=&to=', path + '?from=2026-11-01', path + '?to=2026-12-12',
     path + '?to=2026-12-12&from=2026-11-01',
     '/stablog/archives/1234567890123456789012345/export', '/stablog/artifacts/job-1/file_1',
+    '/stablog/artifacts/job-1/42-2-pdf',
   ]
   for (const url of allowed) assert.equal(await request(url), 200, url)
   assert.equal(await request(path, 'POST'), 404)
@@ -39,7 +40,7 @@ test('DSH 只转发授权的档案 JSON 导出路径与可选日期，保留 ZIP
   assert.deepEqual(requests, allowed)
 })
 
-test('工作台仅为活动 iframe 保存 JSON 和 ZIP，沿用 DSH 保存模式和结果回传', async t => {
+test('工作台仅为活动 iframe 保存 JSON、ZIP 和 PDF，沿用 DSH 保存模式和结果回传', async t => {
   const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
   const origin = 'http://127.0.0.1:6135'
   const status = { state: 'running', url: origin + '/#' + 'a'.repeat(64) }
@@ -104,19 +105,25 @@ test('工作台仅为活动 iframe 保存 JSON 和 ZIP，沿用 DSH 保存模式
   ]) await send({ ...json, ...invalid })
   assert.equal(saves.length, 0)
   await send(json)
+  await send({ type: 'stablog:save', requestId: 'pdf', jobId: 'job', id: '42-1-pdf', filename: '第 1 卷.pdf' })
   fileActions.canSaveAs = false
   await send({ type: 'stablog:save-json', requestId: 'json-2', uid: '42', filename: '全部.json' })
   await send({ type: 'stablog:save', requestId: 'zip', jobId: 'job', id: 'book', filename: '备份.zip' })
+  await send({ type: 'stablog:save', requestId: 'pdf-2', jobId: 'job', id: '42-2-pdf', filename: '长'.repeat(216) + '.pdf' })
   const path = host + '/stablog/archives/42/export'
   assert.deepEqual(saves, [
     [path + '?from=2026-11-01&to=2026-12-12', '稿件_42.json', 'saveAs', 'file'],
+    [host + '/stablog/artifacts/job/42-1-pdf', '第 1 卷.pdf', 'saveAs', 'file'],
     [path, '全部.json', 'download', 'file'],
     [host + '/stablog/artifacts/job/book', '备份.zip', 'download', 'file'],
+    [host + '/stablog/artifacts/job/42-2-pdf', '长'.repeat(196) + '.pdf', 'download', 'file'],
   ])
   assert.deepEqual(reads, saves.map(([url]) => [url, 'same-origin']))
   assert.deepEqual(replies, [
     [{ type: 'stablog:save-result', requestId: 'json-1', status: 'saved' }, origin],
+    [{ type: 'stablog:save-result', requestId: 'pdf', status: 'saved' }, origin],
     [{ type: 'stablog:save-result', requestId: 'json-2', status: 'requested' }, origin],
     [{ type: 'stablog:save-result', requestId: 'zip', status: 'requested' }, origin],
+    [{ type: 'stablog:save-result', requestId: 'pdf-2', status: 'requested' }, origin],
   ])
 })

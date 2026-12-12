@@ -252,6 +252,46 @@ test('after an article failure a nested rate limit still interrupts the backup',
   assert.equal(events[0].resourceId, '2309404080000000000001')
 })
 
+test('成功但空的全文响应保留列表摘要，原博和转发都不再补抓或显示展开按钮', async () => {
+  const { default: View } = (await import('../../dist/view/weibo.js')).default
+  const { archiveSearchText } = await import('../../dist/library/archive-search-text.js')
+  for (const quoted of [false, true]) {
+    const events = []
+    let requests = 0
+    const client = new FetchCustomer(async () => {
+      requests++
+      return Response.json({ ok: 1, data: {} })
+    })
+    const target = { id: '123', bid: 'ABC', user: { id: uid, screen_name: '甲' }, isLongText: true,
+      isMarkdown: true, text: '可见的摘要 ...<span class="expand">展开</span>', created_timestamp_at: 1 }
+    const post = quoted ? { ...target, id: '456', bid: 'DEF', text: '转发', isMarkdown: false,
+      isLongText: false, retweeted_status: target } : target
+    const first = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+    assert.equal(first.complete, true)
+    assert.deepEqual(events.map(event => event.event), ['longtext_unavailable'])
+    const saved = JSON.parse(first.raw_json)
+    assert.equal((saved.retweeted_status ?? saved).longTextLoaded, false)
+    assert.equal((await client.fetchDetail(uid, saved, options)).complete, true)
+    assert.equal(requests, 1)
+    const html = View.render([saved])
+    assert.match(html, /可见的摘要/)
+    assert.doesNotMatch(html, /展开|全文待补全/)
+    assert.equal(archiveSearchText(saved)[quoted ? 'quote' : 'body'], '可见的摘要 ...')
+  }
+})
+
+test('其他异常全文响应仍可重试', async () => {
+  for (const body of [{ ok: 0, data: {} }, { ok: 1 }, { ok: 1, data: null }, { ok: 1, data: [] },
+    { ok: 1, data: { unknown: true } }, { ok: 1, data: { longTextContent: '' } }]) {
+    const client = new FetchCustomer(async () => Response.json(body))
+    const post = { id: '123', bid: 'ABC', user: { id: uid }, isLongText: true, text: '摘要' }
+    const events = []
+    const result = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+    assert.equal(result.complete, false)
+    assert.equal(events[0].event, 'detail_failed')
+  }
+})
+
 test('only the structured expand control requests a missing long text, including incorrect flags', async () => {
   const text = '内容 ...<span class="expand">展开</span>'
   const post = { id: '1', bid: 'One', user: { id: uid }, text, isLongText: false, longTextLoaded: true }

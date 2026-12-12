@@ -184,7 +184,7 @@ legend span { float: right; color: var(--muted); font-size: 12px; font-weight: 4
   background: var(--card); color: var(--accent); font-weight: 650; box-shadow: 0 1px 4px #1632261a;
 }
 .date-hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.6 }
-#daily-cost { margin: 3px 0 0 23px }
+#daily-cost, #pdf-hint { margin: 3px 0 0 23px }
 fieldset .check { margin-top: 11px }
 .fields { display: grid; gap: 10px }
 .fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)) }
@@ -267,9 +267,18 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
   .progress-table tr { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .progress-table td:nth-child(n+3) { border-top: 1px solid var(--line) }
 }
-.job-targets progress { grid-column: 1/-1; width: 100%; height: 5px; border: none; border-radius: 8px; overflow: hidden; appearance: none; background: var(--surface) }
+.export-progress { display: grid; gap: 7px; font-size: 13px; min-width: 0 }
+.export-heading, .export-stats { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px }
+.export-heading { justify-content: space-between }
+.export-heading span { color: var(--status); font-weight: 550 }
+.export-stats { color: var(--muted); font-size: 12px }
+.export-stats .export-failed { color: var(--error); font-weight: 600 }
+.job progress { grid-column: 1/-1; width: 100%; height: 5px; border: none; border-radius: 8px; overflow: hidden; accent-color: var(--status) }
+.job progress[value] { appearance: none; background: var(--surface) }
+.export-progress progress { height: 7px }
 progress::-webkit-progress-bar { background: var(--surface) }
 progress::-webkit-progress-value { background: var(--status); border-radius: 8px }
+progress::-moz-progress-bar { background: var(--status); border-radius: 8px }
 .job .job-actions { border-top: 1px solid var(--line); padding-top: 9px; justify-content: flex-end }
 .job-actions button { min-height: 30px; padding: 5px 11px; max-width: 100%; white-space: normal; overflow-wrap: anywhere }
 .job-actions time { margin-right: auto; color: var(--muted); font-size: 12px }
@@ -462,8 +471,10 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 #export-json-dialog { width: min(440px, calc(100% - 28px)); overflow-wrap: anywhere }
 #export-json-dialog .dialog-actions { gap: 8px }
 #export-json-account { font-weight: 600; color: var(--accent) }
-#version-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
-#version-dialog .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
+#version-dialog, #pdf-browser-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
+:is(#version-dialog, #pdf-browser-dialog) .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
+#pdf-browser-message { margin-top: 12px; color: var(--muted) }
+#cancel-pdf { margin-right: auto }
 #close-version { border: 0; padding: 5px; min-height: 28px; color: var(--muted) }
 #version-message { margin-top: 10px }
 #version-notes {

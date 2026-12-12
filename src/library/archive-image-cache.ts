@@ -5,9 +5,11 @@ import path from 'node:path'
 import http, { isWeiboImageUrl as isOfficialImageUrl } from './http'
 import StringUtil from './util/string'
 
+type ImageResult = { filename: string; source: 'cached' | 'downloaded' }
+
 type ImageDownload = {
   controller: AbortController
-  file: Promise<string | undefined>
+  file: Promise<ImageResult | undefined>
   waiters: number
 }
 
@@ -35,19 +37,20 @@ function legacyImageCacheName(url: URL, digest: string) {
   return StringUtil.encodeFilename(`${digest}_${pathname.slice(-50)}`)
 }
 
-async function writeCachedImage(url: URL, signal: AbortSignal) {
+async function writeCachedImage(url: URL, signal: AbortSignal): Promise<ImageResult | undefined> {
   // The Workbench sets its data directory before its first cache read.
   const { default: { imgCachePath } } = require('../config/path') as typeof import('../config/path')
   const digest = createHash('md5').update(url.href).digest('hex')
   const extension = path.posix.extname(url.pathname).toLowerCase()
   const cached = path.join(imgCachePath, digest + (imageExtensions.has(extension) ? extension : '.jpg'))
-  if (await isNonemptyFile(cached)) return cached
+  if (await isNonemptyFile(cached)) return { filename: cached, source: 'cached' }
 
   await mkdir(imgCachePath, { recursive: true })
   const legacy = path.join(imgCachePath, legacyImageCacheName(url, digest))
   const temporary = `${cached}.${randomUUID()}.tmp`
   try {
-    if (await isNonemptyFile(legacy)) {
+    const migrated = await isNonemptyFile(legacy)
+    if (migrated) {
       await copyFile(legacy, temporary, constants.COPYFILE_EXCL)
     } else {
       let content: Buffer
@@ -68,13 +71,17 @@ async function writeCachedImage(url: URL, signal: AbortSignal) {
     }
     signal.throwIfAborted()
     await rename(temporary, cached)
-    return cached
+    return { filename: cached, source: migrated ? 'cached' : 'downloaded' }
   } finally {
     await rm(temporary, { force: true })
   }
 }
 
 export async function cacheArchiveImage(source: URL, signal?: AbortSignal): Promise<string | undefined> {
+  return (await cacheArchiveImageWithSource(source, signal))?.filename
+}
+
+export async function cacheArchiveImageWithSource(source: URL, signal?: AbortSignal): Promise<ImageResult | undefined> {
   signal?.throwIfAborted()
   if (!['https:', 'http:'].includes(source.protocol) || source.username || source.password) return
 
@@ -95,7 +102,7 @@ export async function cacheArchiveImage(source: URL, signal?: AbortSignal): Prom
   let abort: (() => void) | undefined
   try {
     if (!signal) return await download.file
-    return await new Promise<string | undefined>((resolve, reject) => {
+    return await new Promise<ImageResult | undefined>((resolve, reject) => {
       abort = () => reject(signal.reason)
       signal.addEventListener('abort', abort, { once: true })
       download.file.then(resolve, reject)

@@ -7,6 +7,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { createWeiboAuth } from './auth.js'
+import { hasPdfBrowser } from './system-browser.js'
 import { createArchivePreview } from './archive-preview.js'
 import { locateArchivePage, searchArchive } from './archive-search.js'
 import { exportArchive, importArchive } from './archive-transfer.js'
@@ -153,6 +154,9 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         if (method === 'GET' && path === '/api/state') {
           return json(response, { auth: auth.status(), jobs: await jobs.list(), requestIntervalMs, version })
         }
+        if (method === 'GET' && path === '/api/pdf/browser') {
+          return json(response, { available: await hasPdfBrowser() })
+        }
         if (method === 'GET' && path === '/api/version') {
           try {
             return json(response, await updates.check(url.searchParams.get('refresh') === '1'))
@@ -198,7 +202,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         if (method === 'GET' && artifact) {
           const result = await jobs.getArtifact(artifact[1], artifact[2])
           if (!result) throw new HttpError(404, '导出文件不存在')
-          return await sendFile(response, config.htmlOutputPath, result.archivePath, result.filename, 'application/zip')
+          const type = result.id.endsWith('-pdf') ? 'application/pdf' : 'application/zip'
+          return await sendFile(response, config.htmlOutputPath, result.archivePath, result.filename, type)
         }
 
         if (method === 'GET' && path === '/api/archives') return json(response, { users: await accounts.asyncGetUserList() })

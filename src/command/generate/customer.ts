@@ -1,4 +1,4 @@
-import Base from './base'
+import Base, { type ImageCounts, type VolumeImages } from './base'
 import { TypeMblog, TypeWeiboListByDay } from '../../type/namespace/weibo'
 import TypeTaskConfig from '../../type/namespace/task_config'
 import MMblog from '../../model/mblog'
@@ -7,23 +7,27 @@ import { weiboDay, weiboDayStart } from '../../library/weibo-date'
 import WeiboView from '../../view/weibo'
 import BaseView from '../../view/base'
 import StringUtil from '../../library/util/string'
-import fs from 'fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'path'
 import { createHash } from 'node:crypto'
 
 const MaxPostsPerVolume = 5000
 const HtmlArchiveVersion = 8
 
-type HtmlVolume = {
+export type HtmlVolume = {
   authorUid: string
   number: number
   title: string
   fingerprint: string
+  postCount: number
 }
 
 type GenerateArguments = {
   config: TypeTaskConfig.Customer
   signal?: AbortSignal
+  onPage: (total: number) => void
+  onImages: (counts: ImageCounts) => void
+  prepareVolume: (volume: HtmlVolume) => Promise<string | undefined>
   writeVolume: (volume: HtmlVolume, render: (directory: string) => Promise<void>) => Promise<void>
 }
 
@@ -36,9 +40,11 @@ export class GenerateCustomer extends Base {
     return '输出微博 HTML 归档'
   }
 
-  async execute({ config, signal, writeVolume }: GenerateArguments) {
+  async execute({ config, signal, onPage, onImages, prepareVolume, writeVolume }: GenerateArguments) {
     this.imageQuilty = config.imageQuilty
     this.signal = signal
+    this.onImages = onImages
+    const queue: { volume: HtmlVolume; pages: string[]; images: VolumeImages; volumeCount: number }[] = []
 
     for (const { uid } of config.configList) {
       this.signal?.throwIfAborted()
@@ -68,10 +74,20 @@ export class GenerateCustomer extends Base {
         for (const day of days) {
           digest.update(JSON.stringify(day)).update('\n')
         }
-        const volume = { authorUid: uid, number: index + 1, title, fingerprint: digest.digest('hex') }
-        await writeVolume(volume, directory => this.renderVolume(days, title, directory))
-        this.log(`第${volume.number}/${volumes.length}卷 HTML 归档输出完毕`)
+        const postCount = days.reduce((total, day) => total + day.weiboList.length, 0)
+        const volume = { authorUid: uid, number: index + 1, title, fingerprint: digest.digest('hex'), postCount }
+        const directory = await prepareVolume(volume)
+        const images: VolumeImages = new Map()
+        const pages = directory ? await this.preparePages(days, title, directory, images, onPage) : []
+        queue.push({ volume, pages, images, volumeCount: volumes.length })
       }
+    }
+
+    // 先统计所有未完成分卷的图片。开始下载后分母保持不变，不必把所有页面留在内存里。
+    for (const { volume, pages, images, volumeCount } of queue) {
+      this.signal?.throwIfAborted()
+      await writeVolume(volume, directory => this.renderVolume(pages, images, directory))
+      this.log(`第${volume.number}/${volumeCount}卷 HTML 归档输出完毕`)
     }
   }
 
@@ -127,22 +143,36 @@ export class GenerateCustomer extends Base {
     return volumes
   }
 
-  private async renderVolume(days: TypeWeiboListByDay[], title: string, directory: string) {
+  private async preparePages(days: TypeWeiboListByDay[], title: string, directory: string, images: VolumeImages, onPage: (total: number) => void) {
+    const html = path.join(directory, 'html')
+    await mkdir(html, { recursive: true })
+    const pages: string[] = []
+    for (const [index, day] of days.entries()) {
+      this.signal?.throwIfAborted()
+      const content = WeiboView.render(day.weiboList, {
+        renderGuideLine: true,
+        beforeRecord: days[index - 1],
+        nextRecord: days[index + 1],
+      })
+      const filename = path.join(html, `${day.title}.html`)
+      await writeFile(filename, content)
+      pages.push(filename)
+      onPage(this.collectImages(content, images))
+    }
+    await writeFile(path.join(html, 'index.html'), BaseView.renderIndex(title, days))
+    return pages
+  }
+
+  private async renderVolume(pages: string[], images: VolumeImages, directory: string) {
     this.workingDirectory = directory
     try {
       this.prepareHtmlResources()
-      for (const [index, day] of days.entries()) {
+      await this.prepareVolumeImages(images)
+      for (const filename of pages) {
         this.signal?.throwIfAborted()
-        const content = WeiboView.render(day.weiboList, {
-          renderGuideLine: true,
-          beforeRecord: days[index - 1],
-          nextRecord: days[index + 1],
-        })
-        fs.writeFileSync(path.join(this.htmlCacheHtmlPath, `${day.title}.html`), await this.processContent(content))
+        const content = await readFile(filename, 'utf8')
+        await writeFile(filename, await this.processContent(content))
       }
-
-      const indexContent = BaseView.renderIndex(title, days)
-      fs.writeFileSync(path.join(this.htmlCacheHtmlPath, 'index.html'), indexContent)
       this.signal?.throwIfAborted()
     } finally {
       this.workingDirectory = undefined

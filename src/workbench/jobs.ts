@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Knex } from 'knex'
 import { normalizeFetchRange } from './date-range.js'
+import { PdfBrowserError } from './system-browser.js'
 import { pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
 import type { FetchOptions, WorkbenchFetcher } from '../command/fetch/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
-import type { renderHtml as renderBackupHtml } from './html.js'
+import type { HtmlProgress, renderHtml as renderBackupHtml } from './html.js'
 
 type BackupStatus = 'queued' | 'running' | 'paused' | 'interrupted' | 'waiting_login' |
   'waiting_network' | 'needs_rescan' | 'complete' | 'failed'
@@ -17,6 +18,7 @@ type BackupJobRow = {
   config: string
   login_uid: string | null
   account_uid: string | null
+  export_progress: string | null
   error: string
   created_at: number
   updated_at: number
@@ -28,6 +30,7 @@ type BackupTargetWithUser = ScanTarget & {
   pages_committed: number
 }
 type AuthSnapshot = { state: string; uid?: string }
+type ActiveJob = { id: string; controller: AbortController; exportProgress?: HtmlProgress }
 type RetryRange = { jobId: string; uid: string; rangeId: number }
 type RetryDetails = { jobId: string }
 type JobOptions = {
@@ -107,9 +110,17 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     volumeSplitCount: integerOption(input.volumeSplitCount, 1000, 1, 500000),
     onlyRetry: input.isSkipFetch !== true && input.onlyRetry === true,
     isSkipFetch: input.isSkipFetch === true,
+    exportPdf: input.exportPdf === true,
     isOnlyArticle: input.isOnlyArticle === true,
     isOnlyOriginal: input.isOnlyOriginal === true,
   }
+}
+
+function savedConfig(json: string): BackupTaskConfig {
+  const config: BackupTaskConfig = JSON.parse(json)
+  // 已保存的任务没有这个字段时，继续沿用只导出 HTML 的行为。
+  config.exportPdf = config.exportPdf === true
+  return config
 }
 
 function authFailure(state: string) {
@@ -139,7 +150,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     .update({ status: 'paused', updated_at: Date.now() })
 
   let work: Promise<void> | undefined
-  let active: { id: string; controller: AbortController } | undefined
+  let active: ActiveJob | undefined
   const pauseRequests = new Set<string>()
   let wake = false
   let shutdown = false
@@ -166,7 +177,9 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
   }
 
   async function snapshot(job: BackupJobRow, database = knex) {
-    const config: BackupTaskConfig = JSON.parse(job.config)
+    const config = savedConfig(job.config)
+    const exportProgress: HtmlProgress | undefined = active?.id === job.id
+      ? active.exportProgress : job.export_progress ? JSON.parse(job.export_progress) : undefined
     const [targets, artifacts, progress] = await Promise.all([
       database<BackupTargetWithUser>(TARGETS)
         .select(`${TARGETS}.*`, database.raw(`
@@ -191,6 +204,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         detailsCompleted: target.details_completed, ...progress.target(target.account_uid),
       })),
       artifacts, pendingErrors: progress.pendingErrors,
+      ...(exportProgress && { exportProgress: { ...exportProgress } }),
     }
   }
 
@@ -214,7 +228,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     const activeRetry = await database('backup_range_retry').join(JOBS, 'retry_job_id', 'backup_job.id')
       .where({ range_id: rangeId }).whereIn('status', ['queued', 'running']).first('retry_job_id')
     if (activeRetry) throw new JobError('RANGE_RETRY_ACTIVE', '该时段的重查任务正在排队或执行中')
-    const config: BackupTaskConfig = JSON.parse(original.config)
+    const config = savedConfig(original.config)
     return {
       config: normalizeConfig({
         ...config, configList: config.configList.filter(target => target.uid === uid),
@@ -235,7 +249,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
 
   async function detailRetryPlan(database: Knex, jobId: string) {
     const original = await getJob(jobId, database)
-    const config: BackupTaskConfig = JSON.parse(original.config)
+    const config = savedConfig(original.config)
     // 进入 HTML 阶段后抓取已结束，补抓可立即入队，由同一个 worker 串行执行。
     if (original.phase !== 'html') throw new JobError('FETCH_NOT_FINISHED', '请等当前任务抓取结束后再补抓详情')
     await checkDetailRetry(database, jobId)
@@ -258,7 +272,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       const now = Date.now()
       const job: BackupJobRow = {
         id: randomUUID(), status: 'queued', phase: config.isSkipFetch ? 'html' : 'fetch',
-        config: JSON.stringify(config), login_uid: loginUid,
+        config: JSON.stringify(config), login_uid: loginUid, export_progress: null,
         account_uid: config.configList.length === 1 ? config.configList[0].uid : null, error: '', created_at: now, updated_at: now
       }
       await database(JOBS).insert(job)
@@ -283,11 +297,52 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     return database(JOBS).where({ id }).update({ ...updates, updated_at: Date.now() })
   }
 
-  async function run(job: BackupJobRow, controller: AbortController) {
-    const { signal } = controller
+  function savedProgress(task: ActiveJob) {
+    return task.exportProgress ? JSON.stringify(task.exportProgress) : null
+  }
+
+  async function renderExport(task: ActiveJob, config: BackupTaskConfig) {
+    // 轮询直接读取内存快照。图片并发下载时合并写入，前一次写入尚未完成就跳过本次。
+    let changed = false
+    let closed = false
+    let saving: Promise<unknown> | undefined
+    const timer = setInterval(() => {
+      if (closed || !changed || saving) return
+      changed = false
+      saving = setJob(task.id, { export_progress: savedProgress(task) })
+        .catch(error => {
+          changed = true
+          onEvent?.(task.id, { event: 'export_progress_failed', error })
+        })
+        .finally(() => { saving = undefined })
+    }, 1000)
+    try {
+      return await renderHtml({
+        config, jobId: task.id, signal: task.controller.signal, runtimeDirectory,
+        onProgress(progress) {
+          if (closed) return
+          task.exportProgress = { ...progress }
+          changed = true
+        },
+        onVolumePublished: async ({ id, filename, archivePath, accountUid }) => {
+          await knex(ARTIFACTS).insert({ job_id: task.id, account_uid: accountUid ?? id.split('-')[0], id, filename, archive_path: archivePath })
+            .onConflict(['job_id', 'id']).merge()
+          onEvent?.(task.id, { event: 'volume_saved', id, filename, archivePath })
+        },
+      })
+    } finally {
+      // 先等定时写入结束，再将最终进度与任务状态一起保存，避免旧进度覆盖下一次导出。
+      closed = true
+      clearInterval(timer)
+      await saving
+    }
+  }
+
+  async function run(job: BackupJobRow, task: ActiveJob) {
+    const { signal } = task.controller
     let phase = job.phase
     try {
-      const config: BackupTaskConfig = JSON.parse(job.config)
+      const config = savedConfig(job.config)
       onEvent?.(job.id, { event: 'job_started', phase, config, loginUid: job.login_uid })
       if (job.phase === 'fetch' && !config.isSkipFetch) {
         const verified = await auth.check()
@@ -315,16 +370,9 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       }
       signal.throwIfAborted()
       phase = 'html'
-      await setJob(job.id, { phase })
+      await setJob(job.id, { phase, export_progress: null })
       onEvent?.(job.id, { event: 'html_started' })
-      const artifacts = await renderHtml({
-        config, jobId: job.id, signal, runtimeDirectory,
-        onVolumePublished: async ({ id, filename, archivePath, accountUid }) => {
-          await knex(ARTIFACTS).insert({ job_id: job.id, account_uid: accountUid ?? id.split('-')[0], id, filename, archive_path: archivePath })
-            .onConflict(['job_id', 'id']).merge()
-          onEvent?.(job.id, { event: 'volume_saved', id, filename, archivePath })
-        },
-      })
+      const artifacts = await renderExport(task, config)
       signal.throwIfAborted()
       const problem = await knex.transaction(async database => {
         const obsolete = database(ARTIFACTS).where({ job_id: job.id })
@@ -333,10 +381,13 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         const mismatch = await database('backup_range').where({ job_id: job.id, state: 'mismatch' })
           .orderBy('end_date', 'desc').first()
         const error = mismatch ? `${mismatch.start_date} 至 ${mismatch.end_date}，${mismatch.issue}。可重扫待核对时段。` : ''
-        await setJob(job.id, { status: mismatch ? 'needs_rescan' : 'complete', error }, database)
+        await setJob(job.id, {
+          status: mismatch ? 'needs_rescan' : 'complete', error, export_progress: savedProgress(task),
+        }, database)
         return mismatch
       })
-      onEvent?.(job.id, { event: problem ? 'needs_rescan' : 'job_complete', problem, volumes: artifacts.length })
+      const volumes = artifacts.filter(artifact => !artifact.id.endsWith('-pdf')).length
+      onEvent?.(job.id, { event: problem ? 'needs_rescan' : 'job_complete', problem, volumes })
     } catch (error) {
       onEvent?.(job.id, { event: signal.aborted ? 'job_stopped' : 'job_failed', phase, error })
       let status: BackupStatus = 'failed'
@@ -344,6 +395,8 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       if (signal.aborted) {
         status = shutdown ? 'interrupted' : 'paused'
         message = ''
+      } else if (error instanceof PdfBrowserError) {
+        message = error.message
       } else if (error?.code === 'LOGIN_REQUIRED') {
         if (!(error instanceof JobError) && job.login_uid) auth.requireLogin(job.login_uid)
         status = 'waiting_login'
@@ -353,7 +406,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         status = verified?.state === 'login_required' ? 'waiting_login' : 'waiting_network'
         message = status === 'waiting_login' ? '微博登录已失效，请用原账号登录后点击「继续」' : fetchProblem(error)
       }
-      await setJob(job.id, { status, error: message })
+      await setJob(job.id, { status, error: message, export_progress: savedProgress(task) })
       onEvent?.(job.id, { event: 'job_status', status, message })
     }
   }
@@ -370,7 +423,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         const controller = new AbortController()
         active = { id: job.id, controller }
         if (shutdown || pauseRequests.delete(job.id)) controller.abort()
-        try { await run(job, controller) }
+        try { await run(job, active) }
         catch (error) {
           onEvent?.(job.id, { event: 'worker_failed', error })
           throw error
@@ -414,12 +467,12 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       if (job.status === 'needs_rescan') {
         await knex.transaction(async database => {
           const changed = await database(JOBS).where({ id, status: 'needs_rescan' })
-            .update({ status: 'queued', phase: 'fetch', error: '', updated_at: Date.now() })
+            .update({ status: 'queued', phase: 'fetch', export_progress: null, error: '', updated_at: Date.now() })
           if (!changed) return
           await resetMismatches(database, id)
         })
       } else if (RESUMABLE.includes(job.status)) {
-        const { retryDetailOf }: BackupTaskConfig = JSON.parse(job.config)
+        const { retryDetailOf } = savedConfig(job.config)
         await knex.transaction(async database => {
           if (retryDetailOf) await checkDetailRetry(database, retryDetailOf, id)
           await database(JOBS).where({ id, status: job.status }).update({ status: 'queued', error: '', updated_at: Date.now() })

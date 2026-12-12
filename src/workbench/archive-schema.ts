@@ -90,6 +90,9 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
       AFTER UPDATE OF raw_json, account_uid ON total_mblog BEGIN
         DELETE FROM archive_search WHERE post_id = OLD.id;
       END`)
+    if (!await db.schema.hasColumn('backup_job', 'export_progress')) {
+      await db.schema.alterTable('backup_job', table => table.text('export_progress'))
+    }
     if (!await db.schema.hasColumn('backup_range', 'observed')) {
       await db.schema.alterTable('backup_range', table => table.integer('observed').notNullable().defaultTo(0))
       await db.raw(`UPDATE backup_range AS r SET observed = (

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,7 +30,7 @@ test('图床 TLS 断连和 502 后退避重试，共用缓存，原日志保留�
     else process.env.STABLOG_DSH_DATA_DIR = previous
     await rm(dir, { recursive: true, force: true })
   })
-  const { cacheArchiveImage } = require('../../dist/library/archive-image-cache.js')
+  const { cacheArchiveImage, cacheArchiveImageWithSource } = require('../../dist/library/archive-image-cache.js')
   const logger = require('../../dist/library/logger.js').default
   const log = []
   const download = source => logger.forJob((level, message) => log.push({ level, message }), () => cacheArchiveImage(source))
@@ -39,15 +40,22 @@ test('图床 TLS 断连和 502 后退避重试，共用缓存，原日志保留�
     assert.deepEqual(Object.fromEntries(new Headers(init.headers)), { referer: 'https://weibo.com/' })
     assert.equal(init.redirect, 'manual')
     calls++
-    if (target.pathname.endsWith('/missing.jpg')) return new Response('', { status: [500, 503, 504][calls - 4] })
+    if (target.pathname.endsWith('/missing.jpg')) return new Response('', { status: [500, 503, 502, 504][calls - 4] })
     assert.equal(target.href, url.href)
     if (calls === 1) throw reset()
     return calls === 2 ? new Response('', { status: 502 }) : image()
   })
-  const [file, other] = await Promise.all([download(url), download(url)])
-  assert.equal(file, other)
+  const controller = new AbortController()
+  const first = download(url)
+  const shared = cacheArchiveImageWithSource(new URL('#preview', url))
+  const cancelled = cacheArchiveImageWithSource(url, controller.signal)
+  controller.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  const [file, other] = await Promise.all([first, shared])
+  assert.deepEqual(other, { filename: file, source: 'downloaded' })
   assert.equal(await readFile(file, 'utf8'), 'fixture')
   assert.equal(await download(url), file)
+  assert.deepEqual(await cacheArchiveImageWithSource(url), { filename: file, source: 'cached' })
   assert.equal(calls, 3)
   assert.deepEqual(waits, [500, 1000])
   assert.equal(log.length, 2)
@@ -55,19 +63,33 @@ test('图床 TLS 断连和 502 后退避重试，共用缓存，原日志保留�
   assert.match(log[0].message, /第 1 次.*500 毫秒后重试[\s\S]*ECONNRESET/)
   assert.match(log[1].message, /第 2 次.*1000 毫秒后重试[\s\S]*HTTP 502/)
   const missing = new URL('missing.jpg', url)
-  assert.equal(await download(missing), undefined)
-  assert.equal(calls, 6)
-  assert.equal(log.length, 5)
-  assert.ok(log[4].message.includes(missing.href))
-  assert.match(log[4].message, /第 3 次.*HTTP 504/)
-  assert.doesNotMatch(log[4].message, /后重试/)
+  assert.deepEqual(await Promise.all([download(missing), cacheArchiveImageWithSource(missing)]), [undefined, undefined])
+  assert.equal(calls, 7)
+  assert.deepEqual(waits.slice(2), [500, 1000, 2000])
+  assert.equal(log.length, 6)
+  assert.match(log[4].message, /第 3 次.*2000 毫秒后重试[\s\S]*HTTP 502/)
+  assert.ok(log[5].message.includes(missing.href))
+  assert.match(log[5].message, /第 4 次.*HTTP 504/)
+  assert.doesNotMatch(log[5].message, /后重试/)
+
+  await t.test('迁移旧文件名仍计为缓存命中，不会发起网络请求', async () => {
+    const legacy = new URL('legacy.jpg', url)
+    const digest = createHash('md5').update(legacy.href).digest('hex')
+    const pool = join(dir, '缓存文件', 'imgPool')
+    await writeFile(join(pool, digest + '_／large／legacy.jpg'), 'old image')
+    const filename = join(pool, digest + '.jpg')
+    assert.deepEqual(await cacheArchiveImageWithSource(legacy), { filename, source: 'cached' })
+    assert.equal(await readFile(filename, 'utf8'), 'old image')
+    assert.equal(await cacheArchiveImage(legacy), filename)
+    assert.equal(calls, 7)
+  })
 })
 
-test('每次重试重新计时，响应体读取中断后重新获取完整内容', async t => {
+test('首次请求和三次重试各限时 10 秒，超时或断连后仍可在最后一次取得完整图片', async t => {
   const waits = skipWaits(t)
   const timeouts = []
   t.mock.method(AbortSignal, 'timeout', ms => {
-    assert.equal(ms, 15000)
+    assert.equal(ms, 10_000)
     const timer = new AbortController()
     timeouts.push(timer)
     return timer.signal
@@ -86,11 +108,12 @@ test('每次重试重新计时，响应体读取中断后重新获取完整内�
         },
       }))
     }
+    if (timeouts.length === 3) throw reset()
     return image()
   })
   assert.equal((await Http.downloadImg(url)).toString(), 'fixture')
-  assert.deepEqual(waits, [500, 1000])
-  assert.equal(timeouts.length, 3)
+  assert.deepEqual(waits, [500, 1000, 2000])
+  assert.equal(timeouts.length, 4)
 })
 
 test('普通 4xx、非法重定向、非图片、证书错误和其他站点都不重试', async t => {

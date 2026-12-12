@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createKeyProtector, CredentialStorageError, type ProtectCredential } from './credential-protection.js'
 import { createLinuxKeyStore } from './linux-secret-service.js'
 import { createMacKeyStore } from './macos-keychain.js'
+import { launchLoginBrowser } from './system-browser.js'
 
 export type WeiboAuthState = 'unknown' | 'checking' | 'authenticated' | 'login_required' | 'logging_in' | 'unavailable'
 export type WeiboAuthStatus = { state: WeiboAuthState; uid?: string; message?: string }
@@ -339,36 +339,10 @@ async function verifyDesktop(credential: SavedSession, fetchImpl: typeof fetch, 
   }
 }
 
-async function launchBrowser() {
-  const { chromium } = await import('playwright').catch(() => {
-    throw new WeiboAuthError('BROWSER_UNAVAILABLE', '微博登录所需的 Playwright 未安装，请重新安装稳部落')
-  })
-  const headful: import('playwright').LaunchOptions = { headless: false, timeout: 15_000 }
-  const channels = process.platform === 'win32' ? ['msedge', 'chrome'] : ['chrome', 'msedge']
-  const browsers: import('playwright').LaunchOptions[] = channels.map(channel => ({ ...headful, channel }))
-  if (process.platform === 'linux') {
-    const executables = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/local/bin/chromium', '/snap/bin/chromium']
-    for (const executablePath of executables) {
-      if (await access(executablePath, constants.X_OK).then(() => true, () => false)) {
-        browsers.push({ ...headful, executablePath })
-      }
-    }
-  }
-  browsers.push(headful)
-  for (const options of browsers) {
-    try {
-      return await chromium.launch(options)
-    } catch {
-      // Try the next locally available browser.
-    }
-  }
-  throw new WeiboAuthError('BROWSER_UNAVAILABLE', process.platform === 'linux'
-    ? '无法在 Linux 桌面打开浏览器，请安装 Google Chrome、Microsoft Edge 或 Chromium 后重试'
-    : '无法打开浏览器，请安装 Microsoft Edge 或 Google Chrome 后重试')
-}
-
 const openWeiboLogin: Login = async ({ signal, report, verify }) => {
-  const browser = await launchBrowser()
+  const browser = await launchLoginBrowser().catch(cause => {
+    throw new WeiboAuthError('BROWSER_UNAVAILABLE', cause.message, { cause })
+  })
   const stop = () => void browser.close().catch(() => {})
   signal.addEventListener('abort', stop, { once: true })
   try {

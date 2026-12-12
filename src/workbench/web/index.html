@@ -79,7 +79,7 @@
           <label class="check"><input type="checkbox" name="onlyRetry" id="only-retry"><span>只补抓已记录的失败项</span></label>
         </fieldset>
         <details class="options">
-          <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>HTML 输出设置</summary>
+          <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>导出设置</summary>
           <p class="date-hint">按北京时间筛选本地档案。日期留空时导出全部时段。</p>
           <div class="export-dates">
             <button type="button" id="copy-fetch-range" class="secondary">填入抓取日期</button>
@@ -115,6 +115,10 @@
           <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创</span></label>
           <label class="check"><input type="checkbox" name="onlyArticle"><span>仅文章</span></label>
         </details>
+        <div>
+          <label class="check"><input type="checkbox" name="exportPdf" id="export-pdf" aria-describedby="pdf-hint"><span>同时导出 PDF</span></label>
+          <p id="pdf-hint" class="date-hint" role="status">每卷的 HTML 压缩包和 PDF 文件可分别保存。</p>
+        </div>
         <button type="submit" id="create-job"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>创建备份任务</button>
       </form>
 
@@ -365,6 +369,17 @@
         <p id="day-issue" hidden></p>
       </div>
       <button type="button" id="fill-day" class="secondary">填入抓取日期</button>
+    </div>
+  </dialog>
+  <dialog id="pdf-browser-dialog" aria-labelledby="pdf-browser-title" aria-describedby="pdf-browser-message">
+    <h2 id="pdf-browser-title">导出 PDF 需要浏览器</h2>
+    <p id="pdf-browser-message" role="status"></p>
+    <div class="dialog-actions">
+      <button type="button" id="cancel-pdf" class="secondary" autofocus>仅导出 HTML</button>
+      <button type="button" id="retry-pdf-browser" class="secondary">重新检测</button>
+      <button type="button" id="download-chrome">下载 Chrome
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14m0-9H5v14h14v-5"/></svg>
+      </button>
     </div>
   </dialog>
   <dialog id="version-dialog" aria-labelledby="version-heading" aria-describedby="version-message">

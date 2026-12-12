@@ -3,7 +3,7 @@ layout: page
 pageClass: archive-home
 title: 稳部落 · 微博备份工作台
 titleTemplate: false
-description: 用稳部落把微博文字、转发和图片保存到本地，在 DeepSeek Harness 里管理备份，导出可以离线翻阅的 HTML 电子书。
+description: 用稳部落把微博文字、转发和图片保存到本地，在 DeepSeek Harness 里管理备份，导出离线 HTML 电子书和可搜索正文的 PDF。
 head:
   - - meta
     - { property: 'og:title', content: '稳部落 · 微博备份工作台' }

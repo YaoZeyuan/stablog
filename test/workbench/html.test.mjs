@@ -22,11 +22,13 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
       const { appendFile, mkdir, rm, writeFile } = require('node:fs/promises')
       const { join } = require('node:path')
       exports.default = class {
-        async execute({ config, writeVolume }) {
+        async execute({ config, prepareVolume, writeVolume }) {
           for (const number of [1, 2]) {
             const version = number === 2 ? config.version || 1 : 1
             const fingerprint = createHash('sha256').update(number + ':' + version).digest('hex')
-            await writeVolume({ authorUid: '123456', number, title: '微博归档-' + number, fingerprint }, async directory => {
+            const volume = { authorUid: '123456', number, title: '微博归档-' + number, fingerprint }
+            await prepareVolume(volume)
+            await writeVolume(volume, async directory => {
               await mkdir(join(directory, 'html'), { recursive: true })
               await appendFile(${JSON.stringify(generationLog)}, number + '\\n')
               await writeFile(join(directory, 'html/index.html'), '<h1>备份 ' + number + '.' + version + '</h1>')

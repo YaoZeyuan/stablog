@@ -55,6 +55,7 @@
     "lodash": "^4.17.5",
     "marked": "18.0.0",
     "parse5": "7.3.0",
+    "pdf-lib": "1.17.1",
     "playwright": "1.61.1",
     "react": "^16.7.0",
     "react-dom": "^16.7.0",

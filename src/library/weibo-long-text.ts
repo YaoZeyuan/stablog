@@ -8,7 +8,7 @@ export function isSummary(text: string) {
 }
 
 export function needsLongText(post: TypeMblog) {
-  return !!post?.user && ((post.isLongText && !post.longTextLoaded) || isSummary(post.text))
+  return !!post?.user && !post.longTextUnavailable && ((post.isLongText && !post.longTextLoaded) || isSummary(post.text))
 }
 
 export function summaryText(text: string) {
@@ -20,4 +20,5 @@ export function setFullText(post: TypeMblog, text: string, raw?: string, isMarkd
   post.text = text
   post.raw_text = post.text_raw = raw
   post.longTextLoaded = true
+  delete post.longTextUnavailable
 }

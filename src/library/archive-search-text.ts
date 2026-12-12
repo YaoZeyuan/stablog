@@ -54,7 +54,7 @@ function visibleText(text: string, links?: Links, shared?: Links): string {
 // 与 Base 的 PostText 一致，未补全时只检索摘要。已补全的纯文本需原样保留尖括号和实体。
 function body(post: TypeMblog, shared?: Links) {
   const text = post.text ?? ''
-  if (needsLongText(post)) return visibleText(summaryText(text), post.url_struct, shared)
+  if (needsLongText(post) || post.longTextUnavailable) return visibleText(summaryText(text), post.url_struct, shared)
   const markdown = markdownPost(post)
   if (markdown) return visibleText(markdown.html, post.url_struct, shared)
   if (post.longTextLoaded && text === post.raw_text) return linkLabels(text, post.url_struct, shared)

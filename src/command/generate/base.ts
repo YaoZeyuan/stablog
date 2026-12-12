@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { defaultTreeAdapter as tree, html, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5'
 import Base from '../base'
-import { cacheArchiveImage, isDefaultWeiboAvatar, isNonemptyFile } from '../../library/archive-image-cache'
+import { cacheArchiveImageWithSource, isDefaultWeiboAvatar, isNonemptyFile } from '../../library/archive-image-cache'
 import { isEmotionUrl, readEmotion } from '../../library/weibo-emotions'
 import {
   archiveImageLinks, archiveImages, imageSources, isAvatarImage, setImageLink, setImageSource, replaceMissingImage,
@@ -15,7 +15,51 @@ import TypeTaskConfig from '../../type/namespace/task_config'
 type Element = DefaultTreeAdapterTypes.Element
 
 const DefaultAvatar = '../image/default-avatar.gif'
-const ImageBatchSize = 10
+const ImageConcurrency = 10
+export type VolumeImages = Map<string, string[]>
+type ImageStatus = 'downloaded' | 'cached' | 'failed'
+type LocalImage = { path: string; source?: 'downloaded' | 'cached' }
+export type ImageCounts = { total: number; downloaded: number; cached: number; failed: number }
+
+async function runImageQueue<T>(items: T[], signal: AbortSignal | undefined, handle: (item: T) => Promise<unknown>) {
+  let cursor = 0
+  async function worker() {
+    try {
+      while (cursor < items.length) {
+        signal?.throwIfAborted()
+        await handle(items[cursor++])
+      }
+    } catch (error) {
+      // 发生写盘等不可恢复的异常时，等待其他已开始的写操作退出，再清理临时目录。
+      cursor = items.length
+      throw error
+    }
+  }
+  const workers = Array.from({ length: Math.min(items.length, ImageConcurrency) }, worker)
+  try {
+    await Promise.all(workers)
+  } catch (error) {
+    await Promise.allSettled(workers)
+    throw error
+  }
+}
+
+function remoteUrl(source: string) {
+  const url = URL.parse(source.startsWith('//') ? `https:${source}` : source)
+  if (url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url
+}
+
+// 一个 img 的候选地址是同一张图的不同来源。用首选地址去重，备用地址和 HTTP 重试不增加总数。
+function imageKey(sources: string[]) {
+  for (const source of sources) {
+    if (/^data:image\//i.test(source) || isEmotionUrl(source) || source.startsWith('../image/')) return
+    const url = remoteUrl(source)
+    if (!url) continue
+    if (isDefaultWeiboAvatar(url)) return
+    url.hash = ''
+    return url.href
+  }
+}
 
 function element(tag: string, attributes: Record<string, string>) {
   return tree.createElement(tag, html.NS.HTML, Object.entries(attributes).map(([name, value]) => ({ name, value })))
@@ -69,7 +113,32 @@ class GenerateBase extends Base {
   imageQuilty: TypeTaskConfig.imageQuilty = 'hd'
   protected workingDirectory?: string
   protected signal?: AbortSignal
-  private readonly archivedImages = new Map<string, Promise<string | undefined>>()
+  private readonly archivedImages = new Map<string, Promise<LocalImage | undefined>>()
+  private readonly failedUrls = new Set<string>()
+  private readonly imageState = new Map<string, ImageStatus | 'pending'>()
+  private readonly counts: ImageCounts = { total: 0, downloaded: 0, cached: 0, failed: 0 }
+  protected onImages?: (counts: ImageCounts) => void
+
+  protected collectImages(content: string, queue: VolumeImages) {
+    if (this.imageQuilty === 'none') return 0
+    const document = parse(content)
+    const images = [...archiveImages(document), ...archiveImageLinks(document)]
+    for (const image of images) {
+      const sources = 'link' in image ? [image.source.href] : imageSources(image)
+      const key = imageKey(sources)
+      if (!key) continue
+      this.imageState.set(key, 'pending')
+      if (!queue.has(key)) queue.set(key, sources)
+    }
+    this.counts.total = this.imageState.size
+    return this.counts.total
+  }
+
+  protected async prepareVolumeImages(queue: VolumeImages) {
+    // 按卷跨日期排队。头像和正文中重复的地址只占一个下载位，避免逐页等待慢请求。
+    await runImageQueue([...queue.values()], this.signal, sources => this.resolveImage(sources))
+    queue.clear()
+  }
 
   get htmlCachePath() {
     if (this.workingDirectory === undefined) {
@@ -106,16 +175,13 @@ class GenerateBase extends Base {
   async processContent(content: string) {
     const document = parse(content)
     const resources = [...archiveImages(document), ...archiveImageLinks(document)]
-    for (let index = 0; index < resources.length; index += ImageBatchSize) {
-      this.signal?.throwIfAborted()
-      await Promise.all(resources.slice(index, index + ImageBatchSize).map(async resource => {
-        if (!('link' in resource)) return this.localizeImage(resource)
-        const omit = this.imageQuilty === 'none'
-        const local = omit ? undefined : await this.localImage(resource.source.href)
-        setImageLink(resource.link, local)
-        if (!local) tree.insertText(resource.link, omit ? '（未导出图片）' : '（图片不可用）')
-      }))
-    }
+    await runImageQueue(resources, this.signal, async resource => {
+      if (!('link' in resource)) return this.localizeImage(resource)
+      const omit = this.imageQuilty === 'none'
+      const local = omit ? undefined : await this.resolveImage([resource.source.href])
+      setImageLink(resource.link, local)
+      if (!local) tree.insertText(resource.link, omit ? '（未导出图片）' : '（图片不可用）')
+    })
     if (this.imageQuilty !== 'none') addPhotoViewers(document, resources)
     return serialize(document)
   }
@@ -127,11 +193,7 @@ class GenerateBase extends Base {
       return
     }
 
-    let localSource: string | undefined
-    for (const source of new Set(sources)) {
-      localSource = await this.localImage(source)
-      if (localSource) break
-    }
+    let localSource = await this.resolveImage(sources)
     localSource ??= isAvatarImage(image) ? DefaultAvatar : undefined
     if (!localSource) {
       replaceMissingImage(image)
@@ -141,16 +203,35 @@ class GenerateBase extends Base {
     setImageSource(image, localSource)
   }
 
-  private async localImage(source: string) {
+  private async resolveImage(sources: string[]) {
+    let local: LocalImage | undefined
+    for (const source of new Set(sources)) {
+      local = await this.localImage(source)
+      if (local) break
+    }
+    const key = this.onImages && imageKey(sources)
+    const previous = key && this.imageState.get(key)
+    if (previous === 'pending' || (previous === 'failed' && local?.source)) {
+      // 另一卷可能成功补回之前失败的同一张图。
+      if (previous === 'failed') this.counts.failed--
+      const outcome = local?.source ?? 'failed'
+      this.imageState.set(key, outcome)
+      this.counts[outcome]++
+      this.onImages({ ...this.counts })
+    }
+    return local?.path
+  }
+
+  private async localImage(source: string): Promise<LocalImage | undefined> {
     this.signal?.throwIfAborted()
-    if (/^data:image\//i.test(source)) return source
+    if (/^data:image\//i.test(source)) return { path: source }
     if (isEmotionUrl(source)) {
       let result = this.archivedImages.get(source)
       if (!result) {
         const data = readEmotion(source)
         if (!data) return
         const filename = 'emotion-' + path.basename(source)
-        result = writeFile(path.join(this.htmlCacheImgPath, filename), data).then(() => '../image/' + filename)
+        result = writeFile(path.join(this.htmlCacheImgPath, filename), data).then(() => ({ path: '../image/' + filename }))
         this.archivedImages.set(source, result)
       }
       return result
@@ -162,12 +243,12 @@ class GenerateBase extends Base {
       } catch {
         return
       }
-      return path.dirname(file) === this.htmlCacheImgPath && await isNonemptyFile(file) ? source : undefined
+      return path.dirname(file) === this.htmlCacheImgPath && await isNonemptyFile(file) ? { path: source } : undefined
     }
 
-    const url = URL.parse(source.startsWith('//') ? `https:${source}` : source)
-    if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
-    if (isDefaultWeiboAvatar(url)) return DefaultAvatar
+    const url = remoteUrl(source)
+    if (!url) return
+    if (isDefaultWeiboAvatar(url)) return { path: DefaultAvatar }
 
     const fragment = url.hash
     url.hash = ''
@@ -178,16 +259,20 @@ class GenerateBase extends Base {
       this.archivedImages.set(key, image)
     }
     const archived = await image
-    if (archived) return archived + fragment
+    if (archived) return { ...archived, path: archived.path + fragment }
   }
 
   private async archiveImage(url: URL) {
-    const cached = await cacheArchiveImage(url, this.signal)
-    if (!cached) return
+    if (this.failedUrls.has(url.href)) return
+    const cached = await cacheArchiveImageWithSource(url, this.signal)
+    if (!cached) {
+      this.failedUrls.add(url.href)
+      return
+    }
     this.signal?.throwIfAborted()
-    const filename = path.basename(cached)
-    await copyFile(cached, path.join(this.htmlCacheImgPath, filename))
-    return `../image/${filename}`
+    const filename = path.basename(cached.filename)
+    await copyFile(cached.filename, path.join(this.htmlCacheImgPath, filename))
+    return { path: `../image/${filename}`, source: cached.source }
   }
 }
 

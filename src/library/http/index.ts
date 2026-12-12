@@ -5,7 +5,8 @@ export function isWeiboImageUrl(url: URL) {
     && /(^|\.)(sinaimg|sinajs)\.cn$/i.test(url.hostname)
 }
 
-const retryDelays = [500, 1000]
+const imageTimeoutMs = 10_000
+const retryDelays = [500, 1000, 2000]
 const networkErrors = new Set([
   'ECONNRESET', 'ECONNABORTED', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH',
   'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ERR_STREAM_PREMATURE_CLOSE',
@@ -26,7 +27,7 @@ class Http {
     const restrictToWeibo = isWeiboImageUrl(url)
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted()
-      const timeout = AbortSignal.timeout(15000)
+      const timeout = AbortSignal.timeout(imageTimeoutMs)
       const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
       try {
         return await Http.downloadOnce(url, downloadSignal, restrictToWeibo)

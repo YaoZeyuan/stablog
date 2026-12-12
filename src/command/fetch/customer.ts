@@ -112,6 +112,15 @@ export default class FetchCustomer {
       if (needsLongText(current)) {
         await load(current, 'longtext', current.bid, async () => {
           const detail = await this.api.longText(uid, current.bid, options.signal)
+          if (detail === null) {
+            // 保留列表正文，不能让后续的全文复用把摘要当成已下载的全文。
+            current.longTextLoaded = false
+            current.longTextUnavailable = true
+            options.onEvent?.({
+              event: 'longtext_unavailable', uid, postId: post.id, detailPostId: current.id, resourceId: current.bid,
+            })
+            return
+          }
           if (detail.isMarkdown || current.isMarkdown) {
             const source = markdownSource(detail.longTextContent, detail.longTextContent_raw)
             setFullText(current, `<div class="markdown-body">${renderMarkdown(source)}</div>`, source, true)

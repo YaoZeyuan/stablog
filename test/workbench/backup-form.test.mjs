@@ -14,6 +14,7 @@ async function loadForm() {
   const end = field('fetch-end')
   start.min = '2009-09-01'
   field('targets').value = '123'
+  field('pdf-hint').textContent = '每卷的 HTML 压缩包和 PDF 文件可分别保存。'
   const browser = createContext({
     Headers, AbortController, AbortSignal, URL,
     window: { addEventListener() {} },
@@ -32,6 +33,7 @@ async function loadForm() {
         if (field('verify-daily').checked) this.set('verifyDaily', 'on')
         if (field('only-retry').checked) this.set('onlyRetry', 'on')
         if (field('offline').checked) this.set('offline', 'on')
+        if (field('export-pdf').checked) this.set('exportPdf', 'on')
       }
     },
   })
@@ -113,6 +115,80 @@ test('workbench presets include today in Beijing and keep the HTML date filter i
   assert.equal(config.fetchEndDate, '2024-03-01')
   assert.equal(config.outputStartAtMs, Date.parse('2024-02-28T16:00:00Z'))
   assert.equal(config.outputEndAtMs, Date.parse('2024-02-29T15:59:59.999Z'))
+})
+
+test('PDF 默认关闭，只有勾选时检测浏览器，缺少时可打开 Chrome 官网并重新检测', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  const checkbox = markup.match(/<input\b[^>]*name="exportPdf"[^>]*>/)[0]
+  assert.match(checkbox, /type="checkbox"/)
+  assert.doesNotMatch(checkbox, /\bchecked\b/)
+  const { browser, field } = await loadForm()
+  const dialog = field('pdf-browser-dialog')
+  const checkboxField = field('export-pdf')
+  const calls = [], links = [], posted = []
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  browser.window.matchMedia = () => ({ matches: false })
+  browser.openExternalLink = url => links.push(url.href)
+  browser.refreshState = async () => {}
+  browser.post = async (path, config) => posted.push([path, config.exportPdf])
+  browser.fetch = async path => {
+    calls.push(path)
+    return Response.json({ available: calls.length === 2 })
+  }
+  const submit = () => browser.createBackup(browser.taskConfig())
+  await submit()
+  assert.deepEqual(posted, [['/api/jobs', false]])
+  assert.deepEqual(calls, [])
+  checkboxField.checked = true
+  checkboxField.change()
+  await submit()
+  assert.equal(dialog.open, true)
+  assert.match(field('pdf-browser-message').textContent, /Chrome/)
+  assert.equal(posted.length, 1)
+  assert.deepEqual(links, [])
+  field('download-chrome').click()
+  assert.deepEqual(links, ['https://www.google.cn/intl/zh-CN/chrome/'])
+  field('retry-pdf-browser').click()
+  await settle()
+  assert.equal(dialog.open, false)
+  assert.equal(checkboxField.checked, true)
+  field('offline').checked = true
+  await submit()
+  assert.deepEqual(calls, ['/api/pdf/browser', '/api/pdf/browser'])
+  assert.deepEqual(posted.at(-1), ['/api/jobs', true])
+})
+
+test('浏览器检测失败或取消时仍可只导出 HTML，过期结果不会重新弹窗', async () => {
+  const { browser, field } = await loadForm()
+  const option = field('export-pdf')
+  const dialog = field('pdf-browser-dialog')
+  const pending = Promise.withResolvers()
+  let opens = 0
+  dialog.showModal = () => { opens++; dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  browser.fetch = async () => { throw new Error('offline') }
+  option.checked = true
+  option.change()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(field('pdf-browser-message').textContent, /暂时无法检测/)
+  let retrySignal
+  browser.fetch = (path, { signal }) => { retrySignal = signal; return pending.promise }
+  field('retry-pdf-browser').click()
+  field('cancel-pdf').click()
+  assert.equal(dialog.open, false)
+  assert.equal(browser.taskConfig().exportPdf, false)
+  assert.equal(retrySignal.aborted, true)
+  pending.resolve(Response.json({ available: false }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(opens, 1)
+  browser.fetch = async () => Response.json({ available: false })
+  option.checked = true
+  option.change()
+  await new Promise(resolve => setImmediate(resolve))
+  dialog.cancel()
+  assert.equal(browser.taskConfig().exportPdf, false)
 })
 
 test('daily verification is opt-in, excluded from retry and offline tasks, and enabled by a daily shortcut', async () => {
@@ -635,6 +711,93 @@ test('task tables show list differences only after retrieval, keeping incomplete
   assert.equal(resolved.dataset.group, 'complete')
   assert.ok(!retry({ ...job, pendingErrors: 0 }))
   assert.ok(resolved.children.some(child => child.textContent?.includes('已在后续任务中补全')))
+})
+
+test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真实统计', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const create = browser.document.createElement
+  browser.document.createElement = tag => ({ ...create(), tag, classList: { add() {} } })
+  const job = {
+    id: 'export', phase: 'html', status: 'running', targets: [{ uid: '42', stage: 'complete' }],
+    config: { isSkipFetch: true }, artifacts: [], pendingErrors: 0,
+  }
+  const progress = {
+    stage: 'preparing', pages: 7, total: 100, downloaded: 0, cached: 0, failed: 0,
+    volumes: 3, completedVolumes: 1, reusedVolumes: 1,
+  }
+  function render(delta, overrides = {}) {
+    const card = browser.jobItem({ ...job, exportProgress: { ...progress, ...delta }, ...overrides })
+    const section = card.children.find(child => child.className === 'export-progress')
+    const texts = node => [node.textContent, ...node.children.flatMap(texts)].filter(Boolean)
+    return {
+      text: section ? texts(section).join(' ') : '',
+      bar: section?.children.find(child => child.tag === 'progress'),
+      card: texts(card).join(' '),
+      downloads: card.children.filter(child => child['aria-label']?.startsWith('保存 ')),
+    }
+  }
+  const preparing = render({})
+  assert.match(preparing.text, /整理 HTML 页面.*已整理 7 页/)
+  assert.doesNotMatch(preparing.text, /%|\/ 100/)
+  assert.equal(preparing.bar.value, undefined)
+  assert.equal(render({}, { status: 'paused' }).bar, undefined)
+
+  const images = { stage: 'images', downloaded: 30, cached: 12, failed: 2 }
+  for (const status of ['running', 'paused', 'failed']) {
+    const result = render(images, { status })
+    assert.equal(result.bar['aria-label'], '处理图片')
+    assert.equal(result.bar.value, 44)
+    assert.equal(result.bar.max, 100)
+    assert.match(result.text, /已处理 44 \/ 100 张 · 44%/)
+    assert.match(result.text, /新下载 30 张.*使用缓存 12 张.*失败 2 张/)
+    assert.match(result.text, /ZIP 已完成 1 \/ 3 卷（复用 1 卷）/)
+    if (status !== 'running') assert.doesNotMatch(result.card, /正在/)
+  }
+  const packing = render({ ...images, stage: 'packing', downloaded: 86, completedVolumes: 2 })
+  assert.equal(packing.bar['aria-label'], '打包 ZIP')
+  assert.equal(packing.bar.value, 2)
+  assert.equal(packing.bar.max, 3)
+  assert.match(packing.text, /已完成 2 \/ 3 卷.*图片已处理 100 \/ 100 张/)
+  const noImages = render({ stage: 'packing', total: 0 })
+  assert.equal(noImages.bar.max, 3)
+  assert.doesNotMatch(noImages.text, /图片|下载|NaN|Infinity/)
+
+  const finished = { status: 'complete', artifacts: [{ filename: '微博.zip', id: '42-1' }] }
+  const completed = { ...images, stage: 'complete', downloaded: 86, completedVolumes: 3 }
+  const summary = render(completed, finished)
+  assert.equal(summary.bar, undefined)
+  assert.match(summary.text, /ZIP 共 3 卷（复用 1 卷）.*图片 100 张.*新下载 86 张.*使用缓存 12 张.*失败 2 张/)
+  assert.match(summary.card, /微博\.zip 保存/)
+  const reused = render({ stage: 'complete', total: 0, completedVolumes: 3, reusedVolumes: 3 }, finished)
+  assert.equal(reused.text, 'ZIP 共 3 卷（复用 3 卷）')
+  const empty = render({ stage: 'complete', total: 0, volumes: 0, completedVolumes: 0, reusedVolumes: 0 }, { status: 'complete' })
+  assert.equal(empty.text, '')
+  assert.match(empty.card, /未生成 ZIP/)
+  assert.equal(render(images, { phase: 'fetch' }).text, '')
+
+  const pdfConfig = { config: { ...job.config, exportPdf: true } }
+  const pdf = { ...images, stage: 'pdf', pdfTotal: 123, pdfProcessed: 50, reusedPdfs: 2 }
+  const typesetting = render(pdf, pdfConfig)
+  assert.match(typesetting.card, /正在生成 PDF/)
+  assert.match(typesetting.text, /已排版 50 \/ 123 条微博/)
+  assert.doesNotMatch(typesetting.text, /页/)
+  assert.match(typesetting.text, /已导出 1 \/ 3 卷.*复用 ZIP 1 卷.*复用 PDF 2 卷/)
+  assert.equal(typesetting.bar.value, 50)
+  assert.equal(typesetting.bar.max, 123)
+  assert.equal(render({ ...pdf, stage: 'packing' }, pdfConfig).bar.max, 3)
+  const downloads = render({ ...pdf, stage: 'complete', pdfProcessed: 123, completedVolumes: 3 }, {
+    ...pdfConfig, status: 'complete', artifacts: [{ filename: '微博.zip', id: '42-1' }, { filename: '微博.pdf', id: '42-1-pdf' }],
+  })
+  assert.match(downloads.text, /ZIP 共 3 卷（复用 1 卷）.*PDF 共 3 卷（复用 2 卷）/)
+  assert.match(downloads.card, /微博\.zip 保存 ZIP.*微博\.pdf 保存 PDF/)
+  const saved = []
+  browser.saveArchive = async request => saved.push([request.type, request.jobId, request.id, request.filename])
+  for (const button of downloads.downloads) button.click()
+  assert.deepEqual(saved, [
+    ['stablog:save', 'export', '42-1', '微博.zip'],
+    ['stablog:save', 'export', '42-1-pdf', '微博.pdf'],
+  ])
 })
 
 test('range rows nest probes above their children and distinguish limited results from errors', async () => {

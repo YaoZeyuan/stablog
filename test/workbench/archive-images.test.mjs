@@ -110,10 +110,22 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     }))
   })
 
-  const artifacts = await renderHtml({
-    jobId: 'archive-images',
+  const progress = []
+  const options = {
+    jobId: 'archive-images', onProgress: snapshot => progress.push(snapshot),
     config: { configList: [{ uid: user.id }], imageQuilty: 'default', outputStartAtMs: 0,
       outputEndAtMs: (timestamp + 1) * 1000, postAtOrderBy: 'asc', volumeSplitBy: 'single' },
+  }
+  const artifacts = await renderHtml(options)
+  assert.equal(progress[0].stage, 'preparing')
+  assert.equal(progress[0].total, 0)
+  const counts = progress.filter(item => item.stage === 'images')
+  assert.ok(counts.every(item => item.total === 7))
+  assert.deepEqual(counts.map(item => item.downloaded + item.cached + item.failed), [0, 1, 2, 3, 4, 5, 6, 7])
+  assert.ok(progress.some(item => item.stage === 'packing'))
+  assert.deepEqual(progress.at(-1), {
+    stage: 'complete', pages: 1, total: 7, downloaded: 5, cached: 0, failed: 2,
+    completedVolumes: 1, volumes: 1, reusedVolumes: 0,
   })
   assert.equal(artifacts.length, 1)
   const files = readZipEntries(await readFile(artifacts[0].archivePath))
@@ -184,6 +196,18 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.ok(files.has(name), `ZIP entry is missing for ${name}`)
   }
 
+  await t.test('resuming skips completed ZIPs and a new export reuses cached images', async () => {
+    const requestCount = requests.length
+    await renderHtml(options)
+    assert.equal(progress.at(-1).reusedVolumes, 1)
+    assert.equal(progress.at(-1).total, 0)
+    assert.equal(requests.length, requestCount)
+    await renderHtml({ ...options, jobId: 'archive-images-warm' })
+    assert.equal(progress.at(-1).cached, 5)
+    assert.equal(progress.at(-1).downloaded, 0)
+    assert.equal(progress.at(-1).failed, 2)
+  })
+
   await t.test('image links and inline images share the same batch limit and cache', async t => {
     const Generator = require('../../dist/command/generate/base.js').default
     const generator = new Generator()
@@ -208,6 +232,47 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.ok(peak <= 10, `unexpected peak of ${peak} requests`)
   })
 
+  await t.test('跨日期最多并发 10 张，首批只要空出一个位置就开始下一张', async t => {
+    const Generator = require('../../dist/command/generate/base.js').default
+    const generator = new Generator()
+    generator.workingDirectory = join(dataDir, 'queue')
+    await mkdir(generator.htmlCacheImgPath, { recursive: true })
+    const queue = new Map()
+    for (let i = 0; i < 22; i++) {
+      const photo = `<img src="https://wx1.sinaimg.cn/large/queue-${i}.png">`
+      generator.collectImages(photo + photo, queue)
+    }
+    assert.equal(queue.size, 22)
+    const firstTen = Promise.withResolvers()
+    const releaseNine = Promise.withResolvers()
+    const eleventh = Promise.withResolvers()
+    let active = 0
+    let peak = 0
+    let started = 0
+    t.mock.method(globalThis, 'fetch', async () => {
+      const order = ++started
+      peak = Math.max(peak, ++active)
+      if (order === 10) firstTen.resolve()
+      if (order === 11) eleventh.resolve(active)
+      if (order === 1) await firstTen.promise
+      else if (order <= 10) await releaseNine.promise
+      active--
+      return new Response(image, { headers: { 'content-type': 'image/png' } })
+    })
+    const done = generator.prepareVolumeImages(queue)
+    const guard = setTimeout(() => eleventh.reject(new Error('慢请求阻塞了队列')), 5000)
+    try {
+      assert.equal(await eleventh.promise, 10)
+    } finally {
+      clearTimeout(guard)
+      firstTen.resolve()
+      releaseNine.resolve()
+      await done
+    }
+    assert.equal(peak, 10)
+    assert.equal(started, 22)
+  })
+
   await t.test('Beijing midnight separates archive days, titles, navigation and volumes on a US host', async t => {
     const originalZone = process.env.TZ
     process.env.TZ = 'America/New_York'
@@ -223,7 +288,16 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       configList: [{ uid: user.id }], imageQuilty: 'none', postAtOrderBy: 'asc',
       outputStartAtMs: (timestamp - 1) * 1000, outputEndAtMs: timestamp * 1000, volumeSplitBy: 'single',
     }
-    const [archive] = await renderHtml({ jobId: 'midnight', config })
+    const [archive] = await renderHtml({ jobId: 'midnight', config, onProgress: options.onProgress })
+    assert.equal(progress.at(-1).total, 0)
+    progress.length = 0
+    await renderHtml({ jobId: 'two-volumes', config: { ...config, volumeSplitBy: 'year', imageQuilty: 'default' },
+      onProgress: options.onProgress })
+    assert.deepEqual(progress.at(-1), {
+      stage: 'complete', pages: 2, total: 7, downloaded: 0, cached: 5, failed: 2,
+      completedVolumes: 2, volumes: 2, reusedVolumes: 0,
+    })
+    assert.ok(progress.filter(item => item.stage === 'images').every(item => item.total === 7))
     assert.equal(archive.filename, '合成账号-微博整理-(2024-12-31~2025-01-01).zip')
     const days = readZipEntries(await readFile(archive.archivePath))
     const before = days.get('html/2024-12-31.html').toString('utf8')

@@ -72,3 +72,4 @@ out
 app/dist
 website/.vitepress/cache/
 website/.vitepress/dist/
+output

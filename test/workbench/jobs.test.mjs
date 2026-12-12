@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import databaseModule from '../../dist/library/knex.js'
 import { createJobs } from '../../dist/workbench/jobs.js'
+import { PdfBrowserError } from '../../dist/workbench/system-browser.js'
 import { dailyReport, rangeReport } from '../../dist/workbench/range-scan.js'
 
 const { createDatabase } = databaseModule
@@ -74,10 +75,11 @@ async function fixture(t) {
           fetchWorkbenchPage: async (uid, query, options) => fetchPage(query, options, uid),
           fetchDetail: async (_uid, post) => fetchDetail(post),
         }),
-        renderHtml: async ({ onVolumePublished, signal }) => {
-          await beforeHtml?.(signal)
+        renderHtml: async options => {
+          const published = await beforeHtml?.(options.signal, options.onProgress, options)
+          if (published) return published
           const artifact = { id: '123-1', filename: '微博归档.zip', archivePath: join(dir, 'for-test.zip') }
-          await onVolumePublished(artifact)
+          await options.onVolumePublished(artifact)
           return [artifact]
         },
       })
@@ -193,7 +195,7 @@ test('单段补查只查选定账号和日期，沿用登录账号及输出配�
   })
   const { id } = await jobs.create({
     ...config, configList: [{ uid: '123', comment: '甲' }, { uid: '456' }],
-    fetchEndDate: '2024-03-01', verifyDaily: true, imageQuilty: 'none', postAtOrderBy: 'asc',
+    fetchEndDate: '2024-03-01', verifyDaily: true, imageQuilty: 'none', postAtOrderBy: 'asc', exportPdf: true,
     outputStartAtMs: (midnight - 86400) * 1000, outputEndAtMs: (midnight + 86400 * 3) * 1000,
   })
   const original = await state(jobs, 'needs_rescan', id)
@@ -584,7 +586,7 @@ test('任务卡补抓只处理原任务仍缺失的微博，补齐后保留原�
   const long = id => ({ ...post(id), isLongText: true })
   f.pages(() => response([long('1'), long('2'), long('2')]))
   f.details(p => ({ ...row(p), complete: false }))
-  const { id } = await jobs.create({ ...config, verifyDaily: true, retryDetailOf: '伪造来源', imageQuilty: 'none',
+  const { id } = await jobs.create({ ...config, verifyDaily: true, retryDetailOf: '伪造来源', imageQuilty: 'none', exportPdf: true,
     postAtOrderBy: 'asc', outputStartAtMs: midnight * 1000, outputEndAtMs: (midnight + 86399) * 1000 })
   const original = await state(jobs, 'needs_rescan', id)
   assert.equal(original.config.retryDetailOf, undefined)
@@ -665,6 +667,115 @@ test('生成 HTML 时可排队补抓，沿用原登录账号，同源任务不�
   assert.equal((await state(jobs, 'complete', next.id)).pendingErrors, 0)
   assert.equal((await state(jobs, 'paused', id)).pendingErrors, 0)
   await state(jobs, 'waiting_login', retry.id)
+})
+
+test('仅布尔 true 启用 PDF，导出失败后 ZIP 仍可下载，重启继续时保留两个独立文件', async t => {
+  const f = await fixture(t)
+  let jobs = await f.open()
+  const zip = { id: '123-1', accountUid: '123', filename: '微博归档.zip', archivePath: 'fixture.zip' }
+  const pdf = { id: '123-1-pdf', accountUid: '123', filename: '微博归档.pdf', archivePath: 'fixture.pdf' }
+  const requested = []
+  let browserAvailable = false
+  f.html(async (_signal, _report, { config, onVolumePublished }) => {
+    requested.push(config.exportPdf)
+    await onVolumePublished(zip)
+    if (!config.exportPdf) return [zip]
+    if (!browserAvailable) throw new PdfBrowserError('找不到 Edge 或 Chrome')
+    await onVolumePublished(pdf)
+    return [zip, pdf]
+  })
+  const offline = { ...config, isSkipFetch: true }
+  for (const exportPdf of [undefined, 'true', 1]) {
+    const job = await jobs.create({ ...offline, exportPdf })
+    assert.equal(job.config.exportPdf, false)
+    assert.equal((await state(jobs, 'complete', job.id)).artifacts.length, 1)
+  }
+  const { id } = await jobs.create({ ...offline, exportPdf: true })
+  const failed = await state(jobs, 'failed', id)
+  assert.equal(failed.phase, 'html')
+  assert.equal(failed.config.exportPdf, true)
+  assert.match(failed.error, /找不到 Edge 或 Chrome/)
+  assert.equal((await jobs.getArtifact(id, zip.id)).archivePath, zip.archivePath)
+  await assert.rejects(jobs.getArtifact(id, pdf.id), { status: 404 })
+  jobs = await f.open()
+  browserAvailable = true
+  await jobs.resume(id)
+  const done = await state(jobs, 'complete', id)
+  assert.deepEqual(done.artifacts, [zip, pdf].map(({ id, filename }) => ({ id, filename })))
+  assert.equal((await jobs.getArtifact(id, pdf.id)).archivePath, pdf.archivePath)
+  assert.deepEqual(requested, [false, false, false, true, true])
+})
+
+test('生成 HTML 时实时显示图片进度，合并写入，暂停与重启后保留最后进度', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const f = await fixture(t)
+  let jobs = await f.open()
+  const rendering = Promise.withResolvers()
+  f.html(async (signal, report) => {
+    rendering.resolve(report)
+    await delay(5000, undefined, { signal })
+  })
+  const { id } = await jobs.create({ ...config, isSkipFetch: true })
+  const report = await rendering.promise
+  const stored = async () => (await f.db()('backup_job').where({ id }).first('export_progress')).export_progress
+  const progress = {
+    stage: 'images', total: 300, downloaded: 0, cached: 12, failed: 1,
+    volumes: 3, completedVolumes: 1, reusedVolumes: 1, pages: 26,
+  }
+  for (let n = 1; n <= 200; n++) {
+    progress.downloaded = n
+    report(progress)
+  }
+  const live = (await jobs.list())[0].exportProgress
+  assert.deepEqual(live, progress)
+  assert.equal(await stored(), null)
+  t.mock.timers.tick(1000)
+  assert.deepEqual(JSON.parse(await stored()), live)
+  progress.downloaded++
+  report(progress)
+  assert.equal(live.downloaded, 200)
+  assert.deepEqual((await jobs.inspect(id)).exportProgress, progress)
+  assert.deepEqual(JSON.parse(await stored()), live)
+  await jobs.pause(id)
+  assert.deepEqual((await state(jobs, 'paused', id)).exportProgress, progress)
+  assert.deepEqual(JSON.parse(await stored()), progress)
+  report({ ...progress, downloaded: 299 })
+  t.mock.timers.tick(2000)
+  jobs = await f.open()
+  assert.deepEqual((await state(jobs, 'paused', id)).exportProgress, progress)
+})
+
+test('旧任务升级后仍可导出，失败时保存进度，重新导出从空进度开始并保留最终结果', async t => {
+  const f = await fixture(t)
+  let jobs = await f.open()
+  const { id } = await jobs.create({ ...config, isSkipFetch: true })
+  await state(jobs, 'complete', id)
+  await f.db().raw('ALTER TABLE backup_job DROP COLUMN export_progress')
+  await f.db()('backup_job').where({ id }).update({ status: 'paused' })
+  jobs = await f.open()
+  assert.equal((await jobs.inspect(id)).exportProgress, undefined)
+  const packing = {
+    stage: 'packing', total: 23, downloaded: 18, cached: 4, failed: 1,
+    volumes: 2, completedVolumes: 1, reusedVolumes: 0, pages: 12,
+  }
+  f.html((_signal, report) => {
+    report(packing)
+    throw new Error('打包失败')
+  })
+  await jobs.resume(id)
+  assert.deepEqual((await state(jobs, 'failed', id)).exportProgress, packing)
+  jobs = await f.open()
+  assert.deepEqual((await jobs.inspect(id)).exportProgress, packing)
+  const done = { ...packing, stage: 'complete', completedVolumes: 2, reusedVolumes: 1 }
+  f.html(async (_signal, report) => {
+    assert.equal((await jobs.inspect(id)).exportProgress, undefined)
+    assert.equal((await f.db()('backup_job').where({ id }).first('export_progress')).export_progress, null)
+    report(done)
+  })
+  await jobs.resume(id)
+  assert.deepEqual((await state(jobs, 'complete', id)).exportProgress, done)
+  jobs = await f.open()
+  assert.deepEqual((await jobs.inspect(id)).exportProgress, done)
 })
 
 test('无效日期拒绝入队，空日期正常完成，失败响应可从原日期重试', async t => {

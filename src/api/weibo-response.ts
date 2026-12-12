@@ -146,7 +146,8 @@ export const longTextResponse = z.object({
     longTextContent: z.string().refine(text => !!text.trim() && !isSummary(text)),
     longTextContent_raw: z.string().optional(),
     isMarkdown: z.boolean().default(false),
-  }),
+  // 仅成功响应中的空对象表示没有可显示的全文。其他缺字段的响应仍需排查。
+  }).or(z.strictObject({}).transform(() => null)),
 })
 
 export const articleResponse = z.object({

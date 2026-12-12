@@ -39,6 +39,7 @@ export type TypeMblog = {
   isMarkdown?: boolean
   edit_count?: number
   longTextLoaded?: boolean
+  longTextUnavailable?: boolean
   reposts_count?: number
   comments_count?: number
   attitudes_count?: number
