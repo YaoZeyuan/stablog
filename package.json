@@ -1,7 +1,7 @@
 {
   "name": "stablog-4-weibo",
-  "version": "4.0.0",
-  "description": "稳部落 · 在 DSH 中备份微博，导出 PDF 或 HTML 电子书",
+  "version": "4.1.0",
+  "description": "稳部落 · 在 DSH 中将微博备份为PDF",
   "repository": {
     "type": "git",
     "url": "https://github.com/YaoZeyuan/stablog"
