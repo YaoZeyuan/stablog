@@ -33,6 +33,21 @@ async function setup(db) {
   })
 }
 
+test('确认文章删除算已处理，同层长文失败仍需补抓', async t => {
+  const db = createDatabase(':memory:')
+  t.after(() => db.destroy())
+  await setup(db)
+  await registerDetails(db, 'first', uid, [original])
+  const deleted = { ...original, articleDeleted: true }
+  await recordDetails(db, 'first', uid, deleted)
+  assert.deepEqual((await detailProgress(db, 'first')).get(uid), {
+    longText: { total: 1, completed: 0, failed: 1 },
+    article: { total: 1, completed: 1, failed: 0 }, pendingPosts: 1,
+  })
+  await recordDetails(db, 'first', uid, { ...deleted, longTextLoaded: true })
+  assert.equal((await detailProgress(db, 'first')).get(uid).pendingPosts, 0)
+})
+
 test('升级旧档案会清除各任务的站外文章误报，保留原文、同层长文和其他层的微博文章', async t => {
   const db = createDatabase(':memory:')
   t.after(() => db.destroy())

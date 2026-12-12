@@ -1,4 +1,4 @@
-import { ZodError, type z } from 'zod'
+import { ZodError } from 'zod'
 import { fieldEvidence } from './weibo-evidence.js'
 import type { TypeWeiboArticleRecord } from '../type/namespace/weibo.js'
 import {
@@ -41,7 +41,7 @@ export default class WeiboApi {
   constructor(private readonly request: WeiboRequest, private readonly trace?: WeiboTrace) {}
 
   private async get<T>(endpoint: string, params: Record<string, number | string>, referer: string,
-    schema: z.ZodType<T>, signal: AbortSignal) {
+    schema: { parse(input: unknown): T }, signal: AbortSignal) {
     const url = new URL(endpoint, 'https://weibo.com')
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value))
     const path = url.pathname
@@ -132,12 +132,13 @@ export default class WeiboApi {
     return value.data
   }
 
-  async article(id: string, signal: AbortSignal): Promise<TypeWeiboArticleRecord> {
+  async article(id: string, signal: AbortSignal): Promise<TypeWeiboArticleRecord | null> {
     if (!id) throw apiFailure('/article/m/aj/detail', 'invalid_input', { field: 'page_info.object_id' })
     const now = Math.floor(Date.now() / 1000)
     if (id.startsWith('100160')) {
       const { value: { data } } = await this.get('https://card.weibo.com/article/aj/articleshow', { cid: id, _: now },
         'https://card.weibo.com/article/h5/s', legacyArticleResponse, signal)
+      if (data === null) return null
       return {
         ...data,
         content: data.article,

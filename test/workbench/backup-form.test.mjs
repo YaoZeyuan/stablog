@@ -1201,7 +1201,7 @@ test('task tables show list differences only after retrieval, keeping incomplete
   const resolved = browser.jobItem({ ...job, pendingErrors: 0 })
   assert.equal(resolved.dataset.group, 'complete')
   assert.ok(!retry({ ...job, pendingErrors: 0 }))
-  assert.ok(resolved.children.some(child => child.textContent?.includes('已在后续任务中补全')))
+  assert.ok(resolved.children.some(child => child.textContent?.includes('后续任务已处理这些详情')))
 })
 
 test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真实统计', async () => {
@@ -1741,6 +1741,9 @@ const responseName = '22222222-2222-4222-8222-222222222222.txt'
 
 async function responseViewer() {
   const { browser, field } = await loadForm()
+  const timers = new Map()
+  browser.window.setTimeout = handler => { timers.set(handler, handler); return handler }
+  browser.window.clearTimeout = id => timers.delete(id)
   const dialog = field('response-dialog')
   dialog.showModal = () => { dialog.open = true }
   dialog.close = () => { dialog.open = false }
@@ -1751,7 +1754,7 @@ async function responseViewer() {
   scope.value = responseJob
   const copied = []
   browser.navigator = { clipboard: { writeText: async text => copied.push(text) } }
-  return { browser, field, body, dialog, scope, copied }
+  return { browser, field, body, dialog, scope, copied, timers }
 }
 
 test('opening the raw reply is scoped, authenticated and preserves large IDs, duplicate keys and untrusted text', async () => {
@@ -1801,6 +1804,45 @@ test('single-event reports include the complete unchanged raw reply, support man
   assert.equal(body.selected, true)
   assert.deepEqual(JSON.parse(body.value), { ...context, rawBody: null })
   assert.match(field('response-status').textContent, /已选中排障信息/)
+})
+
+test('弹窗每次复制都提示结果，关闭时清掉提示，拒绝写入时只在复制选区成功后提示成功', async () => {
+  const { browser, field, copied, timers, body } = await responseViewer()
+  await browser.viewResponse(responseJob, '', '{}')
+  const toast = field('response-copy-toast')
+  assert.equal(toast.hidden, false)
+  assert.match(toast.textContent, /已复制排障信息/)
+  const [hide] = timers.values()
+  hide()
+  assert.equal(toast.hidden, true)
+  await field('copy-response').click()
+  assert.equal(copied.length, 2)
+  assert.equal(toast.hidden, false)
+  browser.navigator.clipboard.writeText = async () => { throw new Error('denied') }
+  browser.document.execCommand = command => command === 'copy' && body.selected
+  await browser.copyResponseText()
+  assert.equal(toast.dataset.error, 'false')
+  browser.document.execCommand = () => false
+  await browser.copyResponseText()
+  assert.equal(toast.dataset.error, 'true')
+  assert.match(toast.textContent, /请手动复制/)
+  browser.clearResponse()
+  assert.equal(toast.hidden, true)
+  assert.equal(timers.size, 0)
+})
+
+test('复制完成前关闭弹窗，不将旧结果展示在下一条排障信息里', async () => {
+  const { browser, field } = await responseViewer()
+  const pending = Promise.withResolvers()
+  browser.navigator.clipboard.writeText = () => pending.promise
+  const old = browser.viewResponse(responseJob, '', '{}')
+  browser.fetch = async () => new Response('新的返回原文')
+  await browser.viewResponse(responseJob, responseName)
+  pending.resolve()
+  await old
+  assert.equal(field('response-copy-toast').hidden, true)
+  assert.equal(field('response-body').value, '新的返回原文')
+  assert.doesNotMatch(field('response-status').textContent, /已复制/)
 })
 
 test('late response reads cannot overwrite another scope or copy anything after the dialog closes', async () => {

@@ -110,7 +110,18 @@ export default class FetchCustomer {
       if (needsArticle(current)) {
         const id = articleId(current.page_info)
         await load(current, 'article', id, async () => {
-          current.article = await this.api.article(id, options.signal)
+          const article = await this.api.article(id, options.signal)
+          if (article !== null) {
+            current.article = article
+            return
+          }
+          // 转发和原微博可能引用同一篇已删除文章。保留两层的列表正文和分享信息。
+          for (let part = current; part?.user; part = part.retweeted_status) {
+            if (needsArticle(part) && articleId(part.page_info) === id) part.articleDeleted = true
+          }
+          options.onEvent?.({
+            event: 'article_deleted', uid, postId: post.id, detailPostId: current.id, resourceId: id,
+          })
         })
       }
     }

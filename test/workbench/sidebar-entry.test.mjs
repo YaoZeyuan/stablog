@@ -68,6 +68,7 @@ test('DSH only opens HTTP links from the active workbench frame with a user gest
     createElement(tag, props) {
       if (tag !== 'iframe') return
       assert.equal(props.sandbox, 'allow-scripts allow-forms allow-same-origin')
+      assert.equal(props.allow, "clipboard-write 'src'")
       props.ref.current = { contentWindow: source }
     },
     useState(value) {

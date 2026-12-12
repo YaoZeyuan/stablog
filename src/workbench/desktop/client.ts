@@ -279,6 +279,7 @@ type Loader = {
               ),
               url ? h('iframe', {
                 ref: frame, src: url.href, title, sandbox: 'allow-scripts allow-forms allow-same-origin',
+                allow: "clipboard-write 'src'",
                 referrerPolicy: 'no-referrer', style: { width: '100%', flex: '1 1 auto', border: 0 },
               }) : null,
             )

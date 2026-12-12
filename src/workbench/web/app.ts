@@ -1109,7 +1109,7 @@ function jobItem(job: Job, includeDownloads = true) {
       const warning = job.status === 'complete' ? 'target-issue' : 'job-range'
       item.append(node('p', `还有 ${job.pendingErrors} 条微博的详情待补全`, warning))
     } else if (job.phase === 'html' && job.targets.some(target => target.longText?.failed || target.article?.failed)) {
-      item.append(node('p', '当时未取得的详情已在后续任务中补全。要更新电子书，可用本地档案重新导出。', 'job-range'))
+      item.append(node('p', '后续任务已处理这些详情，暂无待补项。要更新电子书，可用本地档案重新导出。', 'job-range'))
     }
   }
   appendExportProgress(item, job, summary)
@@ -1984,6 +1984,8 @@ const responseBody = element<HTMLTextAreaElement>('response-body')
 const responseStatus = element('response-status')
 const responseTitle = element('response-title')
 const copyResponse = element<HTMLButtonElement>('copy-response')
+const responseCopyToast = element('response-copy-toast')
+let responseCopyTimer: number | undefined
 const formatResponse = element<HTMLButtonElement>('format-response')
 let responseRequest: AbortController | undefined
 let responseText = ''
@@ -2003,7 +2005,14 @@ function indentResponse(text: string) {
   })
 }
 
+function hideCopyToast() {
+  if (responseCopyTimer !== undefined) window.clearTimeout(responseCopyTimer)
+  responseCopyTimer = undefined
+  responseCopyToast.hidden = true
+}
+
 function clearResponse() {
+  hideCopyToast()
   responseRequest?.abort()
   responseRequest = undefined
   responseBody.value = responseText = ''
@@ -2051,21 +2060,36 @@ async function viewResponse(jobId: string, filename: string, report = '') {
 }
 
 async function copyResponseText() {
-  if (!responseText) return
+  if (!responseText || copyResponse.disabled || !responseDialog.open) return
   const request = responseRequest
   const label = responseTitle.textContent
+  hideCopyToast()
+  copyResponse.disabled = true
+  let copied = false
   try {
     await navigator.clipboard.writeText(responseText)
-    if (request === responseRequest) responseStatus.textContent = `已复制${label}。内容可能包含微博正文等个人信息，请检查后再分享。`
+    copied = true
   } catch {
-    if (request !== responseRequest) return
+    if (request !== responseRequest || !responseDialog.open) return
     formatted = false
     formatResponse.textContent = '分行查看'
     responseBody.value = responseText
     responseBody.focus()
     responseBody.select()
-    responseStatus.textContent = `已选中${label}，请手动复制。内容可能包含微博正文等个人信息，请检查后再分享。`
+    // 某些内嵌浏览器不支持 Clipboard API，但允许在用户点击时复制选区。
+    try { copied = document.execCommand('copy') } catch { /* 保留选区供手动复制。 */ }
   }
+  if (request !== responseRequest || !responseDialog.open) return
+  copyResponse.disabled = false
+  const message = copied ? `已复制${label}` : `已选中${label}，请手动复制`
+  responseStatus.textContent = message + '。内容可能包含微博正文等个人信息，请检查后再分享。'
+  responseCopyToast.textContent = copied ? '✓ ' + message : message
+  responseCopyToast.dataset.error = String(!copied)
+  responseCopyToast.hidden = false
+  if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    responseCopyToast.animate?.([{ opacity: 0, translate: '0 6px' }, { opacity: 1, translate: '0 0' }], 160)
+  }
+  responseCopyTimer = window.setTimeout(hideCopyToast, copied ? 2200 : 4000)
 }
 
 events.addEventListener('click', event => {
@@ -2077,7 +2101,7 @@ formatResponse.addEventListener('click', () => {
   responseBody.value = formatted ? indentResponse(responseText) : responseText
   formatResponse.textContent = formatted ? '显示原文' : '分行查看'
 })
-copyResponse.addEventListener('click', () => { void copyResponseText() })
+copyResponse.addEventListener('click', copyResponseText)
 responseDialog.addEventListener('close', () => { if (!responseDialog.open) clearResponse() })
 
 async function updateLogContent() {

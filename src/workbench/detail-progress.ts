@@ -19,7 +19,7 @@ function detailRows(posts: TypeMblog[], unresolved: 'pending' | 'failed') {
     let depth = 0
     for (let part = post; part?.user; part = part.retweeted_status) {
       const longText = needsLongText(part) ? unresolved : (part.longTextLoaded || part.longTextUnavailable) ? 'completed' : null
-      const article = part.article ? 'completed' : needsArticle(part) ? unresolved : null
+      const article = part.article || part.articleDeleted === true ? 'completed' : needsArticle(part) ? unresolved : null
       if (longText || article) rows.push({ post_id: post.id, depth, long_text: longText, article })
       depth++
     }

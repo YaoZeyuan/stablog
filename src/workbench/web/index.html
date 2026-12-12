@@ -84,7 +84,7 @@
           </div>
           <div class="job-output">
             <fieldset class="volume-options">
-              <legend>导出格式与拆分配置 <span>至少选择一种格式</span></legend>
+              <legend>导出格式与拆分配置 <span></span></legend>
               <div class="export-formats">
                 <label class="check">
                   <input type="checkbox" name="exportPdf" id="export-pdf" aria-controls="pdf-limits" aria-describedby="pdf-hint" checked>
@@ -370,6 +370,7 @@
     <p id="response-name" class="log-note"></p>
     <p id="response-status" class="log-note" role="status"></p>
     <textarea id="response-body" readonly spellcheck="false" aria-labelledby="response-title" hidden></textarea>
+    <div id="response-copy-toast" aria-hidden="true" hidden></div>
   </dialog>
   <dialog id="daily-dialog" aria-labelledby="daily-title">
     <div class="panel-heading">

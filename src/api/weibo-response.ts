@@ -118,6 +118,7 @@ const post: z.ZodType<TypeMblog> = z.looseObject({
     created_timestamp_at: parseCreatedAt(item.created_at),
     pics,
     article: undefined,
+    articleDeleted: undefined,
     longTextLoaded: false,
     retweeted_status: item.retweeted_status ?? undefined,
   }
@@ -156,19 +157,34 @@ export const longTextResponse = z.object({
   }).or(z.strictObject({}).transform(() => null)),
 })
 
-export const articleResponse = z.object({
+// 仅确认删除时才跳过正文校验。其他错误仍用原 schema 定位到具体缺失字段。
+const deletedArticle = z.object({
+  code: z.literal([100010, '100010']),
+  msg: z.string().trim().regex(/^原文章已被删除[!！]?$/),
+  data: z.strictObject({}).nullish(),
+})
+
+function articlePayload<T>(schema: z.ZodType<T>) {
+  return {
+    parse(body: unknown) {
+      return deletedArticle.safeParse(body).success ? { data: null } : schema.parse(body)
+    },
+  }
+}
+
+export const articleResponse = articlePayload(z.object({
   code: z.literal([100000, '100000']),
   data: z.looseObject({
     title: z.string(),
     content: z.string().min(1),
     cover_img: z.looseObject({ image: image.optional(), full_image: image.optional() }).optional(),
   }),
-})
+}))
 
-export const legacyArticleResponse = z.object({
+export const legacyArticleResponse = articlePayload(z.object({
   data: z.looseObject({
     title: z.string(),
     article: z.string().min(1),
     config: z.looseObject({ image: z.string().optional() }),
   }),
-})
+}))

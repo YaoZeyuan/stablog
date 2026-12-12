@@ -515,6 +515,13 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 #response-dialog { width: min(880px, calc(100% - 24px)); max-width: none; padding: clamp(12px, 3vw, 22px) }
 #response-dialog .panel-heading { margin-bottom: 10px }
 #response-name { font: 12px/1.5 "Cascadia Mono", ui-monospace, monospace }
+#response-copy-toast {
+  position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  padding: 10px 18px; border-radius: 10px; width: max-content; max-width: calc(100vw - 32px);
+  color: var(--accent-text); background: var(--accent); box-shadow: 0 4px 20px #091f1630;
+  font-size: 14px; font-weight: 600; text-align: center; pointer-events: none;
+}
+#response-copy-toast[data-error="true"] { background: var(--error-bg); color: var(--error); border: 1px solid currentColor }
 #response-body {
   display: block; width: 100%; height: min(60vh, 660px); resize: none; padding: 12px;
   white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.65 "Cascadia Mono", ui-monospace, monospace;

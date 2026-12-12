@@ -23,7 +23,7 @@ export function isExternalArticle(page: TypeMblog['page_info']) {
 }
 
 export function needsArticle(post: TypeMblog) {
-  return !post.article && post.page_info?.type === 'article' && !isExternalArticle(post.page_info)
+  return !post.article && post.articleDeleted !== true && post.page_info?.type === 'article' && !isExternalArticle(post.page_info)
 }
 
 export function isComplete(post: TypeMblog) {

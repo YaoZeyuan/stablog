@@ -171,6 +171,59 @@ test('partial detail retries retain completed long text and only refetch the mis
   assert.equal(calls[2].searchParams.get('cid'), '1001604080000000000001')
 })
 
+test('转发与原文指向同一篇已删除的文章，只请求一次并保留两层列表正文', async () => {
+  const id = '1001603714536686389900'
+  const page_info = { type: 'article', object_id: '1022:' + id }
+  const post = { id: '3714903971781919', user: { id: uid }, text: '转发正文', page_info,
+    retweeted_status: { id: '3714858203617936', user: { id: '2' }, text: '分享正文', page_info } }
+  const events = [], calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('cid'))
+    return Response.json({ code: '100010', msg: '原文章已被删除!', data: {} })
+  })
+  const run = input => client.fetchDetail(uid, input, { ...options, onEvent: event => events.push(event) })
+  const row = await run(post)
+  const saved = JSON.parse(row.raw_json)
+  assert.equal(row.complete, true)
+  assert.equal(row.is_article, 0)
+  assert.equal(saved.text, '转发正文')
+  assert.equal(saved.retweeted_status.text, '分享正文')
+  for (const part of [saved, saved.retweeted_status]) {
+    assert.equal(part.articleDeleted, true)
+    assert.equal(part.article, undefined)
+    assert.deepEqual(part.page_info, page_info)
+  }
+  assert.equal((await run(saved)).complete, true)
+  assert.deepEqual(calls, [id])
+  assert.deepEqual(events.map(item => [item.event, item.resourceId]), [['article_deleted', id]])
+})
+
+test('删除标记只作用于对应的文章，其他错误继续报告具体异常字段', async () => {
+  for (const invalid of [
+    { code: '100002', msg: '不是有效的文章对象Id', data: {} },
+    { code: '100010', msg: '服务暂不可用', data: {} },
+    { code: '100000', msg: '原文章已被删除!', data: {} },
+  ]) {
+    const events = [], calls = []
+    const post = { id: '1', user: { id: uid }, text: '转发',
+      page_info: { type: 'article', object_id: '1022:2309773944913816403174' },
+      retweeted_status: { id: '2', user: { id: '3' }, text: '分享',
+        page_info: { type: 'article', object_id: '1022:1001603714536686389900' } } }
+    const client = new FetchCustomer(async url => {
+      calls.push(url.pathname)
+      return Response.json(url.searchParams.has('cid') ? invalid : { code: 100010, msg: '原文章已被删除！', data: {} })
+    })
+    const result = await client.fetchDetail(uid, post, { ...options, onEvent: item => events.push(item) })
+    assert.equal(result.complete, false)
+    assert.equal(post.articleDeleted, true)
+    assert.equal(post.retweeted_status.articleDeleted, undefined)
+    assert.deepEqual(events.map(item => item.event), ['article_deleted', 'detail_failed'])
+    assert.equal(events[1].error.field, 'data.title')
+    await client.fetchDetail(uid, JSON.parse(result.raw_json), options)
+    assert.deepEqual(calls, ['/article/m/aj/detail', '/article/aj/articleshow', '/article/aj/articleshow'])
+  }
+})
+
 test('a failed long text does not block either article or the other side of a repost', async () => {
   for (const failedBid of ['outer', 'inner']) {
     const calls = []
