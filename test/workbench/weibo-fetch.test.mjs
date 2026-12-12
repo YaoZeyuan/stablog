@@ -206,7 +206,7 @@ test('删除标记只作用于对应的文章，其他错误继续报告具体�
   ]) {
     const events = [], calls = []
     const post = { id: '1', user: { id: uid }, text: '转发',
-      page_info: { type: 'article', object_id: '1022:2309773944913816403174' },
+      page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
       retweeted_status: { id: '2', user: { id: '3' }, text: '分享',
         page_info: { type: 'article', object_id: '1022:1001603714536686389900' } } }
     const client = new FetchCustomer(async url => {
@@ -300,6 +300,84 @@ test('新浪博客、36 氪及带数字 id 的站外卡片保留原文，不占�
     assert.equal(row.is_article, 0)
     assert.deepEqual(JSON.parse(row.raw_json), original)
     assert.ok(!events.some(event => event.event === 'detail_failed'))
+  }
+})
+
+test('分享卡、普通微博页和冒充微博域名的链接不会触发文章请求', async () => {
+  const id = '2309773944913816403174'
+  const object_id = '1022:' + id
+  const canvas = 'sinaweibo://wbcanvas?object_id=' + object_id
+  const share = {
+    id: '1', user: { id: uid }, text: '分享 http://t.cn/example',
+    url_struct: [{ ori_url: canvas, long_url: 'http://www.guokr.com/article/437086/' }],
+  }
+  const client = new FetchCustomer(async () => assert.fail('不应调用文章接口'))
+  for (const page_url of [
+    canvas, undefined, 'https://t.cn/example', 'https://weibo.com/p/' + id,
+    'https://weibo.com/u/' + id, 'https://weibo.com/other?id=' + id,
+    'https://weibo.com.example.org/ttarticle/p/show?id=' + id,
+    'https://card.weibo.com@other.example/article/m/show/id/' + id,
+    'https://other.weibo.com/ttarticle/p/show?id=' + id,
+    'sinaweibo://articlebrowser?object_id=' + object_id + '&url=' + encodeURIComponent('https://other.example/?id=' + id),
+  ]) {
+    const post = { ...share, page_info: { type: 'article', object_id, page_url, media_info: { url: 'http://weibo.com/p/' + id } } }
+    assert.ok(fetchModule.isComplete(post), page_url)
+    const row = await client.fetchDetail(uid, post, {
+      ...options, beforeRequest: async () => assert.fail('不应占用请求间隔'), onEvent: () => assert.fail('不应记为失败'),
+    })
+    assert.equal(row.is_article, 0)
+    assert.equal(row.raw_json, JSON.stringify(post))
+  }
+})
+
+test('只解析微博文章入口的 ID，支持原生深链、旧版链接和带站外来源的微博副本', async () => {
+  const id = '2309634901660635038339'
+  const article = 'https://weibo.com/ttarticle/x/m/show#/id=' + id + '&_wb_client_=1'
+  const scheme = 'sinaweibo://articlebrowser?object_id=1022%3A' + id + '&url=' + encodeURIComponent(article)
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push([url.hostname, url.searchParams.get('id')])
+    return Response.json(fixture('article-current'))
+  })
+  for (const page_url of [
+    scheme, 'https://m.weibo.cn/feature/applink?scheme=' + encodeURIComponent(scheme),
+    'sinaweibo://articlebrowser?object_id=1022%3A' + id,
+    'https://www.weibo.com/ttarticle/p/show?id=' + id,
+    '//weibo.com/ttarticle/x/m/show/id/' + id,
+    'https://card.weibo.com/article/m/show/id/' + id,
+    'https://card.weibo.com/article/h5/s#cid=' + id,
+    'https://media.weibo.cn/article?object_id=1022%3A' + id,
+  ]) {
+    const post = { id: '1', user: { id: uid }, text: '转发',
+      url_struct: [{ page_id: id, long_url: 'https://mp.weixin.qq.com/s/example' }],
+      retweeted_status: { id: '2', user: { id: '2' }, text: '分享', page_info: { type: 'article', page_id: id, page_url } } }
+    const row = await client.fetchDetail(uid, post, options)
+    assert.equal(row.complete, true)
+    assert.deepEqual(calls.splice(0), [['card.weibo.com', id]], page_url)
+    assert.equal(post.retweeted_status.article.title, 'Fixture article')
+  }
+})
+
+test('转发时仅从外层链接中选择与原博卡片匹配的长地址', async () => {
+  const id = '2309404080000000000001'
+  const object_id = '1022:' + id
+  const page_url = 'sinaweibo://wbcanvas?object_id=' + object_id
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json(fixture('article-current'))
+  })
+  for (const match of [{ actionlog: { oid: object_id } }, { ori_url: page_url }, { page_id: id }]) {
+    const post = { id: '1', user: { id: uid }, text: '转发',
+      url_struct: [
+        { page_id: '9999', long_url: 'https://example.org/story' },
+        { ...match, long_url: 'https://weibo.com/ttarticle/p/show?id=' + id },
+      ],
+      retweeted_status: { id: '2', user: { id: '2' }, text: '分享',
+        page_info: { type: 'article', page_id: id, object_id, page_url } } }
+    await client.fetchDetail(uid, post, options)
+    assert.deepEqual(calls.splice(0), [id])
+    assert.equal(post.retweeted_status.article.title, 'Fixture article')
   }
 })
 

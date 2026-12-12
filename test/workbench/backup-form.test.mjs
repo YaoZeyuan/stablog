@@ -1053,6 +1053,36 @@ function enableMarkup(browser) {
   browser.document.createDocumentFragment = element
 }
 
+test('备份配置和任务中心可以提前保存最新 PDF，剩余文件可展开，不重复展示当前卷', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const running = field('running-list')
+  running.replaceChildren = field('log-jobs').replaceChildren = function (...items) { this.children = items }
+  const artifacts = [1, 2, 3, 4].map(n => ({ id: '42-' + n + '-pdf', filename: `已生成第${n}卷.pdf` }))
+  artifacts.push({ id: '42-1-md', filename: '纯文本.md' })
+  const job = {
+    id: 'active', phase: 'html', status: 'running', targets: [{ uid: '42' }],
+    config: { isSkipFetch: true, exportPdf: true, exportMarkdown: true, pdfVolumeSizeMb: 500 },
+    artifacts, exportProgress: { stage: 'pdf', pdfProcessed: 19140, pdfTotal: 61199, pdfVolumes: 4,
+      latestPdfId: '42-4-pdf', pdfPart: { number: 5, posts: 1200, estimatedBytes: 123456789, writing: false } },
+  }
+  const saved = []
+  browser.saveArchive = async request => saved.push(request.id)
+  browser.updateJobs([job])
+  const card = running.children[0]
+  const direct = card.children.filter(button => button['aria-label']?.startsWith('保存'))
+  assert.deepEqual(direct.map(button => button['aria-label']), ['保存 已生成第4卷.pdf'])
+  direct[0].click()
+  assert.deepEqual(saved, ['42-4-pdf'])
+  const list = card.children.find(child => child.className === 'download-list')
+  assert.equal(list.children[0].textContent, '其他已生成文件（4 个）')
+  list.open = true
+  list.toggle()
+  assert.deepEqual(list.children.slice(1).map(btn => btn.dataset.filename), ['纯文本.md', '已生成第1卷.pdf', '已生成第2卷.pdf', '已生成第3卷.pdf'])
+  new Script("view = 'jobs'").runInContext(browser)
+  assert.ok(browser.jobItem(job).children.some(button => button['aria-label'] === '保存 已生成第4卷.pdf'))
+})
+
 test('导出结束后可一次保存全部，多卷列表按卷号排序并记住展开状态', async () => {
   const { browser } = await loadForm()
   enableMarkup(browser)
@@ -1282,6 +1312,9 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   assert.match(typesetting.text, /已导出 1 \/ 3 卷.*复用 HTML 1 卷.*复用 PDF 2 卷/)
   assert.equal(typesetting.bar.value, 50)
   assert.equal(typesetting.bar.max, 123)
+  const part = { number: 3, posts: 50, estimatedBytes: 123456789, writing: false }
+  assert.match(render({ ...pdf, pdfPart: part }, pdfConfig).text, /第 3 卷 · 50 条 · 预估 123.5 MB（上限 500 MB）/)
+  assert.match(render({ ...pdf, pdfPart: { ...part, writing: true } }, pdfConfig).text, /正在写入第 3 卷，完成后即可保存/)
   assert.equal(render({ ...pdf, stage: 'packing' }, pdfConfig).bar.max, 3)
   const downloads = render({ ...pdf, stage: 'complete', pdfProcessed: 123, completedVolumes: 1, reusedPdfs: 1, pdfVolumes: 1 }, {
     ...pdfConfig, status: 'complete', artifacts: [{ filename: '微博.zip', id: '42-1' }, { filename: '微博.pdf', id: '42-1-pdf' }],

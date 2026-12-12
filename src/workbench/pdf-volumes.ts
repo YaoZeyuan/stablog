@@ -7,13 +7,16 @@ import type { HtmlVolume } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { HtmlArtifact } from './html.js'
 import type { PrintedBatch } from './pdf.js'
-import { addDateBookmarks, numberPages, VolumeWriter } from './pdf-document.js'
+import { addDateBookmarks, finishPages, VolumeWriter } from './pdf-document.js'
 
 const { default: StringUtil } = createRequire(import.meta.url)('../library/util/string.js') as typeof import('../library/util/string.js')
 type Post = PrintedBatch['posts'][number]
 type PendingPost = Post & { file: string; start: number; estimate: number }
 type Part = { first: string; last: string; posts: number; bytes: number }
 type Publish = (file: HtmlArtifact, reused: boolean, oversized: boolean) => Promise<void>
+export type PdfPartProgress = {
+  author: string; number: number; posts: number; estimatedBytes: number; writing: boolean
+}
 
 export function pdfPolicy(config: BackupTaskConfig) {
   const mb = config.pdfVolumeSizeMb ?? 500
@@ -43,7 +46,7 @@ async function assemble(posts: PendingPost[], title: string, signal?: AbortSigna
     for (const page of await pdf.copyPages(source, indices)) pdf.addPage(page)
   }
   addDateBookmarks(pdf, dates)
-  await numberPages(pdf)
+  await finishPages(pdf, posts)
   signal?.throwIfAborted()
   return VolumeWriter.prepare(pdf)
 }
@@ -62,9 +65,10 @@ export class PdfVolumes {
     private readonly account: Pick<HtmlVolume, 'authorName' | 'authorUid' | 'groupFingerprint'>,
     private readonly policy: ReturnType<typeof pdfPolicy>,
     private readonly publish: Publish, private readonly signal?: AbortSignal,
+    private readonly onWriting?: (part: PdfPartProgress) => void,
   ) {
     const key = createHash('sha256').update(JSON.stringify([account.groupFingerprint, policy])).digest('hex')
-    this.prefix = join(output, account.authorUid + '-pdf-v5-' + key)
+    this.prefix = join(output, account.authorUid + '-pdf-v6-' + key)
     this.manifest = this.prefix + '.jsonl'
   }
 
@@ -106,6 +110,13 @@ export class PdfVolumes {
     return skipped
   }
 
+  get currentPart(): PdfPartProgress {
+    return {
+      author: this.account.authorName, number: this.saved.length + 1,
+      posts: this.pending.length, estimatedBytes: Math.round(this.estimated), writing: false,
+    }
+  }
+
   async append(batch: PrintedBatch) {
     this.signal?.throwIfAborted()
     const file = join(this.staging, this.account.authorUid + '-batch-' + (++this.sequence) + '.pdf')
@@ -126,8 +137,12 @@ export class PdfVolumes {
     if (!this.pending.length) await unlink(file)
   }
 
-  async flush() {
+  async finishPart() {
     while (this.pending.length) await this.commit()
+  }
+
+  async flush() {
+    await this.finishPart()
     // 打印最后一卷后才知道总数。仅更新下载名，保留已写好的 PDF 和断点路径。
     return this.saved.map(({ part, file }, index) => {
       file.filename = this.artifact(part, index + 1, this.saved.length).filename
@@ -137,6 +152,7 @@ export class PdfVolumes {
 
   private async commit(activeFile?: string) {
     let count = this.pending.length
+    this.onWriting?.({ ...this.currentPart, writing: true })
     for (;;) {
       this.signal?.throwIfAborted()
       const posts = this.pending.slice(0, count)

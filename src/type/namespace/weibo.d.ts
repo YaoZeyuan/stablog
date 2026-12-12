@@ -33,6 +33,10 @@ export type TypeMblog = {
   url_struct?: Array<{
     short_url?: string
     long_url?: string
+    ori_url?: string
+    page_id?: string
+    object_id?: string
+    actionlog?: { oid?: string }
     url_title?: string
     pic_ids?: string[]
     pic_infos?: Record<string, { large?: { url?: string }; woriginal?: { url?: string } }>
@@ -52,6 +56,7 @@ export type TypeMblog = {
     type?: string | number
     page_pic?: { url: string }
     page_url?: string
+    page_id?: string
     object_id?: string
     play_count?: number | string
     media_info?: { duration?: number }

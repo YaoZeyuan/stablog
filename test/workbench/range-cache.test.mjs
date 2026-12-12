@@ -378,7 +378,7 @@ test('历史列表已完成但详情未补齐，重启后只请求缺失的全�
   const f = await fixture(t)
   const config = task('2021-07-08')
   f.page = () => list([post('1', '2021-07-08'), {
-    ...post('2', '2021-07-08'), isLongText: true, text: '摘要', page_info: { type: 'article' },
+    ...post('2', '2021-07-08'), isLongText: true, text: '摘要', page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
   }])
   const first = await f.run(config)
   assert.equal(first.pendingErrors, 1)

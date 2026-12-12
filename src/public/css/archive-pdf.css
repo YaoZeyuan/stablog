@@ -1,4 +1,4 @@
-/* 与预览样张同宽，页面上下留白交给 @page，超长微博续页时仍有页脚。 */
+/* 与预览样张同宽，页面上下留白交给 @page，超长微博续页时仍有页码。 */
 * { print-color-adjust: exact; -webkit-print-color-adjust: exact }
 html, body#archive-preview {
   margin: 0;
@@ -14,10 +14,9 @@ html, body#archive-preview {
 #archive-preview .card, #archive-preview .card-wrap, #archive-preview .card-main {
   margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; overflow: visible;
 }
-#archive-preview .m-avatar-box { align-items: flex-start; padding: 5px 0 0; margin: 0; gap: 14px; break-after: avoid }
+#archive-preview .m-avatar-box { align-items: center; padding: 5px 0 0; margin: 0; gap: 14px; break-after: avoid }
 #archive-preview .m-avatar-box .m-img-box,
 #archive-preview .m-avatar-box .m-img-box img { width: 54px; height: 54px }
-#archive-preview .m-text-box { padding-top: 4px }
 #archive-preview .m-text-box h3 { color: #333; font-size: 23px; line-height: 32px; font-weight: 400; gap: 12px }
 #archive-preview .m-text-box h4 { color: #939393; font-size: 18px; line-height: 26px; margin-top: 2px; column-gap: 6px }
 /* 纸面昵称统一用图集末格的七级皇冠作装饰，保留账号的真实会员信息。 */
@@ -78,7 +77,7 @@ html, body#archive-preview {
 #archive-preview .card-video_during { margin-left: auto }
 
 #archive-preview .m-ctrl-box {
-  display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 4px 24px; margin: 18px 0 0;
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin: 18px 0 0;
   height: auto; min-height: 0; border: none; color: #686f6c; font-size: 17px; line-height: 26px; break-inside: avoid;
 }
 #archive-preview .m-ctrl-box .m-diy-btn {
@@ -87,11 +86,5 @@ html, body#archive-preview {
 #archive-preview .m-ctrl-box h4 { display: inline; margin: 0; font: inherit }
 #archive-preview .m-ctrl-box i { display: none }
 #archive-preview .m-diy-btn::before { content: attr(title) }
-/* 使用页边距盒。负 bottom 的固定元素会让 Chromium 为单条微博再生成一页。 */
-@page {
-  @bottom-left {
-    content: "稳部落 · 微博档案";
-    width: 100%; margin: 0 27px; border-top: 1px solid #dbe2df;
-    font: 12px/18px Arial, "PingFang SC", "Microsoft YaHei", sans-serif; color: #648075;
-  }
-}
+/* 空链接的下边缘就是同行文字的基线。每卷合并后才知道总页数。 */
+#archive-preview .m-ctrl-box .print-folio { flex: 0 0 8em; height: 1px; margin-left: auto }

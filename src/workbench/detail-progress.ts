@@ -1,5 +1,5 @@
 import type { Knex } from 'knex'
-import { isComplete, isExternalArticle, needsArticle } from '../library/weibo-detail.js'
+import { articleId, isComplete, pendingArticleId } from '../library/weibo-detail.js'
 import { needsLongText } from '../library/weibo-long-text.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 
@@ -19,7 +19,7 @@ function detailRows(posts: TypeMblog[], unresolved: 'pending' | 'failed') {
     let depth = 0
     for (let part = post; part?.user; part = part.retweeted_status) {
       const longText = needsLongText(part) ? unresolved : (part.longTextLoaded || part.longTextUnavailable) ? 'completed' : null
-      const article = part.article || part.articleDeleted === true ? 'completed' : needsArticle(part) ? unresolved : null
+      const article = part.article || part.articleDeleted === true ? 'completed' : pendingArticleId(part, post) !== null ? unresolved : null
       if (longText || article) rows.push({ post_id: post.id, depth, long_text: longText, article })
       depth++
     }
@@ -62,7 +62,7 @@ export async function removeExternalArticleRetries(db: Knex) {
       const depths = new Set<number>()
       let depth = 0
       for (let part = post; part?.user; part = part.retweeted_status) {
-        if (isExternalArticle(part.page_info)) depths.add(depth)
+        if (part.page_info?.type === 'article' && articleId(part, post) === null) depths.add(depth)
         depth++
       }
       if (!depths.size) continue

@@ -26,6 +26,10 @@ function fixture(index) {
   const timestamp = start + date * day + index
   const id = String(42000 + index)
   const post = { id, mid: id, user, created_timestamp_at: timestamp, text: '今日随笔 ' + index }
+  if (index === 0) {
+    post.reposts_count = post.comments_count = post.attitudes_count = 123456789
+    post.text = '<a href="https://weibo.com/42/abc">今日随笔 0</a>'
+  }
   if (index === 1) {
     post.isMarkdown = true
     post.text = '## 海边散步\n\n' + '沿着海岸线向东走，天色渐渐暗下来。\n\n'.repeat(10)
@@ -68,12 +72,27 @@ function pageCommands(page) {
     Buffer.from(decodePDFRawStream(streams.lookup(index, PDFRawStream)).decode()).toString('latin1')).join('\n')
 }
 
-function assertFolio(page, number, total) {
+function overlayCommands(page) {
   const streams = page.node.Contents()
   const footer = streams.lookup(streams.size() - 1, PDFRawStream)
-  const text = Buffer.from(decodePDFRawStream(footer).decode()).toString()
+  return Buffer.from(decodePDFRawStream(footer).decode()).toString()
+}
+
+function assertFolio(page, number, total) {
+  const text = overlayCommands(page)
   const label = String(number).padStart(2, '0') + ' / ' + total
   assert.ok(text.includes('<' + Buffer.from(label).toString('hex').toUpperCase() + '>'), label)
+  assert.match(text, / 12\.75 Tf\b/, '页码与互动栏均为 17 px')
+  const [, r, g, b] = /([\d.]+) ([\d.]+) ([\d.]+) rg/.exec(text)
+  assert.deepEqual([r, g, b].map(value => Math.round(value * 255)), [104, 111, 108])
+  const [, x, y] = /1 0 0 1 ([\d.]+) ([\d.]+) Tm/.exec(text)
+  assert.ok(Number(x) > page.getWidth() * 0.8, '页码靠右')
+  return Number(y)
+}
+
+function cornerCount(page) {
+  // 仅检查合卷时追加的图形，避免将头像、图片和文字中的曲线算作圆角。
+  return (overlayCommands(page).match(/ c\b/g) ?? []).length
 }
 
 test('PDF 将原图放回各自的转发文字后，保留图注和配图，弹窗编号仅在当天有效', () => {
@@ -147,7 +166,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
   })
 
   const skip = await hasPdfBrowser() ? false : '未安装受支持的系统浏览器，跳过真实打印'
-  await t.test('仅导 PDF 时，首年排版期间继续下载次年图片', { skip, timeout: 30000 }, async t => {
+  await t.test('按年导出时，首年排版期间继续下载次年图片，次年排版之前首卷即可保存', { skip, timeout: 60000 }, async t => {
     const author = { ...user, id: '81' }
     const url = 'https://wx1.sinaimg.cn/large/later-year.png'
     await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
@@ -158,6 +177,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     })))
     const printing = Promise.withResolvers()
     const progress = []
+    const saved = []
     const fetch = t.mock.method(globalThis, 'fetch', async () => {
       await printing.promise
       return new Response(image, { headers: { 'content-type': 'image/png' } })
@@ -165,6 +185,10 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const files = await renderHtml({
       jobId: 'pdf-prefetch', config: { ...config, configList: [{ uid: author.id }], outputStartAtMs: (start - 1) * 1000,
         exportHtml: false, volumeSplitBy: 'year' },
+      async onVolumePublished(file) {
+        const pdf = await PDFDocument.load(await readFile(file.archivePath))
+        saved.push([file.id, pdf.getPageCount(), progress.at(-1).pdfProcessed])
+      },
       onProgress(event) {
         progress.push(event)
         if (event.stage === 'pdf') printing.resolve()
@@ -173,6 +197,11 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.equal(fetch.mock.callCount(), 1)
     assert.equal(progress.find(entry => entry.stage === 'pdf').downloaded, 0)
     assert.partialDeepStrictEqual(progress.find(entry => entry.downloaded === 1), { stage: 'pdf', pdfProcessed: 0 })
+    assert.deepEqual(saved, [['81-1-pdf', 1, 1], ['81-2-pdf', 1, 2]])
+    const yearBoundary = progress.find(entry => entry.stage === 'images' && entry.pdfProcessed === 1)
+    assert.partialDeepStrictEqual(yearBoundary, { pdfVolumes: 1, latestPdfId: '81-1-pdf' })
+    assert.ok(progress.some(entry => entry.pdfPart?.number === 1 && entry.pdfPart.writing && entry.pdfPart.estimatedBytes > 0))
+    assert.equal(progress.at(-1).pdfPart, undefined)
     assert.deepEqual(files.map(item => item.id), ['81-1-pdf', '81-2-pdf'])
   })
 
@@ -185,6 +214,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     }
     const files = await renderHtml(options)
     assert.deepEqual(files.map(item => item.id).sort(), ['42-1', '42-1-pdf'])
+    assert.ok(progress.some(entry => entry.pdfPart?.posts > 0 && !entry.pdfPart.writing && entry.pdfPart.estimatedBytes > 0))
     assert.deepEqual(published.sort(), ['42-1', '42-1-pdf'])
     assert.ok(files.every(item => item.accountUid === '42'))
     const zip = files.find(item => item.id === '42-1')
@@ -198,7 +228,10 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const expectedRequests = [picture, linkedPhoto(200), linkedPhoto(201)].sort()
     assert.deepEqual(requests.toSorted(), expectedRequests)
 
-    const document = await PDFDocument.load(await readFile(pdf.archivePath))
+    const bytes = await readFile(pdf.archivePath)
+    assert.ok(!bytes.includes(Buffer.from('https://archive.invalid/folio')), '成品不保留排版用的占位链接')
+    assert.ok(bytes.includes(Buffer.from('https://weibo.com/42/abc')), '保留原文链接')
+    const document = await PDFDocument.load(bytes)
     const pages = document.getPages()
     assert.equal(pages.length, 81)
     const [short, markdown, quoted] = pages
@@ -209,7 +242,12 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.match(content, /\s18 Tf\b/, '日期为 18 px')
     // #f8f8f8 对应三个 248/255 分量。矩形从纸张左边缘开始，覆盖全部 642 px。
     assert.match(pageCommands(quoted), /(?:0?\.972\d*\s+){3}rg\s+0 \d+ 642 \d+ re\b/, '转发背景通栏且为中性浅灰')
-    assertFolio(short, 1, 81)
+    const y = assertFolio(short, 1, 81)
+    assert.equal(cornerCount(short), 4, '单页微博四角均为圆角')
+    const baseline = / 17 Tf\s+1 0 0 -1 27 ([\d.]+) Tm/.exec(content)
+    assert.ok(baseline, '找到转发数字所在行')
+    const statsY = short.getHeight() - (20 + Number(baseline[1])) * 72 / 96
+    assert.ok(Math.abs(statsY - y) < 1, '页码与互动栏基线对齐')
     assertFolio(pages.at(-1), 81, 81)
     assert.ok(Math.abs(short.getWidth() - 642 * 72 / 96) < 1)
     assert.ok(pages.every(page => Math.abs(page.getWidth() - short.getWidth()) < 1))
@@ -256,6 +294,10 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     ])
     const pdf = await PDFDocument.load(await readFile(files[0].archivePath))
     const [latest, previous] = pdf.getPages()
+    assertFolio(latest, 1, 2)
+    assertFolio(previous, 2, 2)
+    const next = await PDFDocument.load(await readFile(files[1].archivePath))
+    assertFolio(next.getPage(0), 1, 1)
     assert.ok(latest.getHeight() > previous.getHeight(), '第三天的多行正文应排在第二天的短微博之前')
     const month = pdf.catalog.lookup(PDFName.of('Outlines')).lookup(PDFName.of('First')).lookup(PDFName.of('First'))
     const first = month.lookup(PDFName.of('First'))
@@ -300,7 +342,12 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const document = await PDFDocument.load(await readFile(pdf.archivePath))
     const pages = document.getPages()
     assert.ok(pages.length > 1)
-    pages.forEach((page, index) => assertFolio(page, index + 1, pages.length))
+    const positions = pages.map((page, index) => assertFolio(page, index + 1, pages.length))
+    assert.equal(cornerCount(pages[0]), 2, '长微博首页只有上方圆角')
+    assert.ok(pages.slice(1, -1).every(page => cornerCount(page) === 0), '中间的续页不重复画圆角')
+    assert.equal(cornerCount(pages.at(-1)), 2, '长微博末页只有下方圆角')
+    assert.ok(positions.slice(0, -1).every(y => y > 0 && y < 38 * 72 / 96), '续页前的页码位于预留区域内')
+    assert.ok(positions.at(-1) > 38 * 72 / 96, '末页页码随互动栏出现在正文末尾')
     assert.ok(pages.every(page => page.getHeight() <= 18000 * 72 / 96 + 1))
     assert.ok(pages.every(hasTextLayer))
   })

@@ -26,6 +26,8 @@ export interface HtmlProgress extends ImageCounts {
   pdfProcessed?: number
   reusedPdfs?: number
   pdfVolumes?: number
+  pdfPart?: import('./pdf-volumes.js').PdfPartProgress
+  latestPdfId?: string
   oversizedPdfs?: number
   markdownTotal?: number
   markdownProcessed?: number
@@ -159,8 +161,8 @@ export async function renderHtml({
               progress.pdfVolumes++
               if (reused) progress.reusedPdfs++
               if (oversized) progress.oversizedPdfs++
-              update({})
-            }, signal)
+              update({ latestPdfId: file.id, pdfPart: undefined })
+            }, signal, pdfPart => update({ pdfPart }))
             pdfAccounts.set(volume.authorUid, account)
             await account.restore()
           }
@@ -197,12 +199,16 @@ export async function renderHtml({
         }
         if (print) {
           signal?.throwIfAborted()
-          update({ stage: 'pdf' })
+          update({ stage: 'pdf', pdfPart: account.currentPart })
           printer ??= new (await import('./pdf.js')).PdfExporter(signal)
           for await (const batch of printer.batches(htmlDirectory, volume, skipped, config.postAtOrderBy)) {
+            progress.pdfProcessed += batch.posts.length
             await account.append(batch)
-            update({ pdfProcessed: progress.pdfProcessed + batch.posts.length })
+            const pdfPart = account.currentPart
+            update({ pdfPart: pdfPart.posts ? pdfPart : undefined })
           }
+          // 一年可能包含多个排版批次。已知到达年界时，不等次年的图片和排版。
+          if (volume.endsYear && !volume.lastVolume) await account.finishPart()
         }
         if (account && volume.lastVolume) {
           const files = await account.flush()

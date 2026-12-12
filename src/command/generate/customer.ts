@@ -24,6 +24,7 @@ export type HtmlVolume = {
   fingerprint: string
   groupFingerprint: string
   lastVolume: boolean
+  endsYear: boolean
   postCount: number
 }
 
@@ -105,7 +106,9 @@ export class GenerateCustomer extends Base {
       const groupFingerprint = createHash('sha256').update(plans.map(p => p.metadata.fingerprint).join('')).digest('hex')
       for (const { metadata, days, catalogTitle } of plans) {
         this.signal?.throwIfAborted()
-        const volume: HtmlVolume = { ...metadata, groupFingerprint }
+        const next = plans[metadata.number]?.metadata
+        const endsYear = config.volumeSplitBy === 'year' && next?.firstDay.slice(0, 4) !== metadata.firstDay.slice(0, 4)
+        const volume: HtmlVolume = { ...metadata, groupFingerprint, endsYear }
         const directory = await prepareVolume(volume)
         const images: VolumeImages = new Map()
         const catalog = config.exportHtml ? { title: catalogTitle, order: config.postAtOrderBy } : undefined

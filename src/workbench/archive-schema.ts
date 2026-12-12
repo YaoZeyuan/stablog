@@ -103,9 +103,10 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
     }
     if (restore && dataDir) await restoreQueryTimes(db, dataDir)
     const [version] = await db.raw('PRAGMA user_version')
-    if (version.user_version < 1) {
+    // v2 同时核对分享卡关联的长链接，清除被旧版误认成文章的站外分享。
+    if (version.user_version < 2) {
       await removeExternalArticleRetries(db)
-      await db.raw('PRAGMA user_version = 1')
+      await db.raw('PRAGMA user_version = 2')
     }
   })
 }

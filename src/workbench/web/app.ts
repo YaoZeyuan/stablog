@@ -1051,6 +1051,18 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
   } else if (withPdf) {
     if (withHtml && (images || stage === 'pdf') && volumes) stats.append(node('span', `HTML 已导出 ${completedVolumes} / ${volumes} 卷`))
     if (pdfVolumes) stats.append(node('span', `PDF 已生成 ${pdfVolumes} 卷`))
+    const part = progress?.pdfPart
+    if (stage === 'pdf' && part && job.status === 'running') {
+      const volume = (job.targets.length > 1 ? part.author + ' · ' : '') + `第 ${part.number} 卷`
+      if (part.writing) {
+        stats.append(node('span', `正在写入${volume}，完成后即可保存`))
+      } else {
+        const limit = job.config.pdfVolumePostCount
+        const size = (part.estimatedBytes / 1_000_000).toFixed(1)
+        stats.append(node('span', `${volume} · ${part.posts}${limit ? ' / ' + limit : ''} 条 · 预估 ${size} MB（上限 ${job.config.pdfVolumeSizeMb ?? 500} MB）`))
+        if (!pdfVolumes) stats.append(node('span', '每卷生成后即可单独保存'))
+      }
+    }
     if (withHtml && reusedVolumes) stats.append(node('span', `复用 HTML ${reusedVolumes} 卷`))
     if (reusedPdfs) stats.append(node('span', `复用 PDF ${reusedPdfs} 卷`))
   }
@@ -1071,7 +1083,7 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
   item.append(section)
 }
 
-function jobItem(job: Job, includeDownloads = true) {
+function jobItem(job: Job) {
   const item = node('article', undefined, 'job')
   item.dataset.group = jobGroup(job)
   const title = node('div', undefined, 'job-title')
@@ -1159,7 +1171,7 @@ function jobItem(job: Job, includeDownloads = true) {
   })
   menu.append(more, remove)
   actions.append(inspect, menu)
-  if (includeDownloads && job.artifacts.length) appendDownloads(item, job)
+  if (job.artifacts.length) appendDownloads(item, job)
   if (job.createdAt) {
     const date = new Date(job.createdAt)
     const created = node('time', date.toLocaleString('zh-CN', {
@@ -1197,7 +1209,7 @@ function renderJobCards(jobs: Job[]) {
   // 进度轮询会重绘卡片，按任务 ID 恢复菜单和键盘焦点。
   const previous = openJobMenu() ?? list.querySelector<HTMLDetailsElement>('.job-menu:focus-within')
   const focus = previous?.contains(document.activeElement) ? document.activeElement.localName : ''
-  list.replaceChildren(...jobs.map(job => jobItem(job, view === 'jobs')))
+  list.replaceChildren(...jobs.map(job => jobItem(job)))
   if (previous) {
     const menu = [...list.querySelectorAll<HTMLDetailsElement>('.job-menu')].find(item => item.dataset.jobId === previous.dataset.jobId)
     if (menu) {
@@ -1863,16 +1875,22 @@ function appendDownloads(item: HTMLElement, job: Job) {
     const filename = `${name}${others}-全部分卷-${stamp}.zip`
     item.append(download({ id: 'all', filename }, '保存全部'))
   }
+  const artifacts = [...job.artifacts].sort((a, b) => fileOrder.compare(a.id, b.id))
+  // 导出期间将最新可用的 PDF 留在折叠区外。保存仍按文件 ID 查找已发布的成品。
+  const latest = job.status === 'running' && count > 1
+    ? artifacts.find(file => file.id === job.exportProgress?.latestPdfId) ?? artifacts.filter(isPdf).at(-1)
+    : undefined
+  if (latest) item.append(download(latest, '保存 PDF'))
   function appendFiles(container: HTMLElement) {
-    const artifacts = [...job.artifacts].sort((a, b) => fileOrder.compare(a.id, b.id))
     for (const artifact of artifacts) {
+      if (artifact === latest) continue
       const label = isPdf(artifact) ? '保存 PDF' : isMarkdown(artifact) ? '保存纯文本' : '保存 HTML'
       container.append(download(artifact, label))
     }
   }
-  if (count <= 4) return appendFiles(item)
+  if (count <= 4 && !(latest && view === 'config')) return appendFiles(item)
   const details = node('details', undefined, 'download-list')
-  details.append(node('summary', `分别保存（${count} 个文件）`))
+  details.append(node('summary', latest ? `其他已生成文件（${count - 1} 个）` : `分别保存（${count} 个文件）`))
   details.open = expandedDownloads.has(job.id)
   if (details.open) appendFiles(details)
   details.addEventListener('toggle', () => {

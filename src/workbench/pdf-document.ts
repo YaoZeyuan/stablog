@@ -2,7 +2,8 @@ import { createWriteStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import {
-  PDFDocument, PDFHexString, PDFName, PDFWriter, rgb, StandardFonts, type PDFRef,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString, PDFWriter, rgb, StandardFonts, type PDFPage,
+  appendBezierCurve, closePath, concatTransformationMatrix, fill, lineTo, moveTo, popGraphicsState, pushGraphicsState, setFillingColor,
 } from 'pdf-lib'
 
 type DateEntry = { label: string; firstPage: number; children: Map<string, DateEntry> }
@@ -55,17 +56,56 @@ export function addDateBookmarks(pdf: PDFDocument, dates: string[]) {
   pdf.catalog.set(PDFName.of('PageMode'), PDFName.of('UseOutlines'))
 }
 
-export async function numberPages(document: PDFDocument) {
+export const folioMarker = 'https://archive.invalid/folio'
+
+// 跨页时图片避断和字体取整会改变互动栏的位置。用 Chromium 实际输出的链接矩形定位，
+// 取出坐标后移除占位链接，保留微博正文里的正常链接。
+function folioPosition(page: PDFPage) {
+  const annotations = page.node.Annots()
+  for (let i = (annotations?.size() ?? 0) - 1; i >= 0; i--) {
+    const annotation = annotations.lookup(i, PDFDict)
+    const action = annotation.lookupMaybe(PDFName.of('A'), PDFDict)
+    if (action?.lookupMaybe(PDFName.of('URI'), PDFString, PDFHexString)?.decodeText() !== folioMarker) continue
+    const { x, y, width } = annotation.lookup(PDFName.of('Rect'), PDFArray).asRectangle()
+    const ref = annotations.get(i)
+    annotations.remove(i)
+    if (ref instanceof PDFRef) page.doc.context.delete(ref)
+    return { right: x + width, y }
+  }
+  return { right: page.getWidth() - 27 * 72 / 96, y: 14 }
+}
+
+// PDF 纸张仍为矩形。在页边留白画浅灰色圆角，不缩小正文，也不裁切通栏转发和配图。
+// 每卷纸张等宽，复用同一组绘图指令，避免在大卷里为每一页分配四条曲线。
+function roundedEdge(width: number) {
+  const r = 20 * 72 / 96
+  const inset = 0.447715 // 用三次贝塞尔曲线近似四分之一圆
+  const corner = (x: number, dx: number) => [
+    moveTo(x, 0), lineTo(x + dx, 0),
+    appendBezierCurve(x + dx * inset, 0, x, r * inset, x, r), closePath(),
+  ]
+  return [setFillingColor(rgb(232 / 255, 234 / 255, 237 / 255)), ...corner(0, r), ...corner(width, -r), fill()]
+}
+
+export async function finishPages(document: PDFDocument, posts: { pages: number }[]) {
   const font = await document.embedFont(StandardFonts.Helvetica)
-  // 与 archive-pdf.css 的正文右边距对齐，将 CSS 像素换算为 PDF 点。
-  const rightMargin = 27 * 72 / 96
+  // 与 archive-pdf.css 互动栏的字号和颜色一致，将 CSS 像素换算为 PDF 点。
+  const size = 17 * 72 / 96
+  const color = rgb(104 / 255, 111 / 255, 108 / 255)
   const pages = document.getPages()
   for (const [index, page] of pages.entries()) {
     const label = String(index + 1).padStart(2, '0') + ' / ' + pages.length
-    page.drawText(label, {
-      font, size: 9, color: rgb(100 / 255, 128 / 255, 117 / 255),
-      x: page.getWidth() - rightMargin - font.widthOfTextAtSize(label, 9), y: 14,
-    })
+    const { right, y } = folioPosition(page)
+    page.drawText(label, { font, size, color, x: right - font.widthOfTextAtSize(label, size), y })
+  }
+  // 每条微博只在开头和结尾画角，长微博的中间页保持连续。
+  const edge = roundedEdge(pages[0].getWidth())
+  let start = 0
+  for (const post of posts) {
+    const first = pages[start]
+    first.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, -1, 0, first.getHeight()), ...edge, popGraphicsState())
+    start += post.pages
+    pages[start - 1].pushOperators(pushGraphicsState(), ...edge, popGraphicsState())
   }
 }
 

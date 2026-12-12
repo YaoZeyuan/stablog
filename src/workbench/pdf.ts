@@ -7,6 +7,7 @@ import type { HtmlVolume } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import { imageElements } from '../library/archive-image-markup.js'
 import { sanitizePreviewBody } from './archive-preview.js'
+import { folioMarker } from './pdf-document.js'
 import { launchPdfBrowser } from './system-browser.js'
 
 const pageWidth = 642
@@ -167,7 +168,7 @@ async function* cardBatches(directory: string, skip: number, order: BackupTaskCo
 }
 
 async function layout(page: Page, title: string) {
-  return page.evaluate(async ({ title, width, maxHeight }) => {
+  return page.evaluate(async ({ title, width, maxHeight, marker }) => {
     document.title = title
     const cards = Array.from(document.querySelectorAll<HTMLElement>('.container > [data-post-id]'))
     for (const image of document.images) image.loading = 'eager'
@@ -188,6 +189,13 @@ async function layout(page: Page, title: string) {
     // 只要原博、转发或转发链中有长图或未知尺寸，本条的所有图集都保持单列。
     // 否则奇数张时首图通栏，余图成对等高。行内配图始终留在原来的转发文字下。
     for (const card of cards) {
+      const stats = card.querySelector('.card-main > footer.m-ctrl-box')
+      if (stats) {
+        const folio = document.createElement('a')
+        folio.className = 'print-folio'
+        folio.href = marker
+        stats.append(folio)
+      }
       const photos = card.querySelectorAll<HTMLImageElement>('.weibo-main img:not(.wb-emoticon, .icon-link)')
       if (card.querySelector('.weibo-main .archive-image-unavailable') || Array.from(photos).some(image =>
         !image.naturalWidth || !image.naturalHeight || image.naturalHeight > image.naturalWidth * 2)) continue
@@ -206,16 +214,16 @@ async function layout(page: Page, title: string) {
     }
     await document.fonts.ready
 
-    // 续页也为页眉、页脚留白。Chromium 对物理尺寸做舍入，额外留几个像素避免多出空白页。
-    const top = 20, bottom = 46
+    // 普通页的页码已在互动栏内。超长微博在结束前的各页另留页码空间。
+    const top = 20, bottom = 6, continuationBottom = 38
     const heights = cards.map(card => Math.ceil((card.getBoundingClientRect().height + top + bottom + 4) / 4) * 4)
     const rules = document.createElement('style')
     rules.textContent = heights.map((height, index) =>
-      `@page post${index} {size:${width}px ${Math.min(height, maxHeight)}px; margin:${top}px 0 ${bottom}px}`).join('\n')
+      `@page post${index} {size:${width}px ${Math.min(height, maxHeight)}px; margin:${top}px 0 ${height > maxHeight ? continuationBottom : bottom}px}`).join('\n')
     document.head.append(rules)
     cards.forEach((card, index) => { card.style.page = 'post' + index })
     return heights.map(height => height > maxHeight)
-  }, { title, width: pageWidth, maxHeight: maxPageHeight })
+  }, { title, width: pageWidth, maxHeight: maxPageHeight, marker: folioMarker })
 }
 
 // 在同一份已排版的 DOM 内隔离超长微博。图片避断和字体取整会改变分页，页数以实际 PDF 为准。
@@ -260,6 +268,7 @@ async function* printBatch(page: Page, title: string, cards: PrintCard[], signal
 
 export class PdfExporter {
   private browser?: Browser
+  private css?: string
   private readonly signal?: AbortSignal
 
   constructor(signal?: AbortSignal) {
@@ -291,7 +300,8 @@ export class PdfExporter {
       serviceWorkers: 'block', offline: true, javaScriptEnabled: false,
     })
     try {
-      const css = await Promise.all(styles.map(name => readFile(new URL('../public/css/' + name + '.css', import.meta.url), 'utf8')))
+      // 多卷共用首次排版时的样式，避免长时间导出中更新应用导致前后版式不同。
+      this.css ??= (await Promise.all(styles.map(name => readFile(new URL('../public/css/' + name + '.css', import.meta.url), 'utf8')))).join('\n')
       let markup = ''
       // 用隔离的虚拟站点加载已经写入本卷的图片，不访问网络、登录会话或任意本地路径。
       await context.route('**/*', async route => {
@@ -315,7 +325,7 @@ export class PdfExporter {
       let processed = 0
       for await (const batch of cardBatches(directory, skip, order, this.signal)) {
         this.signal?.throwIfAborted()
-        markup = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css.join('\n')}</style></head>` +
+        markup = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${this.css}</style></head>` +
           `<body id="archive-preview"><div class="container">${batch.map(card => card.html).join('')}</div></body></html>`
         await page.goto(printUrl, { waitUntil: 'load' })
         markup = ''

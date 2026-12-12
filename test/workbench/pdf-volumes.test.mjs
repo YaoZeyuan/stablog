@@ -73,6 +73,8 @@ test('年界、条数、按文件长度恢复都以微博为单位，损坏的�
   const { make, published } = await setup(t, { byYear: true, maxPosts: 2 })
   const volumes = make()
   await volumes.append(await batch([['2024-12-31', 2], ['2025-01-01'], ['2025-01-01'], ['2025-01-01']]))
+  assert.equal(published.length, 2, '跨年和达到条数上限的分卷须在整本书完成前发布')
+  assert.equal(volumes.currentPart.posts, 1)
   const files = await volumes.flush()
   assert.equal(published.length, 3)
   assert.ok(files.every((file, index) => file.filename.includes(`山水手记(123)-微博整理-第00${index + 1}卷(共003卷)`)))
@@ -94,6 +96,8 @@ test('成品计入书签、页码和结构开销，单日过大允许拆分，�
   const { make, published } = await setup(t, { maxBytes: 26000 })
   const volumes = make()
   await volumes.append(await batch(Array.from({ length: 5 }, () => ['2025-10-01', 1, 10000])))
+  assert.ok(published.length > 0, '达到体积上限后立即发布，不能等到 flush')
+  assert.ok((await stat(published[0].archivePath)).size > 0)
   await volumes.append(await batch([['2025-10-02', 2, 22000]]))
   await volumes.flush()
   let count = 0

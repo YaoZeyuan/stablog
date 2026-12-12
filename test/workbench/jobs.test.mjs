@@ -713,7 +713,7 @@ test('多账号与详情共用一个抓取名额，抓取和导出可同时运�
   f.pages(async (_query, { signal }, uid) => {
     requests.push(uid)
     if (uid === '123') return response([post('1'), { ...post('2'), isLongText: true }])
-    if (uid === '456') return response([{ ...post('3'), user: { id: uid }, page_info: { type: 'article' } }])
+    if (uid === '456') return response([{ ...post('3'), user: { id: uid }, page_info: { type: 'article', object_id: '1022:2309404080000000000001' } }])
     await (uid === '777' ? fetchB : fetchC).block(signal)
     return response([])
   })

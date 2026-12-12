@@ -12,10 +12,11 @@ const schema = await readFile(new URL('../../dist/command/init.sql', import.meta
 const uid = '123'
 const empty = { total: 0, completed: 0, failed: 0 }
 const article = { title: '长文章', content: '文章内容' }
-const original = { id: '801', user: { id: '456' }, isLongText: true, text: '原文摘要', page_info: { type: 'article' } }
+const articlePage = { type: 'article', object_id: '1022:2309404080000000000001' }
+const original = { id: '801', user: { id: '456' }, isLongText: true, text: '原文摘要', page_info: articlePage }
 const repost = {
   id: '9007199254740993', user: { id: uid }, text: '转发摘要 ...<span class="expand">展开</span>',
-  page_info: { type: 'article' }, article, retweeted_status: original,
+  page_info: { type: 'article', object_id: '1022:2309404080000000000002' }, article, retweeted_status: original,
 }
 
 async function setup(db) {
@@ -55,7 +56,7 @@ test('升级旧档案会清除各任务的站外文章误报，保留原文、�
   const blog = { type: 'article', object_id: '1017:abcdef' }
   const share = { id: '1', user: { id: uid }, text: '分享', page_info: blog }
   const mixed = { ...share, id: '2', isLongText: true,
-    retweeted_status: { ...original, isLongText: false, page_info: { type: 'article', object_id: '1022:2309404080000000000001' } } }
+    retweeted_status: { ...original, isLongText: false } }
   const posts = [share, mixed, { ...share, id: '3' }]
   await db('total_mblog').insert(posts.map(post => ({
     account_uid: uid, id: post.id, post_publish_at: 1, raw_json: JSON.stringify(post),
@@ -63,7 +64,7 @@ test('升级旧档案会清除各任务的站外文章误报，保留原文、�
   await db('pending_detail').insert(posts.map(post => ({ account_uid: uid, post_id: post.id })))
   // 模拟两个历史任务将前两条的分享卡视为文章。第三条只导入过 JSON。
   for (const post of [share, mixed]) {
-    const legacy = { ...post, page_info: { type: 'article' } }
+    const legacy = { ...post, page_info: repost.page_info }
     await recordDetails(db, 'first', uid, legacy)
     await registerDetails(db, 'retry', uid, [legacy])
   }
@@ -84,6 +85,53 @@ test('升级旧档案会清除各任务的站外文章误报，保留原文、�
   await registerDetails(db, 'retry', uid, posts)
   assert.equal((await detailProgress(db, 'retry')).get(uid).article.total, 1)
   assert.deepEqual(await db.raw('PRAGMA foreign_key_check'), [])
+})
+
+test('升级 v1 队列时清除转发中的果壳 wbcanvas 误报，保留同层长文和微博文章', async t => {
+  const db = createDatabase(':memory:')
+  t.after(() => db.destroy())
+  await setup(db)
+  await db.raw('PRAGMA user_version = 1')
+  const guokrId = '2309774000000000000001'
+  const weiboId = '2309634000000000000002'
+  const share = (id, page_id, page_url, long_url, isLongText = false) => ({
+    id, user: { id: uid }, text: '转发微博',
+    url_struct: [{ page_id, long_url, actionlog: { oid: '1022:' + page_id } }],
+    retweeted_status: {
+      ...original, id: '80' + id, isLongText,
+      page_info: { type: 'article', page_id, object_id: '1022:' + page_id, page_url },
+    },
+  })
+  const canvas = 'sinaweibo://wbcanvas?object_id=1022:' + guokrId
+  const articleUrl = 'https://weibo.com/ttarticle/x/m/show#/id=' + weiboId
+  const posts = [
+    share('1', guokrId, canvas, 'https://www.guokr.com/article/123456/'),
+    share('2', guokrId, canvas, 'https://www.guokr.com/article/123456/', true),
+    // 微博文章也可能附有同一 page_id 的站外来源链接。
+    share('3', weiboId, 'sinaweibo://articlebrowser?object_id=1022:' + weiboId + '&url=' +
+      encodeURIComponent(articleUrl), 'https://mp.weixin.qq.com/s/example'),
+  ]
+  await db('total_mblog').insert(posts.map(post => ({
+    account_uid: uid, id: post.id, post_publish_at: 1, raw_json: JSON.stringify(post),
+  })))
+  await db('pending_detail').insert(posts.map(post => ({ account_uid: uid, post_id: post.id })))
+  for (const { id, user, retweeted_status } of posts) {
+    await recordDetails(db, 'first', uid, {
+      id, user, retweeted_status: { ...retweeted_status, page_info: articlePage },
+    })
+  }
+  assert.equal((await detailProgress(db, 'first')).get(uid).article.failed, 3)
+  const failed = { total: 1, completed: 0, failed: 1 }
+  for (let i = 0; i < 2; i++) {
+    await prepareArchiveSchema(db, schema)
+    assert.ok((await db.raw('PRAGMA user_version'))[0].user_version > 1)
+    assert.deepEqual(await db('pending_detail').orderBy('post_id').pluck('post_id'), ['2', '3'])
+    assert.deepEqual(await db('backup_detail').orderBy('post_id').select('post_id', 'depth', 'long_text', 'article'), [
+      { post_id: '2', depth: 1, long_text: 'failed', article: null },
+      { post_id: '3', depth: 1, long_text: null, article: 'failed' },
+    ])
+    assert.deepEqual((await detailProgress(db, 'first')).get(uid), { longText: failed, article: failed, pendingPosts: 2 })
+  }
 })
 
 test('转发和原文分别计数，暂停和重试保留原任务的部分失败结果', async t => {
