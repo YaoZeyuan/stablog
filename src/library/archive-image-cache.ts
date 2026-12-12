@@ -56,7 +56,7 @@ async function writeCachedImage(url: URL, signal: AbortSignal) {
       } catch (error) {
         signal.throwIfAborted()
         const { default: logger } = require('./logger') as typeof import('./logger')
-        logger.warn(`图片下载失败（${url.hostname}）。${(error as Error).message}`)
+        logger.warn(`图片下载失败（${url.href}）`, error)
         return undefined
       }
       await writeFile(temporary, content, { flag: 'wx' })

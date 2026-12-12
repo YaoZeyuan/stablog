@@ -45,18 +45,18 @@
   },
   "dependencies": {
     "archiver": "^3.0.0",
-    "axios": "^1.7.7",
     "better-sqlite3": "13.2.0",
     "dayjs": "^1.11.13",
     "json5": "^2.1.0",
     "knex": "^2.2.0",
     "lodash": "^4.17.5",
+    "marked": "18.0.0",
     "parse5": "7.3.0",
     "playwright": "1.61.1",
-    "query-string": "^6.4.2",
     "react": "^16.7.0",
     "react-dom": "^16.7.0",
-    "shelljs": "^0.8.5"
+    "shelljs": "^0.8.5",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.0",

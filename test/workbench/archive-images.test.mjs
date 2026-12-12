@@ -83,7 +83,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const user = { id: '42', screen_name: '合成账号', avatar_hd: avatarUrl }
   const missingAvatar = { ...user, avatar_hd: missingAvatarUrl }
   const defaultAvatar = { ...user, avatar_hd: defaultAvatarUrl }
-  const timestamp = 1735732800
+  const timestamp = Date.parse('2025-01-01T00:00:00+08:00') / 1000
   const text = `<a href="${avatarUrl.replace('&', '&amp;')}">查看原图</a>
     <img class="fixture-emoji" alt="合成表情" data-src="//h5.sinaimg.cn/stablog-emoji.png">
     <img class="fixture-responsive" srcset="${responsiveUrl} 1x, ${responsiveUrl}?large 2x">
@@ -151,4 +151,35 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   for (const name of [...stylesheets, 'html/index.html', 'font/iconfont.ttf', 'image/sprite.svg']) {
     assert.ok(files.has(name), `ZIP entry is missing for ${name}`)
   }
+
+  await t.test('Beijing midnight separates archive days, titles, navigation and volumes on a US host', async t => {
+    const originalZone = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    t.after(() => {
+      if (originalZone === undefined) delete process.env.TZ
+      else process.env.TZ = originalZone
+    })
+    const previous = { id: '4199', user, text: '跨年前一秒', created_timestamp_at: timestamp - 1 }
+    await knex('total_mblog').insert({
+      id: previous.id, author_uid: user.id, post_publish_at: timestamp - 1, raw_json: JSON.stringify(previous),
+    })
+    const config = {
+      configList: [{ uid: user.id }], imageQuilty: 'none', postAtOrderBy: 'asc',
+      outputStartAtMs: (timestamp - 1) * 1000, outputEndAtMs: timestamp * 1000, volumeSplitBy: 'single',
+    }
+    const [archive] = await renderHtml({ jobId: 'midnight', config })
+    assert.equal(archive.filename, '合成账号-微博整理-(2024-12-31~2025-01-01).zip')
+    const days = readZipEntries(await readFile(archive.archivePath))
+    const before = days.get('html/2024-12-31.html').toString('utf8')
+    const after = days.get('html/2025-01-01.html').toString('utf8')
+    assert.ok(before.includes('href="./2025-01-01.html">下一页'))
+    assert.ok(after.includes('href="./2024-12-31.html">上一页'))
+    assert.ok(after.includes('<title>2025-01-01</title>'))
+    assert.ok(after.includes('<span class="time">2025-01-01</span>'))
+    assert.equal(before.includes('跨年前一秒'), true)
+    assert.equal(after.includes('跨年前一秒'), false)
+    const volumes = await renderHtml({ jobId: 'midnight-by-year', config: { ...config, volumeSplitBy: 'year' } })
+    assert.equal(volumes.length, 2)
+    assert.ok(volumes[1].filename.endsWith('(2025-01-01~2025-01-01).zip'))
+  })
 })

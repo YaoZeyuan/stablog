@@ -1,22 +1,9 @@
-import type { AxiosRequestConfig } from 'axios'
-
 export function isWeiboImageUrl(url: URL) {
   return ['https:', 'http:'].includes(url.protocol) && !url.port && !url.username && !url.password
     && /(^|\.)(sinaimg|sinajs)\.cn$/i.test(url.hostname)
 }
 
 class Http {
-  private static workbenchTransport?: (url: string, config: AxiosRequestConfig) => Promise<any>
-
-  static setWorkbenchTransport(transport: (url: string, config: AxiosRequestConfig) => Promise<any>) {
-    Http.workbenchTransport = transport
-  }
-
-  static async get(url: string, config: AxiosRequestConfig = {}) {
-    if (!Http.workbenchTransport) throw new Error('稳部落网络服务尚未启动')
-    return Http.workbenchTransport(url, config)
-  }
-
   static async downloadImg(url: URL, signal?: AbortSignal): Promise<Buffer> {
     const timeout = AbortSignal.timeout(15000)
     const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout

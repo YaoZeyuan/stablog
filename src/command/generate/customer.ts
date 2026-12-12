@@ -3,17 +3,16 @@ import { TypeMblog, TypeWeiboListByDay } from '../../type/namespace/weibo'
 import TypeTaskConfig from '../../type/namespace/task_config'
 import MMblog from '../../model/mblog'
 import MMblogUser from '../../model/mblog_user'
-import DATE_FORMAT from '../../constant/date_format'
+import { weiboDay, weiboDayStart } from '../../library/weibo-date'
 import WeiboView from '../../view/weibo'
 import BaseView from '../../view/base'
 import StringUtil from '../../library/util/string'
 import fs from 'fs'
 import path from 'path'
 import { createHash } from 'node:crypto'
-import dayjs from 'dayjs'
 
 const MaxPostsPerVolume = 5000
-const HtmlArchiveVersion = 2
+const HtmlArchiveVersion = 3
 
 type HtmlVolume = {
   authorUid: string
@@ -52,7 +51,7 @@ export class GenerateCustomer extends Base {
       const posts = await MMblog.asyncGetMblogList(
         uid,
         config.outputStartAtMs / 1000,
-        config.outputEndAtMs / 1000,
+        (config.outputEndAtMs ?? Date.now()) / 1000,
         config.isOnlyOriginal ? [0] : [0, 1],
         config.isOnlyArticle ? [1] : [0, 1]
       )
@@ -61,8 +60,8 @@ export class GenerateCustomer extends Base {
 
       for (const [index, days] of volumes.entries()) {
         this.signal?.throwIfAborted()
-        const firstDay = dayjs.unix(days[0].postStartAt).format(DATE_FORMAT.DISPLAY_BY_DAY)
-        const lastDay = dayjs.unix(days[days.length - 1].postEndAt).format(DATE_FORMAT.DISPLAY_BY_DAY)
+        const firstDay = days[0].title
+        const lastDay = days[days.length - 1].title
         const volumeLabel = volumes.length > 1 ? `第${index + 1}/${volumes.length}卷-` : ''
         const title = StringUtil.encodeFilename(`${userInfo.screen_name}-微博整理-${volumeLabel}(${firstDay}~${lastDay})`)
         const digest = createHash('sha256').update(JSON.stringify([HtmlArchiveVersion, title, this.imageQuilty]))
@@ -81,14 +80,13 @@ export class GenerateCustomer extends Base {
 
     for (const post of posts) {
       const timestamp = post.created_timestamp_at ?? 0
-      const date = dayjs.unix(timestamp)
-      const title = date.format(DATE_FORMAT.DATABASE_BY_DAY)
+      const title = weiboDay(timestamp)
       let day = daysByTitle.get(title)
       if (!day) {
         day = {
           title,
           splitByStr: title,
-          dayStartAt: date.startOf(DATE_FORMAT.UNIT.DAY).unix(),
+          dayStartAt: weiboDayStart(title),
           postStartAt: timestamp,
           postEndAt: timestamp,
           weiboList: [],
@@ -103,7 +101,6 @@ export class GenerateCustomer extends Base {
     const days = [...daysByTitle.values()].sort((a, b) => a.postStartAt - b.postStartAt)
     const splitLength = config.volumeSplitBy === 'count' ? config.volumeSplitCount : MaxPostsPerVolume
     const maxPosts = Math.min(MaxPostsPerVolume, splitLength)
-    const periodFormat = config.volumeSplitBy === 'year' ? 'YYYY' : config.volumeSplitBy === 'month' ? 'YYYY-MM' : null
     const volumes: TypeWeiboListByDay[][] = []
     let currentDays: TypeWeiboListByDay[] = []
     let currentPostCount = 0
@@ -113,7 +110,8 @@ export class GenerateCustomer extends Base {
       if (config.postAtOrderBy === 'desc') {
         day.weiboList.reverse()
       }
-      const period = periodFormat ? dayjs.unix(day.dayStartAt).format(periodFormat) : undefined
+      const period = config.volumeSplitBy === 'year' ? day.title.slice(0, 4)
+        : config.volumeSplitBy === 'month' ? day.title.slice(0, 7) : undefined
       if (currentDays.length && (currentPostCount + day.weiboList.length > maxPosts || period !== currentPeriod)) {
         volumes.push(currentDays)
         currentDays = []

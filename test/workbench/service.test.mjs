@@ -10,7 +10,12 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const temp = resolve('tmp')
   await mkdir(temp, { recursive: true })
   const dataDir = await mkdtemp(join(temp, 'stablog-service-'))
-  const service = new WorkbenchService(dataDir)
+  const diagnoses = []
+  const service = new WorkbenchService(dataDir, undefined, async (jobId, prompt, signal) => {
+    signal.throwIfAborted()
+    diagnoses.push({ jobId, prompt })
+    return '诊断结果：本地导出成功'
+  })
   t.after(async () => {
     await service.dispose()
     await rm(dataDir, { recursive: true, force: true })
@@ -71,6 +76,25 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   assert.equal(content.readUInt32LE(0), 0x04034b50)
   assert.ok(content.includes(Buffer.from('index.html')))
 
+  const diagnostic = `/api/diagnostics/${id}`
+  const post = { method: 'POST' }
+  assert.equal((await fetchApi(diagnostic + '/analyze', post)).status, 403)
+  assert.equal(diagnoses.length, 0)
+  assert.equal((await fetchApi('/api/developer', { ...post, body: '{"enabled":"false"}' })).status, 400)
+  const enabled = await fetchApi('/api/developer', { ...post, body: '{"enabled":true}' })
+  assert.deepEqual(await enabled.json(), { enabled: true })
+  assert.equal((await fetchApi('/api/log?jobId=../', {})).status, 400)
+  const log = await (await fetchApi('/api/log?jobId=' + id)).json()
+  assert.equal(log.folder, join(dataDir, 'diagnostics', id))
+  assert.match(log.text, /html_log/)
+  assert.match(log.text, /volume_saved/)
+  const result = await fetchApi(diagnostic + '/analyze', post)
+  assert.deepEqual(await result.json(), { text: '诊断结果：本地导出成功' })
+  assert.equal(diagnoses.length, 1)
+  assert.equal(diagnoses[0].jobId, id)
+  assert.ok(diagnoses[0].prompt.includes(user.screen_name))
+  assert.ok(diagnoses[0].prompt.includes(artifact.filename))
+
   await service.stop()
   await assert.rejects(fetch(address))
   await service.start()
@@ -81,4 +105,10 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   const restored = state.jobs.find(candidate => candidate.id === id)
   assert.equal(restored?.status, 'complete')
   assert.equal(restored.targets[0].screenName, user.screen_name)
+  const previous = await (await fetch(new URL('/api/log?jobId=' + id, restarted), {
+    headers: { 'x-stablog-session': restarted.hash.slice(1) },
+  })).json()
+  assert.equal(previous.developer, true)
+  assert.equal(previous.analysis, '诊断结果：本地导出成功')
+  assert.equal(previous.writeFailure, '')
 })

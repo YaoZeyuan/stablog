@@ -6,30 +6,38 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import databaseModule from '../../dist/library/knex.js'
 import { createJobs } from '../../dist/workbench/jobs.js'
+import { dailyReport } from '../../dist/workbench/range-scan.js'
 
 const { createDatabase } = databaseModule
 const schemaSql = await readFile(new URL('../../dist/command/init.sql', import.meta.url), 'utf8')
-const config = { configList: [{ uid: '123' }], fetchEndAtPageNo: 3 }
+const config = { configList: [{ uid: '123' }], fetchStartDate: '2024-02-29', fetchEndDate: '2024-02-29' }
 
-function post(id) {
-  return { id, mid: id, user: { id: '123' } }
+const midnight = Date.parse('2024-02-29T00:00:00+08:00') / 1000
+function post(id, at = midnight) {
+  return { id, mid: id, user: { id: '123' }, created_timestamp_at: at }
 }
 
+function response(posts, total = posts.length) {
+  return { posts, total }
+}
+
+const firstPage = Array.from({ length: 50 }, (_, index) => post(String(index + 1)))
+
 function row(record) {
-  return { id: record.id, author_uid: record.user.id, raw_json: JSON.stringify(record), complete: true }
+  return { id: record.id, author_uid: record.user.id, post_publish_at: record.created_timestamp_at, raw_json: JSON.stringify(record), complete: true }
 }
 
 function problem(code) {
   return Object.assign(new Error('微博请求不可用'), { code })
 }
 
-async function state(jobs, expected) {
+async function state(jobs, expected, id) {
   for (let attempt = 0; attempt < 200; attempt++) {
-    const result = (await jobs.list())[0]
+    const result = (await jobs.list()).find(job => !id || job.id === id)
     if (result?.status === expected) return result
     await delay(10)
   }
-  const latest = (await jobs.list())[0]
+  const latest = (await jobs.list()).find(job => !id || job.id === id)
   assert.equal(latest?.status, expected, latest?.error)
 }
 
@@ -39,8 +47,8 @@ async function fixture(t) {
   let db
   let jobs
   let identity = { state: 'authenticated', uid: '888' }
-  let fetchPage = async () => []
-  let prepare = async posts => ({ rows: posts.map(row), failures: [] })
+  let fetchPage = async () => response([])
+  let fetchDetail = async post => row(post)
 
   const close = async () => {
     await jobs?.shutdown()
@@ -58,12 +66,12 @@ async function fixture(t) {
       await close()
       db = createDatabase(path)
       jobs = await createJobs({
-        knex: db, schemaSql, pageDelay: 0,
-        auth: { status: () => identity, check: async () => identity, csrfToken: () => '' },
+        knex: db, schemaSql, requestIntervalMs: 0,
+        auth: { status: () => identity, check: async () => identity, requireLogin: () => { identity = { state: 'login_required' } } },
         createFetcher: () => ({
-          fetchWorkbenchUser: async uid => ({ user: { author_uid: uid, raw_json: '{}' }, totalPages: 3 }),
-          fetchWorkbenchPage: async (_uid, page, options) => fetchPage(page, options),
-          prepareWorkbenchPage: async (_uid, posts) => prepare(posts),
+          fetchWorkbenchUser: async uid => ({ user: { author_uid: uid, raw_json: '{}' } }),
+          fetchWorkbenchPage: async (uid, query, options) => fetchPage(query, options, uid),
+          fetchDetail: async (_uid, post) => fetchDetail(post),
         }),
         renderHtml: async ({ onVolumePublished }) => {
           const artifact = { id: '123-1', filename: '微博归档.zip', archivePath: join(dir, 'for-test.zip') }
@@ -74,80 +82,374 @@ async function fixture(t) {
       return jobs
     },
     pages(fn) { fetchPage = fn },
-    prepare(fn) { prepare = fn },
+    details(fn) { fetchDetail = fn },
     identity(next) { identity = next },
     db() { return db },
   }
 }
 
-test('恢复时重新定位移动过的分页，保存夹在锚点之后的微博', async t => {
+test('按北京时间查询，补入两条旧记录间的遗漏项并保留完整长文', async t => {
   const f = await fixture(t)
-  f.pages(async page => {
-    if (page === 1) return [post('10'), post('09')]
+  const jobs = await f.open()
+  const original = { ...post('9007199254740992'), text: '完整长文' }
+  const end = post('3', midnight + 86399)
+  const missing = post('9007199254740993')
+  const calls = []
+  f.pages(query => {
+    calls.push(query)
+    return response([post(original.id), missing, end])
+  })
+  await f.db()('total_mblog').insert([original, end].map(record => {
+    const { complete, ...saved } = row(record)
+    return saved
+  }))
+  for (const added of [1, 0]) {
+    const { id } = await jobs.create(config)
+    const result = await state(jobs, 'complete', id)
+    assert.equal(result.targets[0].addedPosts, added)
+    assert.equal(result.targets[0].verifiedPosts, 3)
+    assert.equal(result.artifacts[0].filename, '微博归档.zip')
+  }
+  assert.deepEqual(calls, Array(2).fill({ page: 1, startAt: midnight, endAt: midnight + 86399 }))
+  const posts = await f.db()('total_mblog').orderBy('id')
+  assert.deepEqual(posts.map(p => p.id), ['3', original.id, missing.id])
+  assert.equal(JSON.parse(posts[1].raw_json).text, '完整长文')
+  assert.deepEqual(await f.db()('backup_seen'), [])
+})
+
+test('数量相同仍核对每个 ID，保留未返回的本地微博', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  for (const ids of [['1', '3'], ['1', '2']]) {
+    f.pages(() => response(ids.map(id => post(id))))
+    const { id } = await jobs.create(config)
+    const result = await state(jobs, 'complete', id)
+    assert.equal(result.targets[0].verifiedPosts, 2)
+  }
+  assert.deepEqual(await f.db()('total_mblog').orderBy('id').pluck('id'), ['1', '2', '3'])
+})
+
+test('总数与唯一 ID 不符时只重扫异常日期，跨年正常段和旧数据均保留', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const boundary = Date.parse('2024-01-01T00:00:00+08:00') / 1000
+  const calls = []
+  f.pages(query => {
+    calls.push(query)
+    if (query.endAt < boundary) return response([post('prev', boundary - 1)])
+    return response([post(String(query.page), boundary)], 51)
+  })
+  const { id } = await jobs.create({ ...config, fetchStartDate: '2023-12-31', fetchEndDate: '2024-01-01' })
+  const result = await state(jobs, 'needs_rescan')
+  assert.match(result.error, /51.*2 个/)
+  assert.equal(result.targets[0].pendingRanges, 1)
+  assert.equal(result.targets[0].verifiedPosts, 1)
+  assert.equal(result.targets[0].rangeStart, '2024-01-01')
+  assert.equal(calls.length, 3)
+  f.pages(query => {
+    calls.push(query)
+    return response([post('1', boundary), post('2', boundary)])
+  })
+  await jobs.resume(id)
+  const finished = await state(jobs, 'complete')
+  assert.equal(finished.targets[0].verifiedPosts, 3)
+  assert.equal(finished.targets[0].pendingRanges, 0)
+  assert.equal(calls.length, 4)
+  assert.deepEqual(calls.at(-1), { startAt: boundary, endAt: boundary + 86399, page: 1 })
+})
+
+test('跨页重复、总数变化、越界微博和其他账号都不能误报已核对', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  for (const last of [
+    response([post('50')], 51),
+    response([], 49),
+    response([post('early', midnight - 1)], 51),
+    response([{ ...post('other'), user: { id: '999' } }], 51),
+  ]) {
+    f.pages(({ page }) => page === 1 ? response(firstPage, 51) : last)
+    const { id } = await jobs.create(config)
+    const result = await state(jobs, 'needs_rescan', id)
+    assert.equal(result.targets[0].verifiedPosts, 0)
+    assert.equal(result.targets[0].pendingRanges, 1)
+  }
+  assert.equal((await f.db()('total_mblog')).length, 50)
+})
+
+test('按数据量拆分月份和周，子区间总数需与首次查询一致', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const startAt = Date.parse('2024-02-01T00:00:00+08:00') / 1000
+  const early = firstPage.map(p => post(p.id, startAt))
+  const calls = []
+  f.pages(query => {
+    calls.push(query)
+    if (query.startAt === startAt && query.endAt >= midnight) return response(early, 51)
+    if (query.startAt === startAt) return response(early)
+    if (query.startAt === midnight) return response([post('51')])
+    return response([])
+  })
+  const dates = { ...config, fetchStartDate: '2024-02-01', fetchEndDate: '2024-03-01' }
+  await jobs.create(dates)
+  const result = await state(jobs, 'complete')
+  assert.equal(calls.length, 8)
+  assert.equal(result.targets[0].verifiedPosts, 51)
+  assert.equal(result.targets[0].addedPosts, 51)
+  assert.equal((await f.db()('backup_seen')).length, 0)
+
+  f.pages(query => query.startAt === startAt && query.endAt >= midnight ? response(early, 51) : response([]))
+  const { id } = await jobs.create(dates)
+  const held = await state(jobs, 'needs_rescan', id)
+  assert.match(held.error, /分段合计 0 条/)
+  assert.equal(held.targets[0].rangeEnd, '2024-02-29')
+})
+
+test('限流后从第 2 页恢复，沿用上次已提交的唯一 ID', async t => {
+  const f = await fixture(t)
+  f.pages(({ page }) => {
+    if (page === 1) return response(firstPage, 51)
     throw problem('WEIBO_RATE_LIMITED')
   })
   let jobs = await f.open()
   const { id } = await jobs.create(config)
   const stopped = await state(jobs, 'waiting_network')
-  assert.equal(stopped.targets[0].lastMid, '09')
+  assert.match(stopped.error, /频率/)
   assert.equal(stopped.targets[0].nextPage, 2)
-
+  assert.equal((await f.db()('backup_seen')).length, 50)
+  assert.deepEqual((await dailyReport(f.db(), id, '123', '2024-02')).days, [
+    { date: '2024-02-29', status: 'pending', observed: 50, expected: 51, localCount: 50 },
+  ])
   jobs = await f.open()
-  f.pages(async page => ({
-    1: [post('11'), post('10')], 2: [post('09'), post('08')], 3: [post('07'), post('06')], 4: [post('05')],
-  })[page] ?? [])
+  f.pages(({ page }) => {
+    assert.equal(page, 2)
+    return response([post('51')], 51)
+  })
   await jobs.resume(id)
   const finished = await state(jobs, 'complete')
-  assert.deepEqual(await f.db()('total_mblog').orderBy('id').pluck('id'), ['05', '06', '07', '08', '09', '10'])
-  assert.equal(finished.artifacts[0].filename, '微博归档.zip')
+  assert.equal(finished.targets[0].verifiedPosts, 51)
+  assert.equal((await f.db()('total_mblog')).length, 51)
+  assert.deepEqual((await dailyReport(f.db(), id, '123', '2024-02')).days, [
+    { date: '2024-02-29', status: 'verified', observed: 51, expected: 51, localCount: 51 },
+  ])
 })
 
-test('写入补抓项失败时同时回滚微博与检查点', async t => {
+test('快速核对按天展示本次唯一数量，不把区间总数或旧档案当成单日接口总数', async t => {
   const f = await fixture(t)
-  f.pages(async () => [post('10')])
-  f.prepare(async posts => ({
-    rows: posts.map(row),
-    failures: [{ author_uid: '123', resource_type: null, mblog_json: '{}' }],
-  }))
   const jobs = await f.open()
-  await jobs.create(config)
+  const prior = post('old', midnight - 1)
+  const { complete, ...saved } = row(prior)
+  await f.db()('total_mblog').insert(saved)
+  const queries = []
+  f.pages(query => {
+    queries.push(query)
+    return response([post('1'), post('2', midnight + 86399), post('3', midnight + 86400)])
+  })
+  const { id } = await jobs.create({ ...config, fetchStartDate: '2024-02-28', fetchEndDate: '2024-03-01' })
+  await state(jobs, 'complete')
+  assert.equal(queries.length, 1)
+  assert.deepEqual((await dailyReport(f.db(), id, '123', '2024-02')).days, [
+    { date: '2024-02-28', status: 'grouped', expected: null, observed: 0, localCount: 1 },
+    { date: '2024-02-29', status: 'grouped', expected: null, observed: 2, localCount: 2 },
+  ])
+  assert.deepEqual((await dailyReport(f.db(), id, '123', '2024-03')).days, [
+    { date: '2024-03-01', status: 'grouped', expected: null, observed: 1, localCount: 1 },
+  ])
+  assert.deepEqual(await dailyReport(f.db(), id, '123', '2024-04'), { days: [] })
+  await assert.rejects(dailyReport(f.db(), id, '123', '2024-13'), { status: 400 })
+  await assert.rejects(dailyReport(f.db(), id, '456', '2024-02'), { status: 404 })
+})
+
+test('逐日核对跨月去重，重扫只重置异常天，本地历史和正常天保留', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const calls = []
+  f.pages(({ page, startAt, endAt }) => {
+    assert.equal(endAt - startAt, 86399)
+    calls.push([startAt, page])
+    if (startAt < midnight) return response([])
+    if (startAt > midnight) return response([post('next', startAt)])
+    return response(page === 1 ? firstPage : [post('50')], 51)
+  })
+  const { id } = await jobs.create({
+    ...config, fetchStartDate: '2024-02-28', fetchEndDate: '2024-03-01', verifyDaily: true,
+  })
+  await state(jobs, 'needs_rescan')
+  assert.deepEqual(calls, [[midnight + 86400, 1], [midnight, 1], [midnight, 2], [midnight - 86400, 1]])
+  const report = await dailyReport(f.db(), id, '123', '2024-02')
+  const [empty, failed] = report.days
+  assert.deepEqual(empty, { date: '2024-02-28', status: 'verified', expected: 0, observed: 0, localCount: 0 })
+  assert.equal(failed.status, 'mismatch')
+  assert.equal(failed.observed, 50)
+  assert.equal(failed.expected, 51)
+  assert.match(failed.issue, /51.*50 个/)
+  f.pages(({ page, startAt }) => {
+    calls.push([startAt, page])
+    return response([post('1')])
+  })
+  await jobs.resume(id)
+  await state(jobs, 'complete')
+  assert.deepEqual(calls.slice(4), [[midnight, 1]])
+  assert.deepEqual((await dailyReport(f.db(), id, '123', '2024-02')).days, [
+    empty,
+    { date: '2024-02-29', status: 'verified', expected: 1, observed: 1, localCount: 50 },
+  ])
+  assert.deepEqual((await dailyReport(f.db(), id, '123', '2024-03')).days, [
+    { date: '2024-03-01', status: 'verified', expected: 1, observed: 1, localCount: 1 },
+  ])
+})
+
+test('逐日核对略过已确认空的年和月，父区间汇总后仍能按月查到逐日结果', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const requests = new Set()
+  f.pages(({ startAt, endAt }) => {
+    const key = `${startAt}-${endAt}`
+    assert.ok(!requests.has(key))
+    requests.add(key)
+    return response(startAt <= midnight && midnight <= endAt ? [post('1')] : [])
+  })
+  const { id } = await jobs.create({
+    ...config, fetchStartDate: '2023-01-01', fetchEndDate: '2024-12-31', verifyDaily: true,
+  })
+  const result = await state(jobs, 'complete')
+  assert.equal(result.targets[0].verifiedPosts, 1)
+  assert.equal(requests.size, 2 + 12 + 29)
+  assert.equal((await f.db()('backup_range')).length, 2)
+  assert.equal((await f.db()('backup_seen')).length, 0)
+  for (const month of ['2023-12', '2024-01']) {
+    const { days } = await dailyReport(f.db(), id, '123', month)
+    assert.equal(days.length, 31)
+    assert.ok(days.every(day => day.status === 'verified' && day.expected === 0 && day.observed === 0))
+  }
+  const { days } = await dailyReport(f.db(), id, '123', '2024-02')
+  assert.equal(days.length, 29)
+  assert.deepEqual(days[28], { date: '2024-02-29', status: 'verified', expected: 1, observed: 1, localCount: 1 })
+  assert.ok(days.slice(0, 28).every(day => day.status === 'verified' && day.expected === 0))
+})
+
+test('分页中途返回空页时直接保留异常时段，重新检查期间仍可下载已生成的归档', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  f.pages(({ page }) => {
+    assert.ok(page <= 2)
+    return response(page === 1 ? firstPage : [], 1000)
+  })
+  const { id } = await jobs.create(config)
+  const mismatch = await state(jobs, 'needs_rescan')
+  assert.match(mismatch.error, /第 2 页/)
+  f.pages(() => { throw problem('WEIBO_UNAVAILABLE') })
+  await jobs.resume(id)
+  assert.deepEqual((await state(jobs, 'waiting_network')).artifacts, mismatch.artifacts)
+})
+
+test('长文请求中断后重启，跳过列表和已经补全的详情', async t => {
+  const f = await fixture(t)
+  f.pages(() => response(['1', '2'].map(id => ({ ...post(id), isLongText: true }))))
+  f.details(p => {
+    if (p.id === '2') throw problem('WEIBO_RATE_LIMITED')
+    return row({ ...p, text: '第一篇长文', longTextLoaded: true })
+  })
+  let jobs = await f.open()
+  const { id } = await jobs.create(config)
+  const held = await state(jobs, 'waiting_network')
+  assert.equal(held.targets[0].stage, 'details')
+  assert.equal(held.targets[0].verifiedPosts, 2)
+  assert.equal(held.targets[0].detailsCompleted, 1)
+  assert.equal(held.pendingErrors, 1)
+
+  jobs = await f.open()
+  f.pages(() => assert.fail('已核对的列表不应重复请求'))
+  f.details(p => {
+    assert.equal(p.id, '2')
+    return row({ ...p, text: '第二篇长文', longTextLoaded: true })
+  })
+  await jobs.resume(id)
+  const done = await state(jobs, 'complete')
+  assert.equal(done.pendingErrors, 0)
+  assert.equal(done.targets[0].detailsCompleted, 2)
+  const archived = await f.db()('total_mblog').orderBy('id').pluck('raw_json')
+  assert.deepEqual(archived.map(json => JSON.parse(json).text), ['第一篇长文', '第二篇长文'])
+})
+
+test('写入详情补抓记录失败时同时回滚微博和断点', async t => {
+  const f = await fixture(t)
+  f.pages(() => response([{ ...post('10'), isLongText: true }]))
+  f.details(p => ({ ...row(p), complete: false }))
+  const jobs = await f.open()
+  await f.db().raw("CREATE TRIGGER fail_insert BEFORE INSERT ON pending_detail BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+  const { id } = await jobs.create(config)
   const failed = await state(jobs, 'failed')
   assert.equal(failed.targets[0].nextPage, 1)
-  assert.equal(failed.targets[0].lastMid, null)
+  assert.equal(failed.targets[0].pagesCommitted, 0)
   assert.deepEqual(await f.db()('total_mblog'), [])
+  await f.db().raw('DROP TRIGGER fail_insert')
+  await jobs.resume(id)
+  assert.equal((await state(jobs, 'complete')).pendingErrors, 1)
+})
+
+test('补抓明细仅处理选定日期范围内的失败项，不重复抓列表', async t => {
+  const f = await fixture(t)
+  f.pages(() => response([post('1'), post('2', midnight - 86400)].map(p => ({ ...p, isLongText: true }))))
+  f.details(p => ({ ...row(p), complete: false }))
+  const jobs = await f.open()
+  await jobs.create({ ...config, fetchStartDate: '2024-02-28' })
+  assert.equal((await state(jobs, 'complete')).pendingErrors, 2)
+  f.pages(() => assert.fail('不应再次抓取列表'))
+  f.details(p => {
+    assert.equal(p.id, '1')
+    return row(p)
+  })
+  const { id } = await jobs.create({ ...config, onlyRetry: true })
+  assert.equal((await state(jobs, 'complete', id)).pendingErrors, 0)
+  assert.deepEqual(await f.db()('pending_detail').pluck('post_id'), ['2'])
+})
+
+test('无效日期拒绝入队，空日期正常完成，失败响应可从原日期重试', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  await assert.rejects(jobs.create({ ...config, fetchStartDate: '2024-03-01' }), { status: 400 })
+  await assert.rejects(jobs.create({ ...config, fetchEndDate: '2023-02-29' }), { status: 400 })
+  assert.deepEqual(await jobs.list(), [])
+  f.pages(() => { throw problem('WEIBO_UNAVAILABLE') })
+  const { id } = await jobs.create(config)
+  assert.equal((await state(jobs, 'waiting_network')).targets[0].verifiedRanges, 0)
+  f.pages(() => response([]))
+  await jobs.resume(id)
+  const empty = await state(jobs, 'complete')
+  assert.equal(empty.targets[0].verifiedRanges, 1)
+  assert.equal(empty.targets[0].verifiedPosts, 0)
 })
 
 test('重启时恢复退出前正在运行的任务', async t => {
   const f = await fixture(t)
-  let reachedNextPage
-  const started = new Promise(resolve => { reachedNextPage = resolve })
-  f.pages(async (page, { signal }) => {
-    if (page === 1) return [post('10')]
-    reachedNextPage()
+  const started = Promise.withResolvers()
+  f.pages(async ({ page }, { signal }) => {
+    if (page === 1) return response(firstPage, 51)
+    started.resolve()
     await delay(5000, undefined, { signal })
     throw new Error('没有在退出时停止请求')
   })
   let jobs = await f.open()
   await jobs.create(config)
-  await started
+  await started.promise
   await jobs.shutdown()
   const interrupted = await state(jobs, 'interrupted')
   assert.equal(interrupted.targets[0].nextPage, 2)
-  // A forced process exit does not have the chance to record interruption.
-  await f.db()('dsh_backup_job').where({ id: interrupted.id }).update({ status: 'running' })
-
-  f.pages(async page => ({ 1: [post('10')], 2: [post('09')], 3: [post('08')] })[page])
+  await f.db()('backup_job').where({ id: interrupted.id }).update({ status: 'running' })
+  f.pages(({ page }) => {
+    assert.equal(page, 2)
+    return response([post('51')], 51)
+  })
   jobs = await f.open()
   assert.equal((await jobs.list())[0].status, 'interrupted')
   await jobs.recover()
-  await state(jobs, 'complete')
-  assert.deepEqual(await f.db()('total_mblog').orderBy('id').pluck('id'), ['08', '09', '10'])
+  assert.equal((await state(jobs, 'complete')).targets[0].verifiedPosts, 51)
 })
 
 test('从数据库恢复时要求重新登录为原账号', async t => {
   const f = await fixture(t)
-  f.pages(async page => {
-    if (page === 1) return [post('10')]
+  f.pages(({ page }) => {
+    if (page === 1) return response(firstPage, 51)
     throw problem('LOGIN_REQUIRED')
   })
   let jobs = await f.open()
@@ -160,10 +462,8 @@ test('从数据库恢复时要求重新登录为原账号', async t => {
   assert.equal(held.accountUid, '888')
   assert.match(held.error, /切回/)
   assert.equal(held.targets[0].nextPage, 2)
-
   f.identity({ state: 'authenticated', uid: '888' })
-  f.pages(async page => ({ 1: [post('10')], 2: [post('09')], 3: [post('08')] })[page])
+  f.pages(() => response([post('51')], 51))
   await jobs.recover()
-  await state(jobs, 'complete')
-  assert.deepEqual(await f.db()('total_mblog').orderBy('id').pluck('id'), ['08', '09', '10'])
+  assert.equal((await state(jobs, 'complete')).targets[0].verifiedPosts, 51)
 })

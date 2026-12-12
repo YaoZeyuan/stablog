@@ -14,12 +14,11 @@ type AuthErrorCode = 'LOGIN_REQUIRED' | 'WEIBO_UNAVAILABLE' | 'WEIBO_RATE_LIMITE
 type WeiboCookie = { name: string; value: string; domain: string; path: string; expires: number }
 type BrowserSession = { cookies: WeiboCookie[]; userAgent?: string }
 type SavedSession = BrowserSession & { uid: string }
-type VerifiedAccount = { uid: string; st: string }
+type VerifiedAccount = { uid: string }
 type Login = (options: {
   signal: AbortSignal
   report(message: string): void
   verify(candidate: BrowserSession): Promise<VerifiedAccount>
-  includeDesktop: boolean
 }) => Promise<BrowserSession>
 type LoginAttempt = { controller: AbortController; done?: Promise<void> }
 
@@ -35,11 +34,10 @@ const desktopHome = new URL('https://weibo.com/')
 const credentialUrls = [
   mobileHome.href,
   mobileSession.href,
-  new URL('/api/container/getIndex', mobileHome).href,
-  new URL('/statuses/show', mobileHome).href,
-  new URL('/profile/info', mobileHome).href,
-  new URL('/p/index', mobileHome).href,
   desktopHome.href,
+  new URL('/ajax/profile/info', desktopHome).href,
+  new URL('/ajax/statuses/searchProfile', desktopHome).href,
+  new URL('/ajax/statuses/longtext', desktopHome).href,
   new URL('/ajax/statuses/mymblog', desktopHome).href,
   'https://www.weibo.com/',
   'https://card.weibo.com/article/m/aj/detail',
@@ -53,13 +51,32 @@ const unavailable = { state: 'unavailable', message: '微博暂时无法访问�
 const requestTimeout = 15_000
 const loginTimeout = 5 * 60_000
 
+type RequestFailure = {
+  endpoint?: string
+  reason?: 'login' | 'network' | 'timeout' | 'http' | 'rate_limit' | 'redirect' | 'invalid_json' | 'schema'
+  httpStatus?: number
+  rawBody?: string
+  field?: string
+  cause?: unknown
+}
+
 export class WeiboAuthError extends Error {
   readonly code: AuthErrorCode
+  readonly endpoint?: string
+  readonly reason?: RequestFailure['reason']
+  readonly httpStatus?: number
+  readonly rawBody?: string
+  readonly field?: string
 
-  constructor(code: AuthErrorCode, message: string) {
-    super(message)
+  constructor(code: AuthErrorCode, message: string, details: RequestFailure = {}) {
+    super(message, { cause: details.cause })
     this.name = 'WeiboAuthError'
     this.code = code
+    this.endpoint = details.endpoint
+    this.reason = details.reason
+    this.httpStatus = details.httpStatus
+    this.rawBody = details.rawBody
+    this.field = details.field
   }
 }
 
@@ -202,45 +219,54 @@ function loginRedirect(url: URL): boolean {
   return loginHosts.has(url.hostname) || (supportedHosts.has(url.hostname) && /^\/(?:login(?:\/|\.php|$)|visitor\/)/.test(url.pathname))
 }
 
-function loginRequired() {
-  return new WeiboAuthError('LOGIN_REQUIRED', noAccount.message)
+function loginRequired(details: RequestFailure = {}) {
+  return new WeiboAuthError('LOGIN_REQUIRED', noAccount.message, { ...details, reason: 'login' })
 }
 
 async function requestWeibo(input: string | URL, init: RequestInit, auth: BrowserSession, fetchImpl: typeof fetch): Promise<Response> {
   let url = URL.parse(String(input))
+  const endpoint = url?.pathname
   const suppliedHeaders = new Headers(init.headers)
   const timeout = AbortSignal.timeout(requestTimeout)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   const method = (init.method ?? 'GET').toUpperCase()
   if (!['GET', 'HEAD'].includes(method)) throw new TypeError('微博请求只支持读取')
 
-  for (let redirects = 0; redirects <= 4; redirects++) {
+  for (let redirects = 0; ; redirects++) {
     if (!url || !isWeiboEndpoint(url)) throw new TypeError('微博请求地址无效')
     const headers = new Headers(suppliedHeaders)
     const matching = cookiesFor(auth.cookies, url)
     const cookie = formatCookieHeader(matching)
-    if (!cookie) throw loginRequired()
+    if (!cookie) throw loginRequired({ endpoint })
 
     headers.set('cookie', cookie)
     if (auth.userAgent) headers.set('user-agent', auth.userAgent)
     if (!headers.has('referer')) headers.set('referer', `${url.origin}/`)
     if (url.hostname.endsWith('.weibo.com') || url.hostname === 'weibo.com') {
       const csrf = matching.find(entry => entry.name === 'XSRF-TOKEN')?.value
-      if (csrf && !headers.has('x-xsrf-token')) headers.set('x-xsrf-token', csrf)
+      if (csrf && !headers.has('x-xsrf-token')) {
+        try { headers.set('x-xsrf-token', decodeURIComponent(csrf)) }
+        catch { headers.set('x-xsrf-token', csrf) }
+      }
     }
 
-    let response
+    let response: Response
     try {
       response = await fetchImpl(url, { ...init, signal, headers, redirect: 'manual' })
-    } catch (error) {
-      if (init.signal?.aborted) throw init.signal.reason
-      throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message)
+    } catch (cause) {
+      init.signal?.throwIfAborted()
+      const reason = timeout.aborted || cause?.name === 'TimeoutError' ? 'timeout' : 'network'
+      throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message, { endpoint, reason, cause })
     }
     if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
       const nextUrl = URL.parse(response.headers.get('location') ?? '', url.href)
       await response.body?.cancel()
-      if (nextUrl && loginRedirect(nextUrl)) throw loginRequired()
-      if (!nextUrl || !isWeiboEndpoint(nextUrl)) throw new WeiboAuthError('WEIBO_UNAVAILABLE', '微博返回了无法访问的跳转地址')
+      const details = { endpoint, httpStatus: response.status }
+      if (nextUrl && loginRedirect(nextUrl)) throw loginRequired(details)
+      if (!nextUrl || !isWeiboEndpoint(nextUrl) || redirects >= 4) {
+        const message = redirects >= 4 ? '微博跳转次数过多，请稍后重试' : '微博返回了无法访问的跳转地址'
+        throw new WeiboAuthError('WEIBO_UNAVAILABLE', message, { ...details, reason: 'redirect' })
+      }
       if (nextUrl.origin !== url.origin) {
         for (const name of ['authorization', 'referer', 'x-xsrf-token']) suppliedHeaders.delete(name)
       }
@@ -248,16 +274,40 @@ async function requestWeibo(input: string | URL, init: RequestInit, auth: Browse
       continue
     }
     if (response.status === 401 || response.status === 418 || response.status === 429 || response.status === 403 || response.status >= 500) {
-      await response.body?.cancel()
-      if (response.status === 401) throw loginRequired()
-      if (response.status === 418 || response.status === 429) {
-        throw new WeiboAuthError('WEIBO_RATE_LIMITED', '微博限制了访问频率，请稍后重试')
+      const details: RequestFailure = { endpoint, httpStatus: response.status }
+      try {
+        details.rawBody = await response.text()
+      } catch (cause) {
+        details.cause = cause
       }
-      throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message)
+      init.signal?.throwIfAborted()
+      if (response.status === 401) throw loginRequired(details)
+      if (response.status === 418 || response.status === 429) {
+        throw new WeiboAuthError('WEIBO_RATE_LIMITED', '微博限制了访问频率，请稍后重试', { ...details, reason: 'rate_limit' })
+      }
+      throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message, { ...details, reason: 'http' })
     }
     return response
   }
-  throw new WeiboAuthError('WEIBO_UNAVAILABLE', '微博跳转次数过多，请稍后重试')
+}
+
+async function authResponse(url: URL, response: Response, signal: AbortSignal) {
+  const details: RequestFailure = { endpoint: url.pathname, httpStatus: response.status }
+  try {
+    details.rawBody = await response.text()
+  } catch (cause) {
+    signal.throwIfAborted()
+    const reason = cause?.name === 'TimeoutError' ? 'timeout' : 'network'
+    throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message, { ...details, reason, cause })
+  }
+  signal.throwIfAborted()
+  if (!response.ok) throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message, { ...details, reason: 'http' })
+  try {
+    const value = JSON.parse(details.rawBody) as { data?: { login?: unknown; uid?: unknown; list?: unknown } }
+    return { data: value?.data, details }
+  } catch (cause) {
+    throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message, { ...details, reason: 'invalid_json', cause })
+  }
 }
 
 async function verifyMobile(credential: BrowserSession, fetchImpl: typeof fetch, signal: AbortSignal): Promise<VerifiedAccount> {
@@ -265,24 +315,26 @@ async function verifyMobile(credential: BrowserSession, fetchImpl: typeof fetch,
     signal,
     headers: { accept: 'application/json', 'mweibo-pwa': '1', 'x-requested-with': 'XMLHttpRequest' },
   }, credential, fetchImpl)
-  const result = await response.json().catch(() => undefined) as { data?: { login?: unknown; uid?: unknown; st?: unknown } } | undefined
-  const data = result?.data
-  if (response.ok && (data?.login === false || data?.login === 0)) throw loginRequired()
+  const { data, details } = await authResponse(mobileSession, response, signal)
+  if (data?.login === false || data?.login === 0) throw loginRequired(details)
   const uid = accountId(data?.uid)
-  if (!response.ok || (data?.login !== true && data?.login !== 1) || !uid) {
-    throw new WeiboAuthError('WEIBO_UNAVAILABLE', '暂时无法确认微博登录状态')
+  const loggedIn = data?.login === true || data?.login === 1
+  if (!loggedIn || !uid) {
+    throw new WeiboAuthError('WEIBO_UNAVAILABLE', '暂时无法确认微博登录状态',
+      { ...details, reason: 'schema', field: loggedIn ? 'data.uid' : 'data.login' })
   }
-  return { uid, st: typeof data.st === 'string' ? data.st : '' }
+  return { uid }
 }
 
 async function verifyDesktop(credential: SavedSession, fetchImpl: typeof fetch, signal: AbortSignal): Promise<void> {
   const url = new URL('/ajax/statuses/mymblog', desktopHome)
   url.search = new URLSearchParams({ uid: credential.uid, page: '1', feature: '0' }).toString()
-  if (!cookiesFor(credential.cookies, url).some(cookie => cookie.name === 'SUB')) throw loginRequired()
+  if (!cookiesFor(credential.cookies, url).some(cookie => cookie.name === 'SUB')) throw loginRequired({ endpoint: url.pathname })
   const response = await requestWeibo(url, { signal, headers: { accept: 'application/json' } }, credential, fetchImpl)
-  const value = await response.json().catch(() => undefined) as { data?: { list?: unknown } } | undefined
-  if (!response.ok || !Array.isArray(value?.data?.list)) {
-    throw new WeiboAuthError('WEIBO_UNAVAILABLE', '暂时无法确认桌面版微博登录状态')
+  const { data, details } = await authResponse(url, response, signal)
+  if (!Array.isArray(data?.list)) {
+    throw new WeiboAuthError('WEIBO_UNAVAILABLE', '暂时无法确认桌面版微博登录状态',
+      { ...details, reason: 'schema', field: 'data.list' })
   }
 }
 
@@ -314,7 +366,7 @@ async function launchBrowser() {
     : '无法打开浏览器，请安装 Microsoft Edge 或 Google Chrome 后重试')
 }
 
-const openWeiboLogin: Login = async ({ signal, report, verify, includeDesktop }) => {
+const openWeiboLogin: Login = async ({ signal, report, verify }) => {
   const browser = await launchBrowser()
   const stop = () => void browser.close().catch(() => {})
   signal.addEventListener('abort', stop, { once: true })
@@ -335,15 +387,13 @@ const openWeiboLogin: Login = async ({ signal, report, verify, includeDesktop })
         if (!desktopPage) {
           desktopPage = await context.newPage()
           await desktopPage.goto(desktopHome.href, { waitUntil: 'domcontentloaded', timeout: requestTimeout }).catch(() => {})
-          if (includeDesktop) {
-            report('请在桌面版微博页面登录同一账号')
-            await desktopPage.bringToFront()
-          }
+          report('正在确认网页版微博登录，如需登录请使用同一账号')
+          await desktopPage.bringToFront()
           await delay(1_500, undefined, { signal })
         }
         const extracted = pickCookies(await context.cookies(credentialUrls.map(url => url.href)))
         const desktopAuthentication = cookiesFor(extracted, desktopHome).some(cookie => cookie.name === 'SUB')
-        if (!includeDesktop || desktopAuthentication) return { cookies: extracted, userAgent: agent }
+        if (desktopAuthentication) return { cookies: extracted, userAgent: agent }
       }
       await delay(2_000, undefined, { signal })
     } while (Date.now() < deadline)
@@ -354,21 +404,20 @@ const openWeiboLogin: Login = async ({ signal, report, verify, includeDesktop })
   }
 }
 
-export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCredentialStore(dataDir), openLogin = openWeiboLogin }: {
+export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCredentialStore(dataDir), openLogin = openWeiboLogin, onError }: {
   dataDir: string
   fetchImpl?: typeof fetch
   store?: WeiboCredentialStore
   openLogin?: Login
+  onError?(error: unknown): void
 }) {
   const service = new AbortController()
   let state: WeiboAuthStatus = { state: 'unknown' }
   let credential: SavedSession | undefined
-  let st = ''
   let checking: Promise<WeiboAuthStatus> | undefined
   let signingIn: LoginAttempt | undefined
   let signingOut: Promise<WeiboAuthStatus> | undefined
   let revision = 0
-  let needsDesktop = false
 
   const status = () => ({ ...state })
 
@@ -376,26 +425,31 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
     if (checking) return checking
     if (signingIn || signingOut || service.signal.aborted) return Promise.resolve(status())
     const generation = revision
+    const previous = state.state
     state = { state: 'checking', uid: credential?.uid }
     checking = (async () => {
       try {
         const saved = (credential ?? await store.load()) as Partial<SavedSession> | undefined
+        if (!saved) {
+          if (generation === revision) state = noAccount
+          return status()
+        }
         const stored = { cookies: pickCookies(saved?.cookies), userAgent: userAgent(saved?.userAgent) }
         const result = await verifyMobile(stored, fetchImpl, service.signal)
-        if (accountId(saved?.uid) !== result.uid) throw loginRequired()
+        if (accountId(saved.uid) !== result.uid) throw loginRequired({ endpoint: mobileSession.pathname, field: 'data.uid' })
         const verified = { ...stored, uid: result.uid }
-        if (needsDesktop) await verifyDesktop(verified, fetchImpl, service.signal)
+        await verifyDesktop(verified, fetchImpl, service.signal)
         if (generation === revision) {
           credential = verified
-          st = result.st
           state = { state: 'authenticated', uid: result.uid }
         }
       } catch (error) {
         if (generation === revision && !service.signal.aborted) {
-          st = ''
-          state = error instanceof WeiboAuthError && error.code === 'LOGIN_REQUIRED' ? noAccount
+          const loginExpired = error instanceof WeiboAuthError && error.code === 'LOGIN_REQUIRED'
+          state = loginExpired ? noAccount
             : error instanceof CredentialStorageError ? { state: 'unavailable', uid: credential?.uid, message: error.message }
               : { ...unavailable, uid: credential?.uid }
+          if (!loginExpired || previous !== 'login_required') onError?.(error)
         }
       }
       return status()
@@ -403,7 +457,7 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
     return checking
   }
 
-  function startLogin({ uid, includeDesktop = needsDesktop }: { uid?: string; includeDesktop?: boolean } = {}) {
+  function startLogin({ uid }: { uid?: string } = {}) {
     if (signingIn || signingOut || service.signal.aborted) return status()
     const expectedUid = accountId(uid)
     const previous = state
@@ -417,7 +471,6 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
       try {
         const session = await openLogin({
           signal,
-          includeDesktop,
           report(message) { if (generation === revision) state = { state: 'logging_in', message } },
           verify(candidate) { return verifyMobile(candidate, fetchImpl, signal) },
         })
@@ -428,12 +481,10 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
         }
         signal.throwIfAborted()
         const saved = { ...candidate, uid: result.uid }
-        if (includeDesktop) await verifyDesktop(saved, fetchImpl, signal)
+        await verifyDesktop(saved, fetchImpl, signal)
         await store.save(saved)
         if (generation === revision) {
           credential = saved
-          st = result.st
-          needsDesktop = false
           state = { state: 'authenticated', uid: result.uid }
         }
       } catch (error) {
@@ -441,6 +492,7 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
           const message = error instanceof WeiboAuthError || error instanceof CredentialStorageError
             ? error.message : '微博登录未完成，请重新打开登录窗口'
           state = previous.state === 'authenticated' ? { ...previous, message } : { ...noAccount, message }
+          onError?.(error)
         }
       } finally {
         if (signingIn === attempt) signingIn = undefined
@@ -454,8 +506,6 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
     ++revision
     signingIn?.controller.abort()
     credential = undefined
-    st = ''
-    needsDesktop = false
     state = noAccount
     signingOut = (async () => {
       await signingIn?.done
@@ -467,7 +517,6 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
 
   return {
     status,
-    csrfToken() { return st },
     check,
     startLogin,
     logout,
@@ -475,21 +524,21 @@ export function createWeiboAuth({ dataDir, fetchImpl = fetch, store = createCred
       service.abort()
       await Promise.allSettled([checking, signingIn?.done, signingOut])
     },
+    requireLogin(uid: string) {
+      if (credential?.uid === uid && !signingIn) state = noAccount
+    },
     cookieHeader(input: string | URL) {
       return credential && isWeiboEndpoint(input) ? formatCookieHeader(cookiesFor(credential.cookies, new URL(input))) : ''
     },
     async request(input: string | URL, init: RequestInit = {}) {
       const current = credential
-      if (!current) throw loginRequired()
+      if (!current) throw loginRequired({ endpoint: URL.parse(String(input))?.pathname })
       const signal = init.signal ? AbortSignal.any([init.signal, service.signal]) : service.signal
       try {
         return await requestWeibo(input, { ...init, signal }, current, fetchImpl)
       } catch (error) {
         if (error instanceof WeiboAuthError && error.code === 'LOGIN_REQUIRED' && current === credential && !signingIn) {
-          const url = URL.parse(String(input))
-          needsDesktop = !!url && (url.hostname === 'weibo.com' || url.hostname.endsWith('.weibo.com'))
           state = noAccount
-          st = ''
         }
         throw error
       }

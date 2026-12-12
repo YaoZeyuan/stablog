@@ -1,0 +1,147 @@
+import { z } from 'zod'
+import type { TypeMblog, TypeWeiboUserInfo } from '../type/namespace/weibo.js'
+
+const id = z.string().regex(/^\d+$/)
+const count = z.union([id.transform(Number), z.number()]).pipe(z.int().nonnegative())
+
+const user = z.looseObject({
+  idstr: id,
+  screen_name: z.string(),
+  profile_image_url: z.string(),
+  profile_url: z.string(),
+  avatar_large: z.string().optional(),
+  avatar_hd: z.string().optional(),
+}).transform((value): TypeWeiboUserInfo => ({
+  ...value,
+  id: value.idstr,
+  profile_url: new URL(value.profile_url, 'https://weibo.com/').href,
+  avatar_hd: value.avatar_hd || value.avatar_large || value.profile_image_url,
+}))
+
+export const profileResponse = z.object({
+  ok: z.literal(1),
+  data: z.object({ user }),
+})
+
+// 微博固定使用英文星期、月份和 +0800。反向核对日期，避免 Date.parse 把 2 月 31 日等日期自动滚入下月。
+function parseCreatedAt(value: string) {
+  const parts = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) (\d{2}) (\d{2}:\d{2}:\d{2}) \+0800 (\d{4})$/.exec(value)
+  if (!parts) throw new TypeError('无效的微博发布时间')
+  const [, weekday, month, day, time, year] = parts
+  const timestamp = Date.parse(value)
+  const local = new Date(timestamp + 8 * 3600 * 1000).toUTCString()
+  if (local !== `${weekday}, ${day} ${month} ${year} ${time} GMT`) throw new TypeError('无效的微博发布日期')
+  return timestamp / 1000
+}
+
+const image = z.looseObject({ url: z.string().min(1) })
+const picture = z.looseObject({
+  pic_id: z.string().optional(),
+  thumbnail: image.optional(),
+  bmiddle: image.optional(),
+  large: image.optional(),
+  largest: image.optional(),
+  original: image.optional(),
+  mw2000: image.optional(),
+})
+
+const pageInfo = z.looseObject({
+  type: z.union([z.string(), z.number()]).optional(),
+  object_type: z.string().optional(),
+  source_type: z.string().optional(),
+  page_url: z.string().optional(),
+  object_id: z.string().optional(),
+  page_pic: z.union([z.string(), image]).optional(),
+  play_count: z.union([z.string(), z.number()]).optional(),
+  media_info: z.looseObject({ duration: z.number().nonnegative().optional() }).optional(),
+}).transform(value => {
+  const kind = value.object_type || value.source_type
+  return {
+    ...value,
+    type: ['article', 'video', 'webpage'].includes(kind) ? kind : value.type,
+    page_pic: typeof value.page_pic === 'string' ? { url: value.page_pic } : value.page_pic,
+  }
+})
+
+// 已删除或仅半年可见的被转发微博可能只包含提示语，不能因此丢掉外层微博。
+const hiddenRepost = z.object({
+  user: z.null().optional(),
+  state: z.number().optional(),
+  deleted: z.union([z.string(), z.number(), z.boolean()]).optional(),
+  idstr: id.optional(),
+  text: z.string(),
+}).refine(item => item.user === null || item.state === 7 || item.state === 8 || !!item.deleted)
+  .transform((item): TypeMblog => ({ ...item, id: item.idstr ?? '', user: null, created_timestamp_at: 0 }))
+
+const post: z.ZodType<TypeMblog> = z.looseObject({
+  created_at: z.string(),
+  idstr: id,
+  mid: z.union([id, z.number().nonnegative().refine(Number.isInteger)]),
+  mblogid: z.string().min(1),
+  text: z.string(),
+  text_raw: z.string().optional(),
+  user,
+  isLongText: z.boolean().optional(),
+  state: z.number().nullable().optional(),
+  pic_ids: z.array(z.string()).default([]),
+  pic_infos: z.record(z.string(), picture).optional(),
+  reposts_count: count.default(0),
+  comments_count: count.default(0),
+  attitudes_count: count.default(0),
+  page_info: pageInfo.optional(),
+  retweeted_status: z.lazy(() => z.union([hiddenRepost, post])).nullish(),
+}).transform((item): TypeMblog => {
+  const pics = item.pic_ids.flatMap(key => {
+    const info = item.pic_infos?.[key]
+    if (!info) return []
+    const large = info.largest ?? info.original ?? info.mw2000 ?? info.large ?? info.bmiddle ?? info.thumbnail
+    if (!large) return []
+    const preview = info.bmiddle ?? info.thumbnail ?? large
+    return [{ pid: info.pic_id ?? key, url: preview.url, large }]
+  })
+  return {
+    ...item,
+    id: item.idstr,
+    user: item.user,
+    mid: typeof item.mid === 'number' && !Number.isSafeInteger(item.mid) ? item.idstr : String(item.mid),
+    bid: item.mblogid,
+    raw_text: item.text_raw,
+    created_timestamp_at: parseCreatedAt(item.created_at),
+    pics,
+    article: undefined,
+    longTextLoaded: false,
+    retweeted_status: item.retweeted_status ?? undefined,
+  }
+})
+
+export const searchResponse = z.object({
+  ok: z.literal(1),
+  data: z.object({ list: z.array(post).max(50), total: count })
+    .refine(({ total, list }) => total > 0 || list.length === 0),
+})
+
+export const longTextResponse = z.object({
+  ok: z.literal(1),
+  data: z.object({
+    longTextContent: z.string().min(1),
+    longTextContent_raw: z.string().optional(),
+    isMarkdown: z.boolean().default(false),
+  }),
+})
+
+export const articleResponse = z.object({
+  code: z.literal(100000),
+  data: z.looseObject({
+    title: z.string(),
+    content: z.string().min(1),
+    cover_img: z.looseObject({ image: image.optional(), full_image: image.optional() }).optional(),
+  }),
+})
+
+export const legacyArticleResponse = z.object({
+  data: z.looseObject({
+    title: z.string(),
+    article: z.string().min(1),
+    config: z.looseObject({ image: z.string().optional() }),
+  }),
+})

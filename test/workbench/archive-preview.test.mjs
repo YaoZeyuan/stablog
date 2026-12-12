@@ -28,7 +28,7 @@ test('archive preview uses export cards and reuses CDN downloads for the ZIP', a
   const db = new Database(join(dataDir, 'stablog.sqlite'))
   const user = { id: '42', screen_name: '合成账号', avatar_hd: 'https://ss1.sinaimg.cn/orj480/default_avatar_male_180&690' }
   const image = 'https://wx1.sinaimg.cn/large/fixture.png?key=x&token=synthetic'
-  const timestamp = 1735732800
+  const timestamp = Date.parse('2025-01-01T00:00:00+08:00') / 1000
   try {
     db.prepare('INSERT INTO total_user (author_uid, raw_json) VALUES (?, ?)').run(user.id, JSON.stringify(user))
     db.prepare('INSERT INTO total_mblog (id, author_uid, post_publish_at, raw_json) VALUES (?, ?, ?, ?)')
@@ -57,6 +57,7 @@ test('archive preview uses export cards and reuses CDN downloads for the ZIP', a
   const { html, total } = await response.json()
   assert.equal(total, 1)
   assert.match(html, /class="mblog-container"/)
+  assert.ok(html.includes('<span class="time">2025-01-01</span>'))
   assert.match(html, /合成微博/)
   assert.doesNotMatch(html, /<script|example\.test|sinaimg\.cn/)
   assert.equal(imageRequests.length, 0)

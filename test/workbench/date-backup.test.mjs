@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import Database from 'better-sqlite3'
+import { startWorkbench } from '../../dist/workbench/server.js'
+
+function fixture(name) {
+  return JSON.parse(readFileSync(new URL(`../fixtures/weibo/${name}.redacted.json`, import.meta.url), 'utf8'))
+}
+
+test('daily workbench backups reconcile changed IDs, preview saved posts and serve a ZIP', async t => {
+  const temp = resolve('tmp')
+  await mkdir(temp, { recursive: true })
+  const dataDir = await mkdtemp(join(temp, 'stablog-date-backup-'))
+  const token = 'c'.repeat(64)
+  const date = '2017-02-01'
+  const profile = fixture('profile-info')
+  const uid = profile.data.user.idstr
+  const search = fixture('search-profile')
+  const original = search.data.list[0]
+  const queries = []
+  let failPageTwo = false
+  const badBody = '{"ok":1,"data":{"total":51,"list":"非数组，原始响应 9000000001"}}'
+  const identity = { state: 'authenticated', uid: '9000000001' }
+  const authFactory = () => ({
+    status: () => identity,
+    check: async () => identity,
+    async dispose() {},
+    async request(url) {
+      switch (url.pathname) {
+        case '/ajax/profile/info': return Response.json(profile)
+        case '/ajax/statuses/searchProfile':
+          queries.push(url.searchParams)
+          if (failPageTwo && url.searchParams.get('page') === '2') return new Response(badBody)
+          return Response.json(search)
+        case '/ajax/statuses/longtext': return Response.json(fixture('longtext-plain'))
+        case '/article/m/aj/detail': return Response.json(fixture('article-current'))
+        default: assert.fail(`Unexpected API request to ${url.pathname}`)
+      }
+    },
+  })
+  const previousDataDir = process.env.STABLOG_DSH_DATA_DIR
+  let service
+  let database
+  t.after(async () => {
+    database?.close()
+    await service?.close()
+    if (previousDataDir === undefined) delete process.env.STABLOG_DSH_DATA_DIR
+    else process.env.STABLOG_DSH_DATA_DIR = previousDataDir
+    await rm(dataDir, { recursive: true, force: true })
+  })
+  const localFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Only the local workbench should be contacted'))
+  service = await startWorkbench(dataDir, token, authFactory, 0)
+  database = new Database(join(dataDir, 'stablog.sqlite'), { readonly: true })
+  const api = (path, init = {}) => localFetch(`http://127.0.0.1:${service.port}${path}`, {
+    ...init, headers: { 'x-stablog-session': token, 'content-type': 'application/json' },
+  })
+
+  async function backupDay() {
+    const result = await api('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, imageQuilty: 'none' }),
+    })
+    assert.equal(result.status, 201)
+    const { id } = await result.json()
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const { jobs } = await (await api('/api/state')).json()
+      const job = jobs.find(candidate => candidate.id === id)
+      if (job.status === 'queued' || job.status === 'running') {
+        await delay(50)
+        continue
+      }
+      assert.equal(job.status, 'complete', job.error)
+      assert.equal(job.targets[0].verifiedPosts, 1)
+      assert.equal(job.pendingErrors, 0)
+      return job
+    }
+    assert.fail('Backup did not finish')
+  }
+
+  const first = await backupDay()
+  assert.equal(first.targets[0].addedPosts, 1)
+  const stored = database.prepare('SELECT * FROM total_mblog WHERE id = ?').get(original.idstr)
+  assert.equal(stored.author_uid, uid)
+  assert.equal(stored.post_publish_at, Date.parse('2017-02-01T12:34:56+08:00') / 1000)
+  assert.equal(JSON.parse(stored.raw_json).retweeted_status.article.title, 'Fixture article')
+
+  // Same total, different visible ID. A third run must also be idempotent.
+  const id = '9012345678901234567'
+  search.data.list = [{
+    ...original, id, idstr: id, mid: id, mblogid: 'EtFixture02', text: '新增的微博', retweeted_status: null,
+  }]
+  assert.equal((await backupDay()).targets[0].addedPosts, 1)
+  const last = await backupDay()
+  assert.equal(last.targets[0].addedPosts, 0)
+  const daily = (id, month) => api(`/api/jobs/${id}/daily/${uid}?month=${month}`)
+  assert.deepEqual(await (await daily(last.id, '2017-02')).json(), {
+    days: [{ date, expected: 1, observed: 1, localCount: 2, status: 'verified' }],
+  })
+  assert.equal((await daily(last.id, '2017-13')).status, 400)
+  assert.equal(queries.length, 3)
+  for (const params of queries) {
+    assert.equal(params.get('uid'), uid)
+    assert.equal(params.get('page'), '1')
+    assert.equal(Number(params.get('starttime')), Date.parse('2017-02-01T00:00:00+08:00') / 1000)
+    assert.equal(Number(params.get('endtime')), Date.parse('2017-02-01T23:59:59+08:00') / 1000)
+  }
+  assert.deepEqual(database.prepare('SELECT id FROM total_mblog ORDER BY id').pluck().all(), [original.idstr, id])
+  const { total, html } = await (await api(`/api/archives/${uid}/preview`)).json()
+  assert.equal(total, 2)
+  assert.match(html, /fixture long text/)
+  assert.match(html, /Fixture article body/)
+  assert.match(html, /新增的微博/)
+
+  assert.equal(last.artifacts.length, 1)
+  const [archive] = last.artifacts
+  assert.ok(archive.filename.endsWith(`(${date}~${date}).zip`))
+  const download = await api(`/api/artifacts/${last.id}/${archive.id}`)
+  assert.equal(download.status, 200)
+  assert.equal(download.headers.get('content-type'), 'application/zip')
+  const zip = Buffer.from(await download.arrayBuffer())
+  assert.equal(zip.readUInt32LE(0), 0x04034b50)
+  assert.ok(zip.includes(Buffer.from(`html/${date}.html`)))
+  assert.ok(zip.includes(Buffer.from('html/index.html')))
+
+  // Interrupt a second page before developer mode is enabled. Troubleshooting
+  // must still work without reissuing the failing request.
+  failPageTwo = true
+  search.data.total = 51
+  const simple = search.data.list[0]
+  search.data.list = Array.from({ length: 50 }, (_, index) => {
+    const mid = String(8000000000000 + index)
+    return { ...simple, id: mid, mid, idstr: mid }
+  })
+  const created = await api('/api/jobs', {
+    method: 'POST',
+    body: JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, verifyDaily: true, imageQuilty: 'none' }),
+  })
+  const interrupted = (await created.json()).id
+  const waitFor = async status => {
+    for (let i = 0; i < 150; i++) {
+      const state = await (await api('/api/state')).json()
+      if (state.jobs.find(job => job.id === interrupted)?.status === status) return
+      await delay(50)
+    }
+    assert.fail('Expected ' + status)
+  }
+  await waitFor('waiting_network')
+  const logs = async () => (await api('/api/log?jobId=' + interrupted)).json()
+  const log = await logs()
+  assert.equal(log.developer, false)
+  const entries = log.text.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(entries.filter(row => row.event === 'page_committed').map(row => row.page), [1])
+  assert.ok(entries.some(row => row.event === 'request' && row.url.includes('page=2') && row.url.includes('uid=' + uid)))
+  assert.ok(entries.filter(row => row.event === 'response').every(row => !row.responseFile))
+  const failure = entries.find(row => row.event === 'job_failed')
+  assert.equal(failure.error.reason, 'schema')
+  assert.equal(failure.error.field, 'data.list')
+  assert.equal(failure.error.httpStatus, 200)
+  assert.match(failure.error.stack, /WeiboApi/)
+  assert.ok(failure.error.cause.message)
+  assert.equal(readFileSync(join(log.folder, failure.responseFile), 'utf8'), badBody)
+  const changeMode = enabled => api('/api/developer', { method: 'POST', body: JSON.stringify({ enabled }) })
+  await changeMode(true)
+  const report = await (await api(`/api/diagnostics/${interrupted}/report`, { method: 'POST' })).json()
+  const { job } = JSON.parse(readFileSync(report.file, 'utf8'))
+  assert.match(job.error, /数据格式异常.*data\.list/)
+  assert.equal(job.targets[0].nextPage, 2)
+  assert.equal(job.unresolved[0].next_page, 2)
+  assert.ok(report.prompt.includes(failure.responseFile))
+  assert.ok(report.prompt.includes('data.list'))
+  assert.ok(report.prompt.includes(badBody))
+  assert.equal((await api(`/api/diagnostics/${interrupted}/analyze`, { method: 'POST' })).status, 503)
+
+  failPageTwo = false
+  search.data.list = [simple]
+  await api(`/api/jobs/${interrupted}/resume`, { method: 'POST' })
+  await waitFor('complete')
+  assert.deepEqual(queries.slice(3).map(p => p.get('page')), ['1', '2', '2'])
+  const resumed = (await logs()).text.trim().split('\n').map(line => JSON.parse(line))
+  const lastResponse = resumed.findLast(row => row.event === 'response')
+  assert.equal(readFileSync(join(log.folder, lastResponse.responseFile), 'utf8'), JSON.stringify(search))
+  assert.deepEqual(await (await daily(interrupted, '2017-02')).json(), {
+    days: [{ date, expected: 51, observed: 51, localCount: 52, status: 'verified' }],
+  })
+  await changeMode(false)
+  assert.equal((await logs()).developer, false)
+})

@@ -1,13 +1,16 @@
 import { createReadStream, realpathSync } from 'node:fs'
-import { mkdir, open, readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { createWeiboAuth, isWeiboEndpoint } from './auth.js'
+import { createWeiboAuth } from './auth.js'
 import { createArchivePreview } from './archive-preview.js'
+import { createDiagnostics } from './diagnostics.js'
+import { requestDiagnosis } from './diagnosis-ipc.js'
+import { dailyReport } from './range-scan.js'
 import { renderHtml } from './html.js'
 import { createJobs } from './jobs.js'
 import { resolveWeiboTargets } from './weibo-targets.js'
@@ -75,20 +78,6 @@ async function sendFile(response: ServerResponse, dataDir: string, file: string,
   await pipeline(createReadStream(resolved), response)
 }
 
-async function logTail(filename: string) {
-  const handle = await open(filename, 'r').catch(() => undefined)
-  if (!handle) return ''
-  try {
-    const { size } = await handle.stat()
-    const buffer = Buffer.alloc(Math.min(size, 64 * 1024))
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, size - buffer.length)
-    const result = buffer.subarray(0, bytesRead).toString('utf8')
-    return size > buffer.length ? result.slice(result.indexOf('\n') + 1) : result
-  } finally {
-    await handle.close()
-  }
-}
-
 function dataLease(dataDir: string) {
   const BetterSqlite = require('better-sqlite3')
   const lock = new BetterSqlite(join(dataDir, 'workbench.lock.sqlite'), { timeout: 0 })
@@ -101,51 +90,37 @@ function dataLease(dataDir: string) {
   }
 }
 
-export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth) {
+export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth, requestIntervalMs?: number) {
   if (!isAbsolute(dataDir) || !/^[a-f0-9]{64}$/.test(session)) throw new Error('启动参数无效')
   process.env.STABLOG_DSH_DATA_DIR = dataDir
   await mkdir(dataDir, { recursive: true, mode: 0o700 })
   const lease = dataLease(dataDir)
   const knex = require('../library/knex.js').default as typeof import('../library/knex.js').default
-  const auth = authFactory({ dataDir })
+  const diagnostics = createDiagnostics(dataDir)
+  diagnostics.record('service', { event: 'service_started', ...diagnostics.environment })
+  const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
   try {
     const config = require('../config/path.js').default
     await Promise.all(config.allPathList.map((path: string) => mkdir(path, { recursive: true })))
     const preview = createArchivePreview(config.resourcePath, config.imgCachePath, session)
-    const http = require('../library/http/index.js').default as typeof import('../library/http/index.js').default
     const Fetcher = require('../command/fetch/customer.js').default as typeof import('../command/fetch/customer.js').default
+    const logger = require('../library/logger.js').default as typeof import('../library/logger.js').default
     const accounts = require('../model/mblog_user.js').default as typeof import('../model/mblog_user.js').default
     const jobs = await createJobs({
-      knex, auth, renderHtml, runtimeDirectory: directory,
-      createFetcher: (st: string) => {
-        const fetcher = new Fetcher()
-        fetcher.requestConfig.st = st
-        return fetcher
-      },
+      knex, auth, runtimeDirectory: directory, requestIntervalMs,
+      renderHtml: options => logger.forJob(
+        (level, message) => diagnostics.record(options.jobId, { event: 'html_log', level, message }),
+        () => renderHtml(options),
+      ),
+      onEvent: diagnostics.record,
+      createFetcher: id => new Fetcher(diagnostics.traceRequest(id, (url, init) => auth.request(url, init))),
       schemaSql: await readFile(join(directory, 'command/init.sql'), 'utf8'),
     })
-    http.setWorkbenchTransport(async (input, options) => {
-      const url = new URL(input)
-      for (const [name, value] of Object.entries(options.params ?? {})) {
-        if (value !== null && value !== undefined) url.searchParams.set(name, String(value))
-      }
-      const headers = new Headers()
-      for (const [name, value] of Object.entries(options.headers ?? {})) {
-        if ((typeof value === 'string' || typeof value === 'number') && name.toLowerCase() !== 'cookie') headers.set(name, String(value))
-      }
-      const timeout = AbortSignal.timeout(20000)
-      const signal = options.signal instanceof AbortSignal ? AbortSignal.any([options.signal, timeout]) : timeout
-      const result = isWeiboEndpoint(url) ? await auth.request(url, { headers, signal })
-        : await fetch(url, { redirect: 'error', signal })
-      if (!result.ok) throw new HttpError(result.status, '无法读取微博响应')
-      if (options.responseType === 'text') return result.text()
-      const content = await result.text()
-      try { return JSON.parse(content) } catch { return content }
-    })
 
-    let recovery = auth.check().then(() => jobs.recover()).catch(() => undefined)
+    const recoveryFailed = (error: unknown) => diagnostics.record('service', { event: 'recovery_failed', error })
+    let recovery = auth.check().then(() => jobs.recover()).catch(recoveryFailed)
     function recover() {
-      recovery = recovery.then(() => jobs.recover()).catch(() => undefined)
+      recovery = recovery.then(() => jobs.recover()).catch(recoveryFailed)
       return recovery
     }
 
@@ -186,6 +161,10 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           const task = await resolveWeiboTargets(await readJson(request), auth)
           return json(response, await jobs.create(task), 201)
         }
+        const daily = /^\/api\/jobs\/([a-f0-9-]{36})\/daily\/(\d{1,25})$/.exec(path)
+        if (method === 'GET' && daily) {
+          return json(response, await dailyReport(knex, daily[1], daily[2], url.searchParams.get('month') || ''))
+        }
         const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause)$/.exec(path)
         if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))
         const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)
@@ -196,7 +175,26 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
 
         if (method === 'GET' && path === '/api/archives') return json(response, { users: await accounts.asyncGetUserList() })
-        if (method === 'GET' && path === '/api/log') return json(response, { text: await logTail(config.runtimeLogUri) })
+        if (method === 'GET' && path === '/api/log') {
+          const id = url.searchParams.get('jobId') || undefined
+          if (id && !/^(?:service|[a-f0-9-]{36})$/.test(id)) throw new HttpError(400, '无效的任务编号')
+          return json(response, await diagnostics.logs(id))
+        }
+        if (method === 'POST' && path === '/api/developer') {
+          const enabled = (await readJson(request))?.enabled
+          if (typeof enabled !== 'boolean') throw new HttpError(400, '开发者开关必须为布尔值')
+          diagnostics.setDeveloper(enabled)
+          return json(response, { enabled })
+        }
+        const diagnosis = /^\/api\/diagnostics\/(service|[a-f0-9-]{36})\/(report|analyze)$/.exec(path)
+        if (method === 'POST' && diagnosis) {
+          if (!diagnostics.enabled) throw new HttpError(403, '请先开启开发者模式')
+          const id = diagnosis[1]
+          const job = id === 'service' ? undefined : await jobs.inspect(id)
+          const report = await diagnostics.report(id, job, auth.status())
+          if (diagnosis[2] === 'report') return json(response, report)
+          return json(response, { text: await diagnostics.analyze(id, report.prompt, requestDiagnosis) })
+        }
         const archive = /^\/api\/archives\/(\d{1,24})(\/preview)?$/.exec(path)
         if (archive && method === 'GET') {
           const limit = integer(url.searchParams.get('limit'), 30, 1, 100)
@@ -210,6 +208,9 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         throw new HttpError(404, '稳部落接口不存在')
       } catch (error) {
+        if (!(error instanceof HttpError && error.status === 403)) {
+          diagnostics.record('service', { event: 'http_error', method: request.method, url: request.url, error })
+        }
         if (response.headersSent) return response.destroy()
         const known = error instanceof Error && 'status' in error && Number.isInteger(error.status)
         const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT'
@@ -230,6 +231,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
       port,
       close() {
         closing ??= (async () => {
+          diagnostics.dispose()
           const closed = new Promise<void>(resolve => server.close(() => resolve()))
           await Promise.allSettled([jobs.shutdown(), auth.dispose(), recovery, closed])
           await knex.destroy()
@@ -239,6 +241,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
       },
     }
   } catch (error) {
+    diagnostics.record('service', { event: 'startup_error', error })
     await Promise.allSettled([auth.dispose(), knex.destroy()])
     lease.close()
     throw error
@@ -261,6 +264,7 @@ if (process.send && process.env.STABLOG_WORKBENCH_SESSION) {
   void workbench.then(({ port }) => {
     if (process.connected && !stopping) process.send({ type: 'ready', port })
   }, error => {
+    console.error(error)
     const message = error instanceof Error && error.message.startsWith('另一个稳部落')
       ? error.message : '稳部落运行环境或数据目录初始化失败'
     if (process.connected) process.send({ type: 'startup-error', message }, () => process.exit(1))

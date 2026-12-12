@@ -38,24 +38,39 @@
         <h2>创建任务</h2>
         <label class="field">
           <span>微博主页链接或 UID</span>
-          <textarea name="targets" rows="3" placeholder="粘贴微博主页链接或输入数字 UID，每行一项" required></textarea>
+          <textarea name="targets" id="targets" rows="3" placeholder="粘贴微博主页链接或输入数字 UID，每行一项" required></textarea>
         </label>
         <label class="check">
-          <input type="checkbox" name="offline"><span>使用已有备份生成 HTML</span>
+          <input type="checkbox" name="offline" id="offline"><span>使用已有备份生成 HTML</span>
         </label>
         <fieldset id="fetch-settings">
-          <legend>抓取页码</legend>
-          <div class="fields two">
-            <label class="field"><span>起始页</span><input type="number" name="fromPage" min="1" max="10000" value="1"></label>
-            <label class="field"><span>结束页</span><input type="number" name="toPage" min="1" max="10000" placeholder="最后一页"></label>
+          <legend>抓取日期范围 <span>北京时间</span></legend>
+          <div class="date-presets" role="group" aria-label="快捷选择抓取日期">
+            <button type="button" data-range="all">全部</button>
+            <button type="button" data-range="week">近 7 天</button>
+            <button type="button" data-range="month">近 30 天</button>
+            <button type="button" data-range="year">今年</button>
           </div>
-          <label class="check"><input type="checkbox" name="onlyRetry"><span>只补抓失败项</span></label>
+          <div class="fields two">
+            <label class="field"><span>起始日期</span><input type="date" id="fetch-start" name="fetchStartDate" min="2009-09-01" required></label>
+            <label class="field"><span>结束日期</span><input type="date" id="fetch-end" name="fetchEndDate" required></label>
+          </div>
+          <div id="daily-option">
+            <label class="check"><input type="checkbox" name="verifyDaily" id="verify-daily" aria-describedby="daily-cost"><span>逐日核对</span></label>
+            <p id="daily-cost" class="date-hint">每天单独查询会增加请求次数，相邻请求至少间隔 10 秒。</p>
+          </div>
+          <label class="check"><input type="checkbox" name="onlyRetry" id="only-retry"><span>只补抓已记录的失败项</span></label>
         </fieldset>
         <details class="options">
           <summary>HTML 输出设置</summary>
+          <p class="date-hint">按北京时间筛选本地档案。日期留空时导出全部时段。</p>
+          <div class="export-dates">
+            <button type="button" id="copy-fetch-range" class="secondary">填入抓取日期</button>
+            <button type="button" id="clear-export-range" class="secondary">清空导出日期</button>
+          </div>
           <div class="fields two">
-            <label class="field"><span>起始日期</span><input type="date" name="outputFrom"></label>
-            <label class="field"><span>结束日期</span><input type="date" name="outputTo"></label>
+            <label class="field"><span>导出起始日期</span><input type="date" name="outputFrom"></label>
+            <label class="field"><span>导出结束日期</span><input type="date" name="outputTo"></label>
             <label class="field">
               <span>每卷范围</span>
               <select name="split">
@@ -117,10 +132,66 @@
     </section>
 
     <section id="view-logs" class="panel" aria-labelledby="log-heading" hidden>
-      <div class="panel-heading"><h2 id="log-heading">运行日志</h2><button type="button" id="refresh-log" class="secondary">刷新</button></div>
+      <div class="panel-heading">
+        <h2 id="log-heading">运行日志</h2>
+        <label class="log-switch">开发者模式<input type="checkbox" role="switch" id="developer-mode" aria-describedby="developer-hint" disabled></label>
+      </div>
+      <p id="developer-hint" class="log-note">开启后会在本机完整记录后续抓取响应。只有点击「让 DSH 排障」时，才会将日志原文交给 DSH 默认模型分析。</p>
+      <div class="log-toolbar">
+        <label class="field">
+          <span>日志范围</span>
+          <select id="log-scope">
+            <option value="">全局日志</option>
+            <option value="service">服务日志</option>
+            <optgroup id="log-jobs" label="备份任务"></optgroup>
+          </select>
+        </label>
+        <button type="button" id="refresh-log" class="secondary">刷新</button>
+      </div>
+      <p id="log-folder" class="log-note"></p>
+      <p id="log-write-error" class="job-error" role="alert" hidden></p>
+      <p id="log-hint" class="log-note" hidden>选择服务日志或备份任务后可使用 DSH 排障。</p>
+      <section id="diagnostics" aria-label="DSH 排障" hidden>
+        <div class="job-actions">
+          <button type="button" id="analyze-log">让 DSH 排障</button>
+          <button type="button" id="copy-report" class="secondary">复制排障提示词</button>
+        </div>
+        <p id="diagnostic-message" class="log-note" role="status" hidden></p>
+        <label id="manual-copy" class="field" hidden>
+          <span>请手动复制排障提示词</span>
+          <textarea id="report-prompt" rows="5" readonly></textarea>
+        </label>
+        <div id="analysis-result" hidden>
+          <h3>最近一次分析</h3>
+          <pre id="analysis-text"></pre>
+        </div>
+      </section>
+      <h3>日志原文 <span>最近 64 KB</span></h3>
       <pre id="log">暂无日志</pre>
     </section>
   </main>
+  <dialog id="daily-dialog" aria-labelledby="daily-title">
+    <div class="panel-heading">
+      <div><h2 id="daily-title">每日明细</h2><span id="daily-user"></span></div>
+      <form method="dialog">
+        <button type="button" id="daily-refresh" class="secondary">刷新</button>
+        <button class="secondary" autofocus>关闭</button>
+      </form>
+    </div>
+    <div class="daily-toolbar">
+      <button type="button" id="daily-prev" class="secondary">上月</button>
+      <select id="daily-month" aria-label="选择月份"></select>
+      <button type="button" id="daily-next" class="secondary">下月</button>
+    </div>
+    <p class="date-hint">本地含历史备份，本次按 ID 去重。「—」表示暂无单日总数。点击日期可填入任务。</p>
+    <p id="daily-message" role="status" hidden></p>
+    <div id="daily-scroll">
+      <table aria-label="按北京时间统计每日微博条数">
+        <thead><tr><th scope="col">日期</th><th scope="col">本地</th><th scope="col">本次</th><th scope="col">微博</th><th scope="col">状态</th></tr></thead>
+        <tbody id="daily-rows"></tbody>
+      </table>
+    </div>
+  </dialog>
   <dialog id="login-check-dialog" aria-labelledby="login-check-heading" aria-describedby="login-check-message">
     <h2 id="login-check-heading">登录检查结果</h2>
     <p id="login-check-message"></p>

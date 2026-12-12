@@ -1,11 +1,27 @@
 type View = 'jobs' | 'archives' | 'logs'
 type Auth = { state: string; uid?: string; message?: string }
 type Artifact = { id: string; filename: string }
-type Target = { uid: string; screenName?: string; stage: string; nextPage: number; endPage: number | null; pagesCommitted: number }
+type Target = {
+  uid: string
+  screenName?: string
+  stage: string
+  rangeStart?: string
+  rangeEnd?: string
+  nextPage?: number
+  endPage?: number
+  verifiedRanges: number
+  pendingRanges: number
+  verifiedPosts: number
+  addedPosts: number
+  detailsCompleted: number
+}
 type Job = {
   id: string
+  createdAt: number
   status: string
   phase: 'fetch' | 'html'
+  config: { fetchStartDate: string; fetchEndDate: string; isSkipFetch: boolean; onlyRetry: boolean; verifyDaily: boolean }
+  pendingErrors: number
   error?: string
   targets: Target[]
   artifacts: Artifact[]
@@ -13,6 +29,14 @@ type Job = {
 type State = { auth: Auth; jobs: Job[] }
 type ArchiveUser = { id?: string | number; idstr?: string; uid?: string; screen_name?: string }
 type ArchivePage = { html: string; total: number }
+type DailyCount = {
+  date: string
+  localCount: number
+  observed: number
+  expected: number | null
+  status: 'verified' | 'mismatch' | 'pending' | 'grouped'
+  issue?: string
+}
 
 const authLabels: Record<string, string> = {
   unknown: '正在读取登录状态',
@@ -29,7 +53,7 @@ const statusLabels: Record<string, string> = {
   interrupted: '已中断',
   waiting_login: '等待登录',
   waiting_network: '等待网络',
-  needs_rescan: '待重查页码',
+  needs_rescan: '待核对',
   complete: '已完成',
   failed: '失败',
 }
@@ -57,6 +81,21 @@ const checkLogin = element<HTMLButtonElement>('check-login')
 const loginCheckDialog = element<HTMLDialogElement>('login-check-dialog')
 const createJob = element<HTMLButtonElement>('create-job')
 const form = element<HTMLFormElement>('new-job')
+const fetchStart = element<HTMLInputElement>('fetch-start')
+const fetchEnd = element<HTMLInputElement>('fetch-end')
+const offline = element<HTMLInputElement>('offline')
+const onlyRetry = element<HTMLInputElement>('only-retry')
+const verifyDaily = element<HTMLInputElement>('verify-daily')
+const dailyDialog = element<HTMLDialogElement>('daily-dialog')
+const dailyMonth = element<HTMLSelectElement>('daily-month')
+const dailyPrev = element<HTMLButtonElement>('daily-prev')
+const dailyNext = element<HTMLButtonElement>('daily-next')
+const dailyRows = element('daily-rows')
+const dailyMessage = element('daily-message')
+let dailyTarget: { jobId: string; uid: string }
+let dailyRequest: AbortController | undefined
+const copyFetchRange = element<HTMLButtonElement>('copy-fetch-range')
+const rangeButtons = form.querySelectorAll<HTMLButtonElement>('button[data-range]')
 const archiveSelect = element<HTMLSelectElement>('archive-user')
 const archiveList = element('archive-list')
 const archivePage = element<HTMLInputElement>('archive-page')
@@ -156,15 +195,134 @@ function targetLabel({ uid, screenName }: Target) {
   return screenName ? `${screenName}(${uid})` : uid
 }
 
-function jobProgress(target: Target) {
+function dateRange(start: string, end: string) {
+  return start === end ? start : `${start} 至 ${end}`
+}
+
+function fillDay(uid: string, date: string) {
+  dailyDialog.close()
+  element<HTMLTextAreaElement>('targets').value = uid
+  offline.checked = onlyRetry.checked = false
+  verifyDaily.checked = true
+  fetchStart.value = fetchEnd.value = date
+  updateDateRange()
+  updateFormOptions()
+  showNotice(`已填入账号 ${uid} 和 ${date}，确认后点击「创建备份任务」。`)
+  notice.scrollIntoView({ block: 'start' })
+  fetchStart.focus({ preventScroll: true })
+}
+
+const dailyLabels = { verified: '单日通过', mismatch: '待核对', pending: '待查询', grouped: '整段通过' }
+
+function dailyEntries(uid: string, days: DailyCount[]) {
+  const entries = document.createDocumentFragment()
+  for (const [index, day] of days.entries()) {
+    const row = node('tr')
+    row.dataset.status = day.status
+    const date = node('th')
+    date.scope = 'row'
+    const button = node('button', day.date.slice(5), 'secondary')
+    button.type = 'button'
+    button.setAttribute('aria-label', `将 ${day.date} 填入抓取表单`)
+    button.addEventListener('click', () => fillDay(uid, day.date))
+    date.append(button)
+    const status = day.status === 'verified' && day.expected === 0 ? '确认无记录' : dailyLabels[day.status]
+    row.append(date, node('td', String(day.localCount)), node('td', String(day.observed)),
+      node('td', String(day.expected ?? '—')), node('td', status))
+    entries.append(row)
+    if (day.issue && day.issue !== days[index - 1]?.issue) {
+      const explanation = node('tr')
+      const message = node('td', day.issue, 'daily-issue')
+      message.colSpan = 5
+      explanation.append(message)
+      entries.append(explanation)
+    }
+  }
+  return entries
+}
+
+async function loadDaily() {
+  dailyRequest?.abort()
+  const current = new AbortController()
+  dailyRequest = current
+  const { jobId, uid } = dailyTarget
+  dailyPrev.disabled = dailyMonth.selectedIndex <= 0
+  dailyNext.disabled = dailyMonth.selectedIndex >= dailyMonth.options.length - 1
+  dailyMessage.hidden = false
+  dailyMessage.textContent = '正在读取明细…'
+  dailyRows.replaceChildren()
+  const path = `/api/jobs/${encodeURIComponent(jobId)}/daily/${encodeURIComponent(uid)}?month=${dailyMonth.value}`
+  try {
+    const { days } = await read<{ days: DailyCount[] }>(path, current.signal)
+    if (current.signal.aborted) return
+    dailyRows.replaceChildren(dailyEntries(uid, days))
+    dailyMessage.hidden = days.length > 0
+    if (!days.length) dailyMessage.textContent = '本月没有抓取日期。'
+  } catch (error) {
+    if (!current.signal.aborted) dailyMessage.textContent = error instanceof Error ? error.message : '明细加载失败，请刷新。'
+  }
+}
+
+function openDaily(job: Job, target: Target) {
+  dailyTarget = { jobId: job.id, uid: target.uid }
+  const { fetchStartDate, fetchEndDate } = job.config
+  element('daily-user').textContent = targetLabel(target)
+  const month = new Date(fetchStartDate.slice(0, 7) + '-01T00:00:00Z')
+  const choices: HTMLOptionElement[] = []
+  while (month.toISOString().slice(0, 7) <= fetchEndDate.slice(0, 7)) {
+    const option = node('option', `${month.getUTCFullYear()} 年 ${month.getUTCMonth() + 1} 月`)
+    option.value = month.toISOString().slice(0, 7)
+    choices.push(option)
+    month.setUTCMonth(month.getUTCMonth() + 1)
+  }
+  dailyMonth.replaceChildren(...choices)
+  dailyMonth.value = (target.rangeEnd || fetchEndDate).slice(0, 7)
+  dailyDialog.showModal()
+  void loadDaily()
+}
+
+dailyPrev.addEventListener('click', () => { dailyMonth.selectedIndex--; void loadDaily() })
+dailyNext.addEventListener('click', () => { dailyMonth.selectedIndex++; void loadDaily() })
+dailyMonth.addEventListener('change', () => { void loadDaily() })
+element('daily-refresh').addEventListener('click', () => { void loadDaily() })
+dailyDialog.addEventListener('close', () => {
+  if (!dailyDialog.open) dailyRequest?.abort()
+})
+
+function jobProgress(target: Target, job: Job) {
   const item = node('li')
   const label = targetLabel(target)
-  const details = [label, `已处理 ${target.pagesCommitted} 页`]
-  if (target.stage === 'retry') details.push('补抓中')
-  if (target.stage === 'complete') details.push('抓取阶段完成')
-  if (target.stage === 'fetch') details.push(`下次处理第 ${target.nextPage}${target.endPage === null ? '' : ` / ${target.endPage}`} 页`)
-  item.append(node('span', details.join(' · ')))
-  if (target.stage === 'fetch' && target.endPage && target.nextPage > 0) {
+  const details = job.targets.length > 1 ? [label] : []
+  if (target.stage === 'pending') details.push('等待抓取')
+  if (target.verifiedPosts) details.push(`已核对 ${target.verifiedPosts} 条微博`)
+  else if (target.verifiedRanges && !job.config.onlyRetry) {
+    const empty = target.stage === 'complete' && !target.pendingRanges
+    details.push(empty ? '已核对，所选时段未查到微博' : `已核对 ${target.verifiedRanges} 个时段`)
+  }
+  if (target.addedPosts || (target.stage === 'complete' && target.verifiedPosts)) {
+    details.push(`新增 ${target.addedPosts} 条`)
+  }
+  if (target.pendingRanges) details.push(`${target.pendingRanges} 个时段待核对`)
+  if (target.detailsCompleted) details.push(`已补全 ${target.detailsCompleted} 条详情`)
+  if (target.stage === 'details' && job.status === 'running') details.push('正在补全长文和文章')
+  if (job.config.onlyRetry && target.stage === 'complete' && !target.detailsCompleted && !job.pendingErrors) {
+    details.push('所选时段没有待补全的详情')
+  }
+  const subset = target.rangeStart !== job.config.fetchStartDate || target.rangeEnd !== job.config.fetchEndDate
+  if (subset && target.rangeStart && target.rangeEnd && target.stage === 'fetch') {
+    details.push(`当前 ${dateRange(target.rangeStart, target.rangeEnd)}`)
+  }
+  const showPage = target.stage === 'fetch' && job.status !== 'needs_rescan' && target.endPage > 1
+  if (showPage) details.push(`第 ${target.nextPage} / ${target.endPage} 页`)
+  if (details.length) item.append(node('span', details.join(' · ')))
+  if (!job.config.onlyRetry) {
+    const button = node('button', '每日明细', 'secondary')
+    button.type = 'button'
+    button.setAttribute('aria-label', `${label} 的每日明细`)
+    button.addEventListener('click', () => openDaily(job, target))
+    item.append(button)
+  }
+  if (showPage) {
     const progress = node('progress')
     progress.setAttribute('aria-label', `${label} 的抓取位置`)
     progress.max = target.endPage
@@ -178,13 +336,24 @@ function jobItem(job: Job) {
   const item = node('article', undefined, 'job')
   const title = node('div', undefined, 'job-title')
   const labels = job.targets.map(targetLabel)
-  const phase = job.status === 'running' ? (job.phase === 'html' ? ' · 正在生成 HTML' : ' · 正在抓取') : ''
-  title.append(node('h3', labels.join('、') || '微博备份'), node('span', (statusLabels[job.status] ?? job.status) + phase, 'job-status'))
+  const phase = job.phase === 'html' ? '正在生成 HTML' : '正在抓取'
+  const status = job.status === 'running' ? phase : statusLabels[job.status] ?? job.status
+  const statusText = node('span', status, 'job-status')
+  const needsAttention = ['needs_rescan', 'waiting_network', 'waiting_login', 'failed'].includes(job.status)
+  if (needsAttention) statusText.dataset.attention = 'true'
+  title.append(node('h3', labels.join('、') || '微博备份'), statusText)
   item.append(title)
-  if (job.targets.length) {
+  const { fetchStartDate, fetchEndDate, isSkipFetch, onlyRetry } = job.config
+  const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
+  item.append(node('p', isSkipFetch ? '使用本地档案生成 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`, 'job-range'))
+  if (!isSkipFetch) {
     const progressList = node('ul', undefined, 'job-targets')
-    progressList.append(...job.targets.map(jobProgress))
+    progressList.append(...job.targets.map(target => jobProgress(target, job)))
+    if (job.pendingErrors) progressList.append(node('li', `还有 ${job.pendingErrors} 条详情待补全`))
     item.append(progressList)
+  }
+  if (job.status === 'complete' && !job.artifacts.length) {
+    item.append(node('p', '本地档案中没有符合导出条件的微博，未生成 ZIP。', 'job-range'))
   }
   if (job.error) item.append(node('p', job.error, 'job-error'))
   const actions = node('div', undefined, 'job-actions')
@@ -195,10 +364,20 @@ function jobItem(job: Job) {
     }))
   }
   if (canResume.has(job.status)) {
-    actions.append(action(job.status === 'needs_rescan' ? '重新扫描' : '继续', async () => {
+    actions.append(action(job.status === 'needs_rescan' ? '重扫待核对时段' : '继续', async () => {
       await post(`/api/jobs/${encodeURIComponent(job.id)}/resume`)
       await refreshState()
     }))
+  }
+  if (needsAttention || (job.status === 'complete' && job.pendingErrors && !isSkipFetch)) {
+    const inspect = node('button', '排查问题', 'secondary')
+    inspect.type = 'button'
+    inspect.addEventListener('click', () => {
+      logScope.value = job.id
+      document.querySelector<HTMLButtonElement>('nav [data-view="logs"]').click()
+      logScope.focus()
+    })
+    actions.append(inspect)
   }
   for (const artifact of job.artifacts) {
     actions.append(action(`保存 ${artifact.filename}`, async () => {
@@ -218,6 +397,7 @@ async function refreshState() {
     const jobs = JSON.stringify(state.jobs)
     if (jobs !== lastJobs) {
       lastJobs = jobs
+      updateLogJobs(state.jobs)
       element('job-count').textContent = state.jobs.length ? `共 ${state.jobs.length} 项` : ''
       element('job-list').replaceChildren(...(state.jobs.length ? state.jobs.map(jobItem) : [node('p', '暂无备份任务', 'empty')]))
     }
@@ -226,9 +406,28 @@ async function refreshState() {
   }
 }
 
+function updateDateRange(preset?: string) {
+  const beijingNow = Date.now() + 8 * 60 * 60 * 1000
+  const daysAgo = (days: number) => new Date(beijingNow - days * 86_400_000).toISOString().slice(0, 10)
+  const today = daysAgo(0)
+  const starts: Record<string, string> = {
+    all: fetchStart.min, week: daysAgo(6), month: daysAgo(29), year: today.slice(0, 4) + '-01-01',
+  }
+  if (preset) {
+    fetchStart.value = starts[preset]
+    fetchEnd.value = today
+  }
+  fetchStart.max = fetchEnd.max = today
+  fetchEnd.min = fetchStart.value || fetchStart.min
+  for (const button of rangeButtons) {
+    const selected = fetchStart.value === starts[button.dataset.range] && fetchEnd.value === today
+    button.setAttribute('aria-pressed', String(selected))
+  }
+}
+
 function dateMs(value: string, end = false) {
   if (!value) return undefined
-  const ms = new Date(value + (end ? 'T23:59:59.999' : 'T00:00:00')).getTime()
+  const ms = Date.parse(value + (end ? 'T23:59:59.999+08:00' : 'T00:00:00+08:00'))
   if (!Number.isFinite(ms)) throw new Error('日期无效')
   return ms
 }
@@ -243,24 +442,22 @@ function taskConfig() {
   if (!targets.length || targets.length > 100) {
     throw new Error('请输入 1 到 100 项微博 UID 或主页链接')
   }
-  const fetchStartAtPageNo = Number(get('fromPage') || 1)
-  const fetchEndAtPageNo = get('toPage') ? Number(get('toPage')) : undefined
   const outputStartAtMs = dateMs(get('outputFrom'))
   const outputEndAtMs = dateMs(get('outputTo'), true)
-  if (fetchEndAtPageNo !== undefined && fetchEndAtPageNo < fetchStartAtPageNo) throw new Error('结束页必须大于等于起始页')
   if (outputEndAtMs !== undefined && outputStartAtMs !== undefined && outputEndAtMs < outputStartAtMs) {
-    throw new Error('结束日期必须大于等于起始日期')
+    throw new Error('导出结束日期不能早于起始日期')
   }
   return {
     configList: targets.map(uid => ({ uid })),
-    fetchStartAtPageNo,
-    fetchEndAtPageNo,
+    fetchStartDate: get('fetchStartDate') || undefined,
+    fetchEndDate: get('fetchEndDate') || undefined,
     outputStartAtMs,
     outputEndAtMs,
     imageQuilty: get('images'),
     postAtOrderBy: get('order'),
     volumeSplitBy: get('split'),
     volumeSplitCount: Number(get('splitCount')),
+    verifyDaily: values.has('verifyDaily') && !values.has('offline') && !values.has('onlyRetry'),
     onlyRetry: values.has('onlyRetry'),
     isSkipFetch: values.has('offline'),
     isOnlyArticle: values.has('onlyArticle'),
@@ -437,10 +634,192 @@ async function saveArchive(artifact: Artifact, jobId: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
-async function loadLog() {
-  const { text } = await read<{ text: string }>('/api/log')
-  element('log').textContent = text || '暂无日志'
+type LogSnapshot = {
+  text: string
+  developer: boolean
+  folder: string
+  writeFailure: string
+  analysis: string
+  analyzing: boolean
 }
+
+const logScope = element<HTMLSelectElement>('log-scope')
+const developerMode = element<HTMLInputElement>('developer-mode')
+const analyzeLog = element<HTMLButtonElement>('analyze-log')
+const copyReport = element<HTMLButtonElement>('copy-report')
+const reportPrompt = element<HTMLTextAreaElement>('report-prompt')
+const analyzing = new Set<string>()
+let logRequest: AbortController | undefined
+let logData: LogSnapshot | undefined
+let scopeVersion = 0
+let savingDeveloper = false
+
+function updateLogJobs(jobs: Job[]) {
+  const selected = logScope.value
+  const options = jobs.map(job => {
+    const time = new Date(job.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+    const option = node('option', `${time} · ${job.targets.map(targetLabel).join('、')}`)
+    option.value = job.id
+    return option
+  })
+  // Keep a selected older task even if it falls out of the latest jobs list.
+  if (selected && selected !== 'service' && !jobs.some(job => job.id === selected)) {
+    options.push(logScope.selectedOptions[0])
+  }
+  element('log-jobs').replaceChildren(...options)
+  logScope.value = selected
+}
+
+function diagnosticMessage(message = '', error = false) {
+  const status = element('diagnostic-message')
+  status.hidden = !message
+  status.className = error ? 'job-error' : 'log-note'
+  status.textContent = message
+}
+
+function displayLog() {
+  const scope = logScope.value
+  const developer = !!logData?.developer
+  const pending = analyzing.has(scope) || logData?.analyzing
+  developerMode.disabled = !logData || savingDeveloper
+  if (!savingDeveloper && logData) developerMode.checked = developer
+  element('log-folder').textContent = logData?.folder ? `诊断目录 · ${logData.folder}` : ''
+  const failure = element('log-write-error')
+  failure.hidden = !logData?.writeFailure
+  failure.textContent = logData?.writeFailure ? `日志写入失败，${logData.writeFailure}` : ''
+  element('log-hint').hidden = !developer || !!scope
+  element('diagnostics').hidden = !developer || !scope || savingDeveloper
+  analyzeLog.disabled = !!pending
+  analyzeLog.textContent = pending ? 'DSH 分析中…' : '让 DSH 排障'
+  element('analysis-result').hidden = !logData?.analysis
+  const analysis = element('analysis-text')
+  const result = logData?.analysis || ''
+  if (analysis.textContent !== result) analysis.textContent = result
+  const log = element('log')
+  const text = logData ? logData.text || '暂无日志' : '正在读取日志…'
+  if (log.textContent !== text) {
+    const follow = !logData || log.scrollTop + log.clientHeight >= log.scrollHeight - 8
+    log.textContent = text
+    if (follow) log.scrollTop = log.scrollHeight
+  }
+}
+
+function cancelLogRead() {
+  logRequest?.abort()
+  logRequest = undefined
+}
+
+async function loadLog() {
+  if (logRequest || savingDeveloper) return
+  const request = new AbortController()
+  logRequest = request
+  const query = logScope.value ? `?jobId=${encodeURIComponent(logScope.value)}` : ''
+  try {
+    const data = await read<LogSnapshot>('/api/log' + query, request.signal)
+    if (request.signal.aborted) return
+    logData = data
+    displayLog()
+  } catch (error) {
+    if (!request.signal.aborted) {
+      if (!logData) element('log').textContent = '日志读取失败，请刷新。'
+      throw error
+    }
+  } finally {
+    if (logRequest === request) logRequest = undefined
+  }
+}
+
+function selectLog() {
+  cancelLogRead()
+  scopeVersion++
+  logData = undefined
+  diagnosticMessage()
+  reportPrompt.value = ''
+  element('manual-copy').hidden = true
+  copyReport.disabled = false
+  displayLog()
+  return loadLog().catch(onError)
+}
+
+async function changeDeveloperMode() {
+  if (savingDeveloper || !logData) return
+  const enabled = developerMode.checked
+  savingDeveloper = true
+  cancelLogRead()
+  displayLog()
+  try {
+    const response = await post('/api/developer', { enabled })
+    const result = await response.json() as { enabled: boolean }
+    developerMode.checked = result.enabled
+  } catch (error) {
+    developerMode.checked = !enabled
+    onError(error)
+  } finally {
+    savingDeveloper = false
+    selectLog()
+  }
+}
+
+async function requestAnalysis() {
+  const id = logScope.value
+  if (!id || !logData?.developer || savingDeveloper || analyzing.has(id) || logData.analyzing) return
+  analyzing.add(id)
+  diagnosticMessage()
+  displayLog()
+  try {
+    const response = await route(`/api/diagnostics/${encodeURIComponent(id)}/analyze`, {
+      method: 'POST', signal: AbortSignal.timeout(180_000),
+    })
+    const { text } = await response.json() as { text: string }
+    if (id === logScope.value && logData?.developer) {
+      cancelLogRead()
+      logData.analysis = text
+      logData.analyzing = false
+    }
+  } catch (error) {
+    if (id === logScope.value && logData?.developer) {
+      const message = error.name === 'TimeoutError' ? '分析已超过 3 分钟，请稍后刷新查看结果。' : error.message
+      diagnosticMessage(message, true)
+    }
+  } finally {
+    analyzing.delete(id)
+    if (id === logScope.value) displayLog()
+  }
+}
+
+async function copyDiagnosticPrompt() {
+  const id = logScope.value
+  if (!id || !logData?.developer || savingDeveloper || copyReport.disabled) return
+  const version = scopeVersion
+  copyReport.disabled = true
+  element('manual-copy').hidden = true
+  diagnosticMessage('正在生成排障提示词…')
+  try {
+    const response = await post(`/api/diagnostics/${encodeURIComponent(id)}/report`)
+    const { file, prompt } = await response.json() as { file: string; prompt: string }
+    if (version !== scopeVersion || !logData?.developer || savingDeveloper) return
+    try {
+      await navigator.clipboard.writeText(prompt)
+      if (version === scopeVersion) diagnosticMessage(`排障提示词已复制。报告保存在 ${file}`)
+    } catch {
+      if (version !== scopeVersion) return
+      diagnosticMessage(`报告保存在 ${file}`)
+      reportPrompt.value = prompt
+      element('manual-copy').hidden = false
+      reportPrompt.focus()
+      reportPrompt.select()
+    }
+  } catch (error) {
+    if (version === scopeVersion) diagnosticMessage(error.message, true)
+  } finally {
+    if (version === scopeVersion) copyReport.disabled = false
+  }
+}
+
+logScope.addEventListener('change', selectLog)
+developerMode.addEventListener('change', () => { void changeDeveloperMode() })
+analyzeLog.addEventListener('click', () => { void requestAnalysis() })
+copyReport.addEventListener('click', () => { void copyDiagnosticPrompt() })
 
 function onError(error: unknown) {
   showNotice(error instanceof Error ? error.message : String(error), true)
@@ -462,9 +841,27 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]'
       archiveRequest?.abort()
       clearArchivePreview()
     }
-    if (view === 'logs') void loadLog().catch(onError)
+    if (view === 'logs') selectLog()
   })
 }
+
+updateDateRange('all')
+for (const button of rangeButtons) {
+  button.addEventListener('click', () => updateDateRange(button.dataset.range))
+}
+fetchStart.addEventListener('input', () => updateDateRange())
+fetchEnd.addEventListener('input', () => updateDateRange())
+window.addEventListener('focus', () => {
+  const selected = form.querySelector<HTMLButtonElement>('button[data-range][aria-pressed="true"]')
+  updateDateRange(selected?.dataset.range)
+})
+
+function setExportDates(from: string, to: string) {
+  form.querySelector<HTMLInputElement>('[name="outputFrom"]').value = from
+  form.querySelector<HTMLInputElement>('[name="outputTo"]').value = to
+}
+copyFetchRange.addEventListener('click', () => setExportDates(fetchStart.value, fetchEnd.value))
+element('clear-export-range').addEventListener('click', () => setExportDates('', ''))
 
 form.addEventListener('submit', event => {
   event.preventDefault()
@@ -474,11 +871,14 @@ form.addEventListener('submit', event => {
     await refreshState()
   })
 })
-form.addEventListener('change', () => {
-  const values = new FormData(form)
-  element<HTMLFieldSetElement>('fetch-settings').disabled = values.has('offline')
-  element('split-count-field').hidden = values.get('split') !== 'count'
-})
+function updateFormOptions() {
+  element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked
+  copyFetchRange.hidden = offline.checked
+  verifyDaily.disabled = offline.checked || onlyRetry.checked
+  element('daily-option').hidden = verifyDaily.disabled
+  element('split-count-field').hidden = new FormData(form).get('split') !== 'count'
+}
+form.addEventListener('change', updateFormOptions)
 
 login.addEventListener('click', () => {
   void run(login, async () => {

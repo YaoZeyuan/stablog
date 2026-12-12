@@ -2,9 +2,8 @@ import React from 'react'
 import ReactDomServer from 'react-dom/server'
 import TypeWeibo, { TypeWeiboListByDay } from '../type/namespace/weibo'
 import CommonUtil from '../library/util/common'
-import dayjs from 'dayjs'
+import { weiboDay } from '../library/weibo-date'
 import _ from 'lodash'
-import DATE_FORMAT from '../constant/date_format'
 import Logger from '../library/logger'
 
 class Base {
@@ -22,7 +21,7 @@ class Base {
     }
 
     const indexTableElement = (
-      <div className="panel panel-success center-block">
+      <div key="index" className="panel panel-success center-block">
         <div className="panel-heading">{bookname}</div>
         <div className="list-group">
           <ol>{indexList}</ol>
@@ -123,10 +122,9 @@ class Base {
       let mblogPictureList = []
       if (mblog?.pics?.length > 0) {
         // 是否有图片
-        let picIndex = 0
         for (let picture of mblog.pics) {
           let picEle = (
-            <li key={picIndex} className="m-auto-box">
+            <li key={picture.pid || picture.large.url} className="m-auto-box">
               <div className="m-img-box m-imghold-square">
                 <img src={picture.large.url} />
               </div>
@@ -217,10 +215,9 @@ class Base {
     let mblogPictureList = []
     if (mblog?.pics?.length > 0) {
       // 是否有图片
-      let picIndex = 0
       for (let picture of mblog.pics) {
         let picEle = (
-          <li key={picIndex} className="m-auto-box">
+          <li key={picture.pid || picture.large.url} className="m-auto-box">
             <div className="m-img-box m-imghold-square">
               <img src={picture.large.url} />
             </div>
@@ -275,7 +272,7 @@ class Base {
                     </a>
                     <h4 className="m-text-cut">
                       <span className="time">
-                        {dayjs.unix(mblog.created_timestamp_at as number).format(DATE_FORMAT.DISPLAY_BY_DAY)}
+                        {weiboDay(mblog.created_timestamp_at)}
                       </span>
                     </h4>
                   </div>

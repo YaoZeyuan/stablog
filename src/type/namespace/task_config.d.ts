@@ -21,14 +21,10 @@ declare namespace TaskConfig {
      * 微博排序方式: 按发布事件升序排列, 按发布时间降序排列
      */
     postAtOrderBy: 'desc' | 'asc'
-    /**
-     * 开始抓取的页码数, 默认为0(方便抓取区间数据)
-     */
-    fetchStartAtPageNo: number
-    /**
-     * 结束抓取的页码数, 默认为10000(方便抓取区间数据)
-     */
-    fetchEndAtPageNo: number
+    /** 北京时间 YYYY-MM-DD，包含起止当天。 */
+    fetchStartDate: string
+    fetchEndDate: string
+    verifyDaily: boolean
     /**
      * 输出微博时间段-开始时间(毫秒)
      */
@@ -36,7 +32,7 @@ declare namespace TaskConfig {
     /**
      * 输出微博时间段-结束时间(毫秒)
      */
-    outputEndAtMs: number
+    outputEndAtMs?: number
     /**
      * 是否只进行重抓
      */

@@ -1,34 +1,87 @@
-CREATE TABLE  IF NOT EXISTS `total_mblog` (
-  `id` varchar(30) NOT NULL , ---- COMMENT '微博id，唯一值',
-  `author_uid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '博主uid',
-  `is_retweet`	INTEGER NOT NULL DEFAULT 0, ---- COMMENT '是否为转发微博',
-  `is_article`	INTEGER NOT NULL DEFAULT 0, ---- COMMENT '是否为文章',
-  `post_publish_at` int(10) NOT NULL DEFAULT 0, ---- COMMENT '微博记录发布时间戳,方便排序',
-  `raw_json` text, --- COMMENT '原始响应json'
-  PRIMARY KEY (`id`)
-); 
+CREATE TABLE IF NOT EXISTS total_user (
+  author_uid TEXT PRIMARY KEY,
+  raw_json TEXT NOT NULL
+);
 
-CREATE TABLE  IF NOT EXISTS `fetch_error_record` (
-  `id`  INTEGER PRIMARY KEY AUTOINCREMENT, ---- COMMENT '记录id',
-  `author_uid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '博主uid',
-  `resource_type` varchar(30) NOT NULL DEFAULT 'weibo_page', ---- COMMENT '错误类型: weibo_page=>页面抓取失败, long_text_weibo => 长微博抓取失败, article => 文章抓取失败',
-  `long_text_weibo_id` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '抓取失败的长微博id',
-  `article_url` varchar(1000) NOT NULL DEFAULT '', ---- COMMENT '抓取失败的微博文章url',
-  `lastest_page_mid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '上一页成功抓取的微博id, 重抓时, 使用微博id进行抓取',
-  `lastest_page_offset` int(10) NOT NULL DEFAULT 1, ---- COMMENT '距离最近成功抓取微博的页码, 重抓时, 通过该页面确认应向后抓取多少页, 默认只抓取一页',
-  `error_info_json` text, --- COMMENT '报错内容json, 用于调试'
-  `debug_info_json` text, --- COMMENT '当时运行配置, 用于调试'
-  `mblog_json` text --- COMMENT '故障微博记录, 二次抓取时使用'
-); 
+CREATE TABLE IF NOT EXISTS total_mblog (
+  id TEXT PRIMARY KEY,
+  author_uid TEXT NOT NULL,
+  is_retweet INTEGER NOT NULL DEFAULT 0,
+  is_article INTEGER NOT NULL DEFAULT 0,
+  post_publish_at INTEGER NOT NULL,
+  raw_json TEXT NOT NULL
+);
 
----- 添加唯一索引, 方便执行replace into
----- 当有多个相同lastest_page_mid, 只有 lastest_page_offset 不同时, 说明连续多页抓取失败, 只要记录最后一个lastest_page_mid和最大的offset即可
-CREATE UNIQUE INDEX IF NOT EXISTS uniq_fetch_error_record
-on fetch_error_record (author_uid, resource_type, long_text_weibo_id, article_url, lastest_page_mid);
+CREATE INDEX IF NOT EXISTS archive_by_author_date ON total_mblog(author_uid, post_publish_at, id);
 
-CREATE TABLE  IF NOT EXISTS `total_user` (
-  `author_uid` varchar(30) NOT NULL DEFAULT '', ---- COMMENT '博主uid',
-  `raw_json` text, --- COMMENT '原始响应json'
-  PRIMARY KEY (`author_uid`)
-); 
+CREATE TABLE IF NOT EXISTS pending_detail (
+  post_id TEXT PRIMARY KEY REFERENCES total_mblog(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS backup_job (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  config TEXT NOT NULL,
+  account_uid TEXT,
+  error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS backup_target (
+  job_id TEXT NOT NULL REFERENCES backup_job(id) ON DELETE CASCADE,
+  uid TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  stage TEXT NOT NULL,
+  pages_committed INTEGER NOT NULL DEFAULT 0,
+  added_posts INTEGER NOT NULL DEFAULT 0,
+  details_completed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id, uid)
+);
+
+CREATE TABLE IF NOT EXISTS backup_range (
+  id INTEGER PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  parent_id INTEGER REFERENCES backup_range(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  next_page INTEGER NOT NULL DEFAULT 1,
+  expected INTEGER,
+  issue TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY (job_id, uid) REFERENCES backup_target(job_id, uid) ON DELETE CASCADE,
+  UNIQUE (job_id, uid, start_date, end_date)
+);
+
+CREATE INDEX IF NOT EXISTS range_children ON backup_range(parent_id);
+CREATE INDEX IF NOT EXISTS range_by_state ON backup_range(job_id, uid, state, end_date);
+
+-- Keep small daily totals after the larger ranges and their ID sets are retired.
+CREATE TABLE IF NOT EXISTS backup_day (
+  job_id TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  date TEXT NOT NULL,
+  expected INTEGER,
+  observed INTEGER NOT NULL,
+  PRIMARY KEY (job_id, uid, date),
+  FOREIGN KEY (job_id, uid) REFERENCES backup_target(job_id, uid) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+-- Only unfinished ranges need to retain the IDs observed across their pages.
+CREATE TABLE IF NOT EXISTS backup_seen (
+  range_id INTEGER NOT NULL REFERENCES backup_range(id) ON DELETE CASCADE,
+  post_id TEXT NOT NULL REFERENCES total_mblog(id),
+  PRIMARY KEY (range_id, post_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS backup_artifact (
+  job_id TEXT NOT NULL REFERENCES backup_job(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  archive_path TEXT NOT NULL,
+  PRIMARY KEY (job_id, id)
+);
 
