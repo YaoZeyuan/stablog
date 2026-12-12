@@ -71,6 +71,12 @@ test('日志能区分抓取阶段、抓取结束等待导出以及实际开始�
   assert.match(summary(started), /开始导出/)
 })
 
+test('删除任务的日志事件显示中文说明', () => {
+  const list = container()
+  renderLogEvents(list, events({ time, event: 'job_deleted' }), false)
+  assert.match(summary(list.children[0]), /任务已删除/)
+})
+
 const first = '11111111-1111-4111-8111-111111111111'
 const second = '22222222-2222-4222-8222-222222222222'
 const filename = '33333333-3333-4333-8333-333333333333.txt'

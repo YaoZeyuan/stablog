@@ -64,7 +64,7 @@ const labels: Record<string, string> = {
   developer_mode: '开发者模式', http_error: '服务错误', diagnosis_failed: '排障失败',
   archive_imported: '档案导入完成',
   job_created: '任务创建', job_started: '任务开始', job_stopped: '任务停止', job_complete: '任务完成',
-  job_status: '任务状态', job_failed: '任务失败', worker_failed: '执行失败', queue_failed: '队列异常',
+  job_status: '任务状态', job_deleted: '任务已删除', job_failed: '任务失败', worker_failed: '执行失败', queue_failed: '队列异常',
   resume_requested: '继续任务', pause_requested: '暂停任务', login_checked: '登录检查',
   target_started: '开始抓取', target_complete: '抓取结束', needs_rescan: '待核对',
   ranges_reused: '沿用历史记录',

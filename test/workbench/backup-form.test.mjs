@@ -160,6 +160,54 @@ test('PDF 默认关闭，只有勾选时检测浏览器，缺少时可打开 Chr
   assert.deepEqual(posted.at(-1), ['/api/jobs', true])
 })
 
+function changeBackupOption(field, id, checked) {
+  const target = field(id)
+  target.checked = checked
+  target.change?.({ target })
+  field('new-job').change({ target })
+}
+
+test('跳过抓取时默认同时导出 PDF，立即提交共用一次检测，取消 PDF 后可只导出 HTML', async () => {
+  const { browser, field } = await loadForm()
+  const pending = Promise.withResolvers()
+  const calls = [], posted = []
+  browser.window.matchMedia = () => ({ matches: false })
+  browser.refreshState = async () => {}
+  browser.post = async (path, config) => posted.push([path, config.isSkipFetch, config.exportPdf])
+  browser.fetch = path => { calls.push(path); return pending.promise }
+  changeBackupOption(field, 'offline', true)
+  assert.equal(field('export-pdf').checked, true)
+  assert.deepEqual(calls, ['/api/pdf/browser'])
+  const submitted = browser.createBackup(browser.taskConfig())
+  assert.deepEqual(posted, [])
+  pending.resolve(Response.json({ available: true }))
+  await submitted
+  assert.deepEqual(posted, [['/api/jobs', true, true]])
+
+  changeBackupOption(field, 'export-pdf', false)
+  field('new-job').change({ target: { name: 'order', value: 'asc' } })
+  assert.equal(field('export-pdf').checked, false)
+  await browser.createBackup(browser.taskConfig())
+  assert.deepEqual(posted, [['/api/jobs', true, true], ['/api/jobs', true, false]])
+  assert.deepEqual(calls, ['/api/pdf/browser'])
+})
+
+test('关闭跳过抓取时只撤销自动勾选的 PDF，保留用户原本的选择', async () => {
+  const { browser, field } = await loadForm()
+  browser.fetch = async () => Response.json({ available: true })
+  changeBackupOption(field, 'offline', true)
+  assert.equal(field('export-pdf').checked, true)
+  changeBackupOption(field, 'offline', false)
+  assert.equal(browser.taskConfig().isSkipFetch, false)
+  assert.equal(browser.taskConfig().exportPdf, false)
+
+  changeBackupOption(field, 'export-pdf', true)
+  changeBackupOption(field, 'offline', true)
+  changeBackupOption(field, 'offline', false)
+  assert.equal(browser.taskConfig().isSkipFetch, false)
+  assert.equal(browser.taskConfig().exportPdf, true)
+})
+
 test('浏览器检测失败或取消时仍可只导出 HTML，过期结果不会重新弹窗', async () => {
   const { browser, field } = await loadForm()
   const option = field('export-pdf')
@@ -267,6 +315,64 @@ test('任务卡和日志选择器分别显示抓取、导出和各自排队的�
   browser.displayJobs()
   assert.equal(summary.hidden, true)
   assert.equal(list.children.length, 1)
+})
+
+test('任意状态的任务都可删除，确认前不发送请求，成功后移除任务和日志筛选，过期轮询不会恢复任务', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  assert.match(markup, /<dialog id="delete-job-dialog"[^]*?正在执行[^]*?停止[^]*?已保存的微博、图片和导出文件都会保留。[^]*?<\/dialog>/)
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const list = field('job-list')
+  const options = field('log-jobs')
+  list.replaceChildren = options.replaceChildren = function (...items) { this.children = items }
+  field('job-filter').value = 'all'
+  const dialog = field('delete-job-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  const confirm = field('confirm-delete-job')
+  const job = {
+    id: 'job-1', phase: 'fetch', status: 'running', config: browser.taskConfig(),
+    targets: [{ uid: '42', screenName: '测试账号', stage: 'pending' }], artifacts: [],
+  }
+  const other = { ...job, id: 'job-2', phase: 'html', status: 'complete' }
+  const remove = card => card.children.at(-1).children.find(button => button.textContent === '删除任务')
+  for (const status of ['queued', 'running', 'paused', 'interrupted', 'waiting_network', 'waiting_login', 'needs_rescan', 'failed', 'complete']) {
+    assert.ok(remove(browser.jobItem({ ...job, status })), status)
+  }
+  browser.updateJobs([job, other])
+  field('log-scope').value = job.id
+  const posts = []
+  const stale = Promise.withResolvers()
+  const state = { auth: { state: 'authenticated' }, jobs: [other] }
+  let polls = 0
+  browser.fetch = async (path, options) => {
+    if (path === '/api/state') return ++polls === 1 ? stale.promise : Response.json(state)
+    posts.push([path, options.method, options.body])
+    return posts.length === 1 ? Response.json({ error: '请稍后再试' }, { status: 409 }) : Response.json({ deleted: true })
+  }
+  remove(list.children[0]).click()
+  assert.equal(dialog.open, true)
+  assert.match(field('delete-job-summary').textContent, /测试账号\(42\)/)
+  field('cancel-delete-job').click()
+  assert.equal(dialog.open, false)
+  assert.equal(posts.length, 0)
+  remove(list.children[0]).click()
+  await confirm.click()
+  assert.equal(dialog.open, true)
+  assert.match(field('delete-job-error').textContent, /请稍后再试/)
+  assert.equal(list.children.length, 2)
+  assert.equal(field('log-scope').value, job.id)
+  const pending = browser.refreshState()
+  await Promise.all([confirm.click(), confirm.click()])
+  assert.deepEqual(posts, Array(2).fill(['/api/jobs/job-1/delete', 'POST', '{}']))
+  assert.equal(dialog.open, false)
+  assert.equal(polls, 2)
+  stale.resolve(Response.json({ ...state, jobs: [job, other] }))
+  await pending
+  assert.equal(list.children.length, 1)
+  assert.equal(field('log-scope').value, '')
+  assert.deepEqual(options.children.map(option => option.value), [other.id])
+  assert.match(field('notice').textContent, /任务已删除/)
 })
 
 test('本地档案默认从旧到新，切换排序回到首页，翻页和换账号保留当前顺序', async () => {

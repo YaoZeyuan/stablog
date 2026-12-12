@@ -141,6 +141,10 @@ const loginCheckDialog = element<HTMLDialogElement>('login-check-dialog')
 const checkVersion = element<HTMLButtonElement>('check-version')
 const versionDialog = element<HTMLDialogElement>('version-dialog')
 const createJob = element<HTMLButtonElement>('create-job')
+const deleteJobDialog = element<HTMLDialogElement>('delete-job-dialog')
+const confirmDeleteJob = element<HTMLButtonElement>('confirm-delete-job')
+const cancelDeleteJob = element<HTMLButtonElement>('cancel-delete-job')
+const deleteJobError = element('delete-job-error')
 const form = element<HTMLFormElement>('new-job')
 const myUid = element<HTMLButtonElement>('my-uid')
 const targetsField = element<HTMLTextAreaElement>('targets')
@@ -200,7 +204,7 @@ let archiveRequest: AbortController | undefined
 let searchRequest: AbortController | undefined
 let archiveResizeObserver: ResizeObserver | undefined
 let openArchive: OpenArchive | undefined
-let statePending = false
+let statePending: Promise<State> | undefined
 
 function showNotice(text: string, error = false) {
   notice.hidden = !text
@@ -1035,7 +1039,7 @@ function jobItem(job: Job) {
   account.append(name)
   const { fetchStartDate, fetchEndDate, isSkipFetch, onlyRetry } = job.config
   const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
-  const description = isSkipFetch ? '使用本地档案生成 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`
+  const description = isSkipFetch ? '从本地数据导出 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`
   account.append(node('p', description + (job.config.exportPdf ? ' · 同时导出 PDF' : ''), 'job-range'))
   title.append(avatar, account, node('span', jobStatus(job), 'job-status'))
   item.append(title)
@@ -1079,7 +1083,17 @@ function jobItem(job: Job) {
     logScope.focus({ preventScroll: true })
     element('view-logs').scrollIntoView({ block: 'start' })
   })
-  actions.append(inspect)
+  const remove = node('button', '删除任务', 'text-action delete-job')
+  remove.type = 'button'
+  remove.addEventListener('click', () => {
+    deleteJobDialog.dataset.jobId = job.id
+    const account = first ? targetLabel(first) : '微博备份'
+    const group = job.targets.length > 1 ? ` 等 ${job.targets.length} 个账号` : ''
+    element('delete-job-summary').textContent = account + group + (job.createdAt ? ` · 创建于 ${queryTime(job.createdAt)}` : '')
+    deleteJobError.hidden = true
+    deleteJobDialog.showModal()
+  })
+  actions.append(inspect, remove)
   for (const artifact of job.artifacts) {
     const save = action('', async () => saveArchive({
       type: 'stablog:save', jobId: job.id, id: artifact.id, filename: artifact.filename,
@@ -1129,6 +1143,52 @@ function displayJobs() {
 }
 jobFilter.addEventListener('change', displayJobs)
 
+function updateJobs(jobs: Job[]) {
+  const snapshot = JSON.stringify(jobs)
+  if (snapshot === lastJobs) return
+  lastJobs = snapshot
+  currentJobs = jobs
+  if (!jobs.length) jobFilter.value = 'all'
+  updateLogJobs(jobs)
+  displayJobs()
+}
+
+cancelDeleteJob.addEventListener('click', () => deleteJobDialog.close())
+deleteJobDialog.addEventListener('cancel', event => {
+  if (confirmDeleteJob.disabled) event.preventDefault()
+})
+confirmDeleteJob.addEventListener('click', async () => {
+  const id = deleteJobDialog.dataset.jobId
+  if (!id || !deleteJobDialog.open || confirmDeleteJob.disabled) return
+  confirmDeleteJob.disabled = cancelDeleteJob.disabled = true
+  confirmDeleteJob.textContent = '正在删除…'
+  deleteJobError.hidden = true
+  try {
+    const response = await post(`/api/jobs/${encodeURIComponent(id)}/delete`, {})
+    const result = await response.json() as { deleted: boolean }
+    if (result.deleted !== true) throw new Error('未能删除任务，请重试。')
+  } catch (error) {
+    deleteJobError.textContent = error instanceof Error ? error.message : String(error)
+    deleteJobError.hidden = false
+    return
+  } finally {
+    confirmDeleteJob.disabled = cancelDeleteJob.disabled = false
+    confirmDeleteJob.textContent = '删除任务'
+  }
+  deleteJobDialog.close()
+  if (details?.jobId === id) dailyDialog.close()
+  if (logScope.value === id) {
+    logScope.value = ''
+    resetLog()
+    lastJobs = ''
+  }
+  // 删除前发出的轮询可能仍在途中，忽略它的旧任务列表。
+  statePending = undefined
+  updateJobs(currentJobs.filter(job => job.id !== id))
+  showNotice('任务已删除，已保存的微博、图片和导出文件均已保留。')
+  void refreshState().catch(onError)
+})
+
 let intervalHint = ''
 function updateQueryHint() {
   element('daily-cost').textContent = verifyDaily.checked
@@ -1138,24 +1198,20 @@ function updateQueryHint() {
 
 async function refreshState() {
   if (statePending) return
-  statePending = true
+  const request = read<State>('/api/state')
+  statePending = request
   try {
-    const state = await read<State>('/api/state')
+    const state = await request
+    if (statePending !== request) return
     element('current-version').textContent = 'v' + state.version
     updateAuth(state.auth)
     intervalHint = state.requestIntervalMs > 0 ? `请求间隔至少 ${state.requestIntervalMs / 1000} 秒。` : ''
     updateQueryHint()
-    const jobs = JSON.stringify(state.jobs)
-    if (jobs !== lastJobs) {
-      lastJobs = jobs
-      currentJobs = state.jobs
-      updateLogJobs(state.jobs)
-      displayJobs()
-    }
+    updateJobs(state.jobs)
     if (dailyDialog.open) void loadDetails(true)
     if (openArchive) void updateArchiveDetails(openArchive)
   } finally {
-    statePending = false
+    if (statePending === request) statePending = undefined
   }
 }
 
@@ -1936,7 +1992,7 @@ async function loadLog(automatic = false) {
   }
 }
 
-function selectLog() {
+function resetLog() {
   cancelLogRead()
   clearResponse()
   scopeVersion++
@@ -1946,6 +2002,10 @@ function selectLog() {
   element('manual-copy').hidden = true
   copyReport.disabled = false
   displayLog()
+}
+
+function selectLog() {
+  resetLog()
   return loadLog().catch(onError)
 }
 
@@ -2076,8 +2136,10 @@ element('clear-export-range').addEventListener('click', () => setExportDates('',
 
 let pdfCheck: AbortController | undefined
 let pdfReady: Promise<boolean> | undefined
+let pdfAutoSelected = false
 
 function disablePdf() {
+  pdfAutoSelected = false
   pdfCheck?.abort()
   pdfReady = undefined
   exportPdf.checked = false
@@ -2096,7 +2158,7 @@ async function checkPdfBrowser() {
   if (current.signal.aborted) return false
   retryPdfBrowser.disabled = false
   if (result?.available) {
-    pdfHint.textContent = '需要本地有Chrome或Edge浏览器。' + defaultPdfHint
+    pdfHint.textContent = '已检测到本机浏览器。' + defaultPdfHint
     if (pdfBrowserDialog.open) pdfBrowserDialog.close()
     return true
   }
@@ -2108,6 +2170,14 @@ async function checkPdfBrowser() {
   return false
 }
 
+offline.addEventListener('change', () => {
+  // 仅在切换到本地导出时默认开启，后续调整导出设置不覆盖用户的选择。
+  if (offline.checked && !exportPdf.checked) {
+    pdfAutoSelected = true
+    exportPdf.checked = true
+    pdfReady = checkPdfBrowser()
+  }
+})
 exportPdf.addEventListener('change', () => {
   if (exportPdf.checked) pdfReady = checkPdfBrowser()
   else disablePdf()
@@ -2136,6 +2206,7 @@ form.addEventListener('submit', event => {
   void run(createJob, () => createBackup(taskConfig()))
 })
 function updateFormOptions() {
+  if (!offline.checked && pdfAutoSelected) disablePdf()
   element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked
   element('fetch-settings').hidden = offline.checked
   copyFetchRange.hidden = offline.checked

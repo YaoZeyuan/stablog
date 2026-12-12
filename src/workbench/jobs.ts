@@ -10,7 +10,7 @@ import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { HtmlProgress, renderHtml as renderBackupHtml } from './html.js'
 
 type BackupStatus = 'queued' | 'running' | 'paused' | 'interrupted' | 'waiting_login' |
-  'waiting_network' | 'needs_rescan' | 'complete' | 'failed'
+  'waiting_network' | 'needs_rescan' | 'complete' | 'failed' | 'deleted'
 type BackupJobRow = {
   id: string
   status: BackupStatus
@@ -210,7 +210,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
   }
 
   async function getJob(id: string, database = knex) {
-    const job = await database(JOBS).where({ id }).first()
+    const job = await database(JOBS).where({ id }).whereNot('status', 'deleted').first()
     if (!job) throw new JobError('JOB_NOT_FOUND', '备份任务不存在', 404)
     return job
   }
@@ -295,11 +295,29 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
   }
 
   function setJob(id: string, updates: Partial<BackupJobRow>, database = knex) {
-    return database(JOBS).where({ id }).update({ ...updates, updated_at: Date.now() })
+    // 停止时仍可能有进度写入或异常回调，不能把已删除的任务改回暂停或失败。
+    return database(JOBS).where({ id }).whereNot('status', 'deleted').update({ ...updates, updated_at: Date.now() })
   }
 
   function savedProgress(task: ActiveJob) {
     return task.exportProgress ? JSON.stringify(task.exportProgress) : null
+  }
+
+  async function stopJob(id: string, action: 'pause' | 'delete') {
+    const job = await knex.transaction(async database => {
+      const job = await getJob(id, database)
+      const active = workers[job.phase].active
+      const task = job.status === 'running' && active?.id === id ? active : undefined
+      if (action === 'delete') {
+        // 保留原任务及关联的时段、断点和导出文件，只将任务移出队列和列表。
+        await setJob(id, { status: 'deleted', ...(task?.exportProgress && { export_progress: savedProgress(task) }) }, database)
+      } else if (['queued', 'interrupted', 'waiting_login', 'waiting_network'].includes(job.status)) {
+        await setJob(id, { status: 'paused' }, database)
+      }
+      task?.controller.abort()
+      return job
+    })
+    onEvent?.(id, { event: action === 'delete' ? 'job_deleted' : 'pause_requested', phase: job.phase, status: job.status })
   }
 
   async function renderExport(task: ActiveJob, config: BackupTaskConfig) {
@@ -369,7 +387,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
           await scanTarget(knex, target, config, fetcher, options)
           onEvent?.(job.id, { event: 'target_complete', uid: target.account_uid })
         }
-        // 和 pause 通过同一个数据库事务队列串行交接，防止暂停请求落在两个阶段之间。
+        // 与暂停、删除串行交接，避免已停止的任务进入导出队列。
         await knex.transaction(async database => {
           signal.throwIfAborted()
           await setJob(job.id, { phase: 'html', status: 'queued', export_progress: null }, database)
@@ -382,6 +400,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       const artifacts = await renderExport(task, config)
       signal.throwIfAborted()
       const problem = await knex.transaction(async database => {
+        signal.throwIfAborted()
         const obsolete = database(ARTIFACTS).where({ job_id: job.id })
         if (artifacts.length) obsolete.whereNotIn('id', artifacts.map(artifact => artifact.id))
         await obsolete.delete()
@@ -413,8 +432,8 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         status = verified?.state === 'login_required' ? 'waiting_login' : 'waiting_network'
         message = status === 'waiting_login' ? '微博登录已失效，请用原账号登录后点击「继续」' : fetchProblem(error)
       }
-      await setJob(job.id, { status, error: message, export_progress: savedProgress(task) })
-      onEvent?.(job.id, { event: 'job_status', status, message })
+      const changed = await setJob(job.id, { status, error: message, export_progress: savedProgress(task) })
+      if (changed) onEvent?.(job.id, { event: 'job_status', status, message })
     }
   }
 
@@ -462,7 +481,8 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     },
     async list() {
       // 导出可能持续很久，不能让新建任务把仍在运行或等待的任务挤出可操作列表。
-      const recent = knex(JOBS).select('id').orderBy('created_at', 'desc').orderBy('rowid', 'desc').limit(100)
+      const recent = knex(JOBS).select('id').whereNot('status', 'deleted')
+        .orderBy('created_at', 'desc').orderBy('rowid', 'desc').limit(100)
       const jobs = await knex(JOBS).whereIn('id', recent).orWhereIn('status', ['queued', 'running'])
         .orderBy('created_at', 'desc').orderBy('rowid', 'desc')
       return Promise.all(jobs.map(job => snapshot(job)))
@@ -497,17 +517,12 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       return snapshot(await getJob(id))
     },
     async pause(id: string) {
-      await knex.transaction(async database => {
-        const job = await getJob(id, database)
-        onEvent?.(id, { event: 'pause_requested', phase: job.phase, status: job.status })
-        if (job.status === 'running') {
-          const task = workers[job.phase].active
-          if (task?.id === id) task.controller.abort()
-        } else if (['queued', 'interrupted', 'waiting_login', 'waiting_network'].includes(job.status)) {
-          await setJob(id, { status: 'paused' }, database)
-        }
-      })
+      await stopJob(id, 'pause')
       return snapshot(await getJob(id))
+    },
+    async remove(id: string) {
+      await stopJob(id, 'delete')
+      return { deleted: true }
     },
     async getArtifact(jobId: string, id: string) {
       const artifact = await knex(ARTIFACTS).where({ job_id: jobId, id }).first()

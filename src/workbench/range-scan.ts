@@ -96,7 +96,7 @@ function rangeProgress(ranges: ReportRange[]) {
 
 async function reportTarget(db: Knex, jobId: string, uid: string) {
   const job = await db('backup_target').join('backup_job', 'backup_job.id', 'backup_target.job_id')
-    .where({ job_id: jobId, 'backup_target.account_uid': uid }).first('config')
+    .where({ job_id: jobId, 'backup_target.account_uid': uid }).whereNot('backup_job.status', 'deleted').first('config')
   if (!job) throw Object.assign(new Error('备份任务或微博账号不存在'), { status: 404 })
   return job
 }

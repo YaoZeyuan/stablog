@@ -195,7 +195,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           const rangeId = integer(ranges[3], 0, 1, Number.MAX_SAFE_INTEGER)
           return json(response, await jobs.retryRange(ranges[1], ranges[2], rangeId), 201)
         }
-        const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause|retry-details)$/.exec(path)
+        const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause|retry-details|delete)$/.exec(path)
+        if (method === 'POST' && job?.[2] === 'delete') return json(response, await jobs.remove(job[1]))
         if (method === 'POST' && job?.[2] === 'retry-details') return json(response, await jobs.retryDetails(job[1]), 201)
         if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))
         const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)

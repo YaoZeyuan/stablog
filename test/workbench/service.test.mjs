@@ -140,4 +140,16 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves an HTML arc
   assert.equal(previous.developer, true)
   assert.equal(previous.analysis, '诊断结果：本地导出成功')
   assert.equal(previous.writeFailure, '')
+
+  const headers = { 'x-stablog-session': restarted.hash.slice(1) }
+  const remove = new URL(`/api/jobs/${id}/delete`, restarted)
+  assert.equal((await fetch(remove, post)).status, 403)
+  assert.deepEqual(await (await fetch(remove, { ...post, headers })).json(), { deleted: true })
+  assert.deepEqual((await (await fetch(new URL('/api/state', restarted), { headers })).json()).jobs, [])
+  assert.equal((await fetch(new URL(`/api/jobs/${id}/resume`, restarted), { ...post, headers })).status, 404)
+  const archive = await fetch(new URL(`/api/archives/${user.id}`, restarted), { headers })
+  assert.equal((await archive.json()).total, 1)
+  const zip = await fetch(new URL(`/api/artifacts/${id}/${artifact.id}`, restarted), { headers })
+  assert.deepEqual(Buffer.from(await zip.arrayBuffer()), content)
+  assert.equal(await (await fetch(pdfUrl, { headers })).text(), contentPdf)
 })

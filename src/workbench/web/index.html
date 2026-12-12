@@ -58,7 +58,7 @@
           <textarea name="targets" id="targets" rows="2" placeholder="粘贴主页链接或数字 UID，每行一个账号" required></textarea>
         </div>
         <label class="check">
-          <input type="checkbox" name="offline" id="offline"><span>使用已有备份生成 HTML</span>
+          <input type="checkbox" name="offline" id="offline"><span>跳过抓取，直接从本地数据导出</span>
         </label>
         <fieldset id="fetch-settings">
           <legend>抓取日期范围 <span>北京时间</span></legend>
@@ -370,6 +370,16 @@
         <p id="day-issue" hidden></p>
       </div>
       <button type="button" id="fill-day" class="secondary">填入抓取日期</button>
+    </div>
+  </dialog>
+  <dialog id="delete-job-dialog" aria-labelledby="delete-job-title" aria-describedby="delete-job-summary delete-job-message">
+    <h2 id="delete-job-title">删除这项任务？</h2>
+    <p id="delete-job-summary"></p>
+    <p id="delete-job-message">任务将从列表中移除。如果任务正在执行，删除后会停止。已保存的微博、图片和导出文件都会保留。</p>
+    <p id="delete-job-error" class="job-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" id="cancel-delete-job" class="secondary" autofocus>取消</button>
+      <button type="button" id="confirm-delete-job">删除任务</button>
     </div>
   </dialog>
   <dialog id="pdf-browser-dialog" aria-labelledby="pdf-browser-title" aria-describedby="pdf-browser-message">

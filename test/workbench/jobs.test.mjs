@@ -794,6 +794,45 @@ test('任务列表在最近 100 项之外保留两条队列里仍在执行和等
   assert.equal(list.find(job => job.status === 'queued')?.id, waiting.id)
 })
 
+test('删除任务会停止抓取和导出，重启后仍隐藏，保留已入库微博和已发布的分卷', async t => {
+  const f = await fixture(t)
+  let jobs = await f.open()
+  const fetching = gate('正在抓取第二页')
+  const exporting = gate('正在导出第二卷')
+  const pages = []
+  f.pages(async ({ page }, { signal }) => {
+    pages.push(page)
+    if (page === 1) return response(firstPage, 51)
+    await fetching.block(signal)
+    return response([post('51')], 51)
+  })
+  f.html(async (signal, _report, { onVolumePublished }) => {
+    await onVolumePublished({ id: '123-1', filename: '第一卷.zip', archivePath: 'first.zip' })
+    await exporting.block(signal)
+  })
+  const online = await jobs.create(config)
+  const fetchSignal = await fetching.entered()
+  const offline = await jobs.create({ ...config, isSkipFetch: true })
+  const exportSignal = await exporting.entered()
+  const waiting = await jobs.create({ ...config, configList: [{ uid: '456' }] })
+  assert.deepEqual(await jobs.remove(waiting.id), { deleted: true })
+  assert.deepEqual(await jobs.remove(online.id), { deleted: true })
+  assert.equal(fetchSignal.aborted, true)
+  assert.equal(exportSignal.aborted, false)
+  assert.deepEqual((await jobs.list()).map(job => job.id), [offline.id])
+  assert.deepEqual(await jobs.remove(offline.id), { deleted: true })
+  assert.equal(exportSignal.aborted, true)
+  assert.deepEqual(await jobs.list(), [])
+  jobs = await f.open()
+  assert.deepEqual(await jobs.list(), [])
+  await assert.rejects(jobs.resume(online.id), { code: 'JOB_NOT_FOUND' })
+  assert.deepEqual(await f.db()('backup_job').pluck('status'), ['deleted', 'deleted', 'deleted'])
+  assert.deepEqual(pages, [1, 2])
+  assert.equal((await f.db()('total_mblog').pluck('id')).length, firstPage.length)
+  assert.deepEqual(await f.db()('backup_artifact').select('job_id', 'archive_path'),
+    [{ job_id: offline.id, archive_path: 'first.zip' }])
+})
+
 test('本地导出无需等待抓取，暂停抓取不打断导出，导出失败不打断恢复后的抓取', async t => {
   const f = await fixture(t)
   const jobs = await f.open()

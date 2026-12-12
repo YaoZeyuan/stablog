@@ -283,6 +283,7 @@ progress::-moz-progress-bar { background: var(--status); border-radius: 8px }
 .job-actions button { min-height: 30px; padding: 5px 11px; max-width: 100%; white-space: normal; overflow-wrap: anywhere }
 .job-actions time { margin-right: auto; color: var(--muted); font-size: 12px }
 .job-actions .inspect-job { color: var(--muted); padding-inline: 4px }
+.job-actions .delete-job { color: var(--error); padding-inline: 4px }
 .job[data-group="issue"] .inspect-job { color: var(--error); font-weight: 600 }
 .job .download {
   justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 12px;
@@ -471,8 +472,10 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 #export-json-dialog { width: min(440px, calc(100% - 28px)); overflow-wrap: anywhere }
 #export-json-dialog .dialog-actions { gap: 8px }
 #export-json-account { font-weight: 600; color: var(--accent) }
-#version-dialog, #pdf-browser-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
-:is(#version-dialog, #pdf-browser-dialog) .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
+#version-dialog, #pdf-browser-dialog, #delete-job-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
+:is(#version-dialog, #pdf-browser-dialog, #delete-job-dialog) .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
+#delete-job-summary { color: var(--muted) }
+#confirm-delete-job { background: var(--error); color: var(--card) }
 #pdf-browser-message { margin-top: 12px; color: var(--muted) }
 #cancel-pdf { margin-right: auto }
 #close-version { border: 0; padding: 5px; min-height: 28px; color: var(--muted) }
