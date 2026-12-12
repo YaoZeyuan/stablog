@@ -85,6 +85,11 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
   await knex.transaction(async db => {
     const restore = await upgradeAccountColumns(db)
     for (const sql of schemaSql.split(';').map(sql => sql.trim()).filter(Boolean)) await db.raw(sql)
+    // 长文或文章补齐后，下次搜索需要使用最新正文。
+    await db.raw(`CREATE TRIGGER IF NOT EXISTS invalidate_archive_search
+      AFTER UPDATE OF raw_json, account_uid ON total_mblog BEGIN
+        DELETE FROM archive_search WHERE post_id = OLD.id;
+      END`)
     if (!await db.schema.hasColumn('backup_range', 'observed')) {
       await db.schema.alterTable('backup_range', table => table.integer('observed').notNullable().defaultTo(0))
       await db.raw(`UPDATE backup_range AS r SET observed = (

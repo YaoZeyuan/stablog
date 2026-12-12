@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Knex } from 'knex'
 import { normalizeFetchRange } from './date-range.js'
-import { resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
+import { pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
 import type { FetchOptions, WorkbenchFetcher } from '../command/fetch/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { renderHtml as renderBackupHtml } from './html.js'
@@ -29,6 +29,7 @@ type BackupTargetWithUser = ScanTarget & {
 }
 type AuthSnapshot = { state: string; uid?: string }
 type RetryRange = { jobId: string; uid: string; rangeId: number }
+type RetryDetails = { jobId: string }
 type JobOptions = {
   knex: Knex
   auth: {
@@ -41,11 +42,11 @@ type JobOptions = {
   runtimeDirectory?: string
   schemaSql: string
   dataDir?: string
-  onEvent?(jobId: string, event: { event: string; [key: string]: unknown }): void
+  onEvent?(jobId: string, event: { event: string;[key: string]: unknown }): void
   requestIntervalMs?: number
 }
 
-// 测试阶段使用较短间隔，上线前改为 30 秒。
+// 测试阶段使用较短间隔，上线前改为 5 秒。
 export const DEFAULT_REQUEST_INTERVAL_MS = 1_000
 
 const JOBS = 'backup_job'
@@ -122,11 +123,11 @@ function fetchProblem(error: { code?: string; reason?: string; httpStatus?: numb
   if (error.code === 'WEIBO_RATE_LIMITED') return '微博限制了访问频率，已保留进度，请稍后继续'
   const reason = error.reason === 'schema' ? '微博接口返回的数据格式异常' + (error.field ? `（${error.field}）` : '')
     : error.reason === 'invalid_json' ? '微博接口未返回有效的 JSON'
-    : error.reason === 'profile_mismatch' ? '微博返回的账号与目标 UID 不符'
-    : error.reason === 'timeout' ? '请求微博超时'
-    : error.reason === 'network' ? '连接微博失败'
-    : error.httpStatus ? `微博请求失败（HTTP ${error.httpStatus}）`
-    : '微博暂不可用'
+      : error.reason === 'profile_mismatch' ? '微博返回的账号与目标 UID 不符'
+        : error.reason === 'timeout' ? '请求微博超时'
+          : error.reason === 'network' ? '连接微博失败'
+            : error.httpStatus ? `微博请求失败（HTTP ${error.httpStatus}）`
+              : '微博暂不可用'
   return `${reason}，已保留进度。可点「排查问题」查看原因`
 }
 
@@ -207,7 +208,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       throw new JobError('JOB_NOT_FINISHED', '任务结束后才能单独重查时段')
     }
     if (!['verified', 'limited', 'mismatch'].includes(range.state) ||
-        await database('backup_range').where({ parent_id: rangeId }).first('id')) {
+      await database('backup_range').where({ parent_id: rangeId }).first('id')) {
       throw new JobError('RANGE_NOT_RETRYABLE', '请选择已结束的最小子时段重查')
     }
     const activeRetry = await database('backup_range_retry').join(JOBS, 'retry_job_id', 'backup_job.id')
@@ -223,17 +224,43 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     }
   }
 
-  async function enqueue(request: { input: Partial<BackupTaskConfig> } | RetryRange) {
+  async function checkDetailRetry(database: Knex, jobId: string, resumingId?: string) {
+    const active = database(JOBS).whereIn('status', ['queued', 'running'])
+      .whereRaw("json_extract(config, '$.retryDetailOf') = ?", [jobId])
+    if (resumingId) active.whereNot('id', resumingId)
+    if (await active.first('id')) {
+      throw new JobError('DETAIL_RETRY_ACTIVE', '该任务的详情补抓已在排队或执行中')
+    }
+  }
+
+  async function detailRetryPlan(database: Knex, jobId: string) {
+    const original = await getJob(jobId, database)
+    const config: BackupTaskConfig = JSON.parse(original.config)
+    // 进入 HTML 阶段后抓取已结束，补抓可立即入队，由同一个 worker 串行执行。
+    if (original.phase !== 'html') throw new JobError('FETCH_NOT_FINISHED', '请等当前任务抓取结束后再补抓详情')
+    await checkDetailRetry(database, jobId)
+    if (config.isSkipFetch || !await pendingDetails(database, config, jobId).first('pending_detail.post_id')) {
+      throw new JobError('NO_PENDING_DETAILS', '该任务没有待补全的详情')
+    }
+    return {
+      config: { ...config, onlyRetry: true, isSkipFetch: false, verifyDaily: false, retryDetailOf: jobId },
+      loginUid: original.login_uid, range: undefined,
+    }
+  }
+
+  async function enqueue(request: { input: Partial<BackupTaskConfig> } | RetryRange | RetryDetails) {
     if (shutdown) throw new JobError('SHUTDOWN', '稳部落服务正在停止')
     const { job, config } = await knex.transaction(async database => {
       const account = auth.status()
       const { config, loginUid, range } = 'input' in request
         ? { config: normalizeConfig(request.input), loginUid: account.state === 'authenticated' ? account.uid ?? null : null, range: undefined }
-        : await retryPlan(database, request)
+        : 'rangeId' in request ? await retryPlan(database, request) : await detailRetryPlan(database, request.jobId)
       const now = Date.now()
-      const job: BackupJobRow = { id: randomUUID(), status: 'queued', phase: config.isSkipFetch ? 'html' : 'fetch',
+      const job: BackupJobRow = {
+        id: randomUUID(), status: 'queued', phase: config.isSkipFetch ? 'html' : 'fetch',
         config: JSON.stringify(config), login_uid: loginUid,
-        account_uid: config.configList.length === 1 ? config.configList[0].uid : null, error: '', created_at: now, updated_at: now }
+        account_uid: config.configList.length === 1 ? config.configList[0].uid : null, error: '', created_at: now, updated_at: now
+      }
       await database(JOBS).insert(job)
       const stage = range ? 'fetch' : config.isSkipFetch ? 'complete' : config.onlyRetry ? 'details' : 'pending'
       await database(TARGETS).insert(config.configList.map(({ uid }, sequence) => ({ job_id: job.id, account_uid: uid, sequence, stage })))
@@ -290,7 +317,8 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       phase = 'html'
       await setJob(job.id, { phase })
       onEvent?.(job.id, { event: 'html_started' })
-      const artifacts = await renderHtml({ config, jobId: job.id, signal, runtimeDirectory,
+      const artifacts = await renderHtml({
+        config, jobId: job.id, signal, runtimeDirectory,
         onVolumePublished: async ({ id, filename, archivePath, accountUid }) => {
           await knex(ARTIFACTS).insert({ job_id: job.id, account_uid: accountUid ?? id.split('-')[0], id, filename, archive_path: archivePath })
             .onConflict(['job_id', 'id']).merge()
@@ -377,6 +405,9 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     retryRange(jobId: string, uid: string, rangeId: number) {
       return enqueue({ jobId, uid, rangeId })
     },
+    retryDetails(jobId: string) {
+      return enqueue({ jobId })
+    },
     async resume(id: string) {
       const job = await getJob(id)
       onEvent?.(id, { event: 'resume_requested', status: job.status })
@@ -388,7 +419,11 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
           await resetMismatches(database, id)
         })
       } else if (RESUMABLE.includes(job.status)) {
-        await knex(JOBS).where({ id, status: job.status }).update({ status: 'queued', error: '', updated_at: Date.now() })
+        const { retryDetailOf }: BackupTaskConfig = JSON.parse(job.config)
+        await knex.transaction(async database => {
+          if (retryDetailOf) await checkDetailRetry(database, retryDetailOf, id)
+          await database(JOBS).where({ id, status: job.status }).update({ status: 'queued', error: '', updated_at: Date.now() })
+        })
       }
       kick()
       return snapshot(await getJob(id))

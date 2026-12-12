@@ -188,6 +188,18 @@
           </div>
         </fieldset>
       </div>
+      <form id="archive-search" role="search" aria-label="搜索当前账号的本地微博">
+        <input id="archive-query" type="search" aria-label="搜索当前账号的微博" maxlength="128" autocomplete="off"
+          placeholder="搜索当前账号的微博，多个关键词用空格分隔" required disabled>
+        <button type="submit" id="archive-search-submit" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>搜索
+        </button>
+      </form>
+      <div class="archive-search-info">
+        <p role="status" id="archive-search-status"></p>
+        <button type="button" class="text-action" id="archive-search-toggle" aria-controls="archive-results" aria-expanded="false" hidden>展开结果</button>
+      </div>
+      <div id="archive-results" hidden></div>
       <div id="archive-list"></div>
       <div class="archive-paging">
         <button type="button" id="previous-posts" class="secondary" disabled>上一页</button>

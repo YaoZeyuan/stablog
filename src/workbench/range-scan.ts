@@ -213,12 +213,17 @@ async function insertRanges(db: Knex, jobId: string, uid: string, ranges: DateRa
   }
 }
 
-function detailQuery(db: Knex, config: BackupTaskConfig) {
+export function pendingDetails(db: Knex, config: BackupTaskConfig, jobId?: string) {
   const { startAt, endAt } = rangeBounds(config.fetchStartDate, config.fetchEndDate)
   // SQLite keeps the left side of CROSS JOIN as the outer loop. State polling
   // should look up the few pending details, not scan every archived post.
-  return db('pending_detail').crossJoin('total_mblog', 'total_mblog.id', 'pending_detail.post_id')
+  const query = db('pending_detail').crossJoin('total_mblog', 'total_mblog.id', 'pending_detail.post_id')
     .whereBetween('post_publish_at', [startAt, endAt])
+  // 一条微博的正文和转发原文可以分别登记，用 EXISTS 保证只补抓、计数一次。
+  if (jobId) query.whereExists(db('backup_detail').select('post_id').where({ job_id: jobId })
+    .whereRaw('backup_detail.post_id = pending_detail.post_id')
+    .whereRaw('backup_detail.account_uid = total_mblog.account_uid'))
+  return query
 }
 
 export async function scanProgress(db: Knex, jobId: string, config: BackupTaskConfig) {
@@ -235,10 +240,7 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
   const details = await detailProgress(db, jobId)
   // 只有本任务登记的未补项才会影响其状态，后来的备份不会把已完成的任务改成失败。
   const pending = [...details.values()].some(info => info.pendingPosts)
-    ? await detailQuery(db, config).whereExists(db('backup_detail').where({ job_id: jobId })
-        .whereRaw('backup_detail.post_id = pending_detail.post_id')
-        .whereRaw('backup_detail.account_uid = total_mblog.account_uid'))
-      .count({ count: '*' }).first()
+    ? await pendingDetails(db, config, jobId).count({ count: '*' }).first()
     : undefined
   // 细分过程中已保存探测页。子时段逐步接管这些日期的计数，避免进度突然回到零。
   const planningCounts = new Map<string, number>()
@@ -485,11 +487,12 @@ async function reuseLongText(db: Knex, post: TypeMblog, options: FetchOptions) {
 
 async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskConfig, fetcher: WorkbenchFetcher, options: FetchOptions) {
   const { job_id, account_uid: uid } = target
-  // 仅补详情的任务没有列表阶段。先登记该时段尚未纳入本任务的待补项，再按任务表执行。
+  // 表单补抓按日期筛选，任务卡补抓还要求原任务登记过这条微博。执行时已补好的记录会自动跳过。
   let cursor = ''
   while (true) {
     options.assertAccount()
-    const missing = await detailQuery(db, config).where({ 'total_mblog.account_uid': uid }).where('post_id', '>', cursor)
+    const missing = await pendingDetails(db, config, config.retryDetailOf)
+      .where({ 'total_mblog.account_uid': uid }).where('post_id', '>', cursor)
       .whereNotExists(db('backup_detail').select('post_id').where({ job_id, account_uid: uid })
         .whereRaw('backup_detail.post_id = pending_detail.post_id'))
       .orderBy('post_id').limit(100).select('post_id', 'raw_json')
@@ -499,9 +502,8 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
   }
   cursor = ''
   while (true) {
-    const pending = await detailQuery(db, config).where({ 'total_mblog.account_uid': uid }).where('post_id', '>', cursor)
-      .whereExists(db('backup_detail').select('post_id').where({ job_id, account_uid: uid })
-        .whereRaw('backup_detail.post_id = pending_detail.post_id'))
+    const pending = await pendingDetails(db, config, job_id)
+      .where({ 'total_mblog.account_uid': uid }).where('post_id', '>', cursor)
       .orderBy('post_id').limit(50).select('post_id', 'raw_json')
     if (!pending.length) return
     for (const record of pending) {

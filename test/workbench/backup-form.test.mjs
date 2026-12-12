@@ -208,6 +208,118 @@ test('本地档案默认从旧到新，切换排序回到首页，翻页和换�
   ])
 })
 
+async function loadArchiveSearch() {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const create = browser.document.createElement
+  browser.document.createElement = tag => ({ ...create(), tag })
+  const account = field('archive-user')
+  account.value = '123'
+  browser.enableArchiveControls(true)
+  field('archive-list').replaceChildren = field('archive-list').append = () => {}
+  const results = field('archive-results')
+  results.replaceChildren = (...items) => { results.children = items }
+  results.querySelector = () => null
+  const toggle = field('archive-search-toggle')
+  toggle.setAttribute = (name, value) => { toggle[name] = value }
+  return {
+    browser, field, account, results, toggle, query: field('archive-query'),
+    submit: field('archive-search-submit'), status: field('archive-search-status'),
+  }
+}
+
+test('档案改词和切换账号会取消请求，迟到的结果不能覆盖新搜索', async () => {
+  const { browser, account, results, toggle, query, submit, status } = await loadArchiveSearch()
+  const calls = []
+  browser.fetch = (path, { signal }) => {
+    if (path.includes('/preview?')) return Response.json({ html: '', total: 0 })
+    const { promise, resolve } = Promise.withResolvers()
+    calls.push({ path, signal, finish: results => resolve(Response.json({ results })) })
+    return promise // 模拟后端已发出响应，即使前端取消请求仍可能返回。
+  }
+  query.value = 'one'
+  const first = browser.searchPosts()
+  assert.equal(submit.disabled, true)
+  query.value = 'two'
+  query.input()
+  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(query.value, 'two')
+  assert.equal(submit.disabled, false)
+  const second = browser.searchPosts()
+  calls[0].finish([])
+  await first
+  assert.equal(submit.disabled, true)
+  assert.match(status.textContent, /正在搜索/)
+  account.value = '456'
+  account.change()
+  assert.equal(calls[1].signal.aborted, true)
+  assert.equal(query.value, '')
+  assert.equal(status.textContent, '')
+  assert.equal(submit.disabled, false)
+  assert.equal(results.hidden, true)
+  assert.equal(toggle.hidden, true)
+  query.value = 'three'
+  const third = browser.searchPosts()
+  calls[2].finish([])
+  await third
+  calls[1].finish([{ id: '10', createdAt: 1, matches: [{ source: '正文', snippet: 'two' }] }])
+  await second
+  assert.match(status.textContent, /未找到/)
+  assert.equal(results.hidden, true)
+  assert.deepEqual(calls.map(call => call.path), [
+    '/api/archives/123/search?q=one&order=asc',
+    '/api/archives/123/search?q=two&order=asc',
+    '/api/archives/456/search?q=three&order=asc',
+  ])
+})
+
+test('档案按字面高亮多个关键词，切换排序重新搜索，点击按原始微博 ID 定位', async () => {
+  const { browser, field, results, toggle, query, status } = await loadArchiveSearch()
+  const id = '5148096201041967123'
+  const hit = {
+    id, createdAt: 1704067200,
+    matches: [{ source: '转发原文', snippet: '<img src=x> a.b+ C++ AXB a.b' }],
+  }
+  const paths = []
+  let location
+  browser.fetch = async path => {
+    paths.push(path)
+    if (path.includes('/search?')) return Response.json({ results: [hit] })
+    return Response.json({ html: 'preview', total: 55, offset: path.includes('anchor=') ? 40 : 0 })
+  }
+  browser.showArchivePreview = (html, uid, signal, progress, anchor) => { location = { uid, anchor } }
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  query.value = '  A.B C++ A.B+  '
+  field('archive-search').submit({ preventDefault() {} })
+  await settle()
+  assert.match(status.textContent, /从旧到新/)
+  const line = results.children[0].children[1]
+  assert.deepEqual(line.children.map(item => typeof item === 'string' ? item : [item.tag, item.textContent]), [
+    ['strong', '转发原文'], '<img src=x> ', ['mark', 'a.b+'], ' ', ['mark', 'C++'], ' AXB ', ['mark', 'a.b'], '',
+  ])
+  field('archive-desc').checked = true
+  field('archive-order').change()
+  await settle()
+  assert.match(status.textContent, /从新到旧/)
+  assert.equal(results.hidden, false)
+  const button = results.children[0]
+  button.click()
+  await settle()
+  assert.equal(button['aria-current'], 'true')
+  assert.equal(results.hidden, true)
+  assert.equal(toggle['aria-expanded'], 'false')
+  assert.deepEqual(location, { uid: '123', anchor: id })
+  assert.equal(field('archive-page').value, '3')
+  toggle.click()
+  assert.equal(results.hidden, false)
+  assert.deepEqual(paths, [
+    '/api/archives/123/search?q=A.B%20C%2B%2B%20A.B%2B&order=asc',
+    '/api/archives/123/preview?offset=0&limit=20&order=desc',
+    '/api/archives/123/search?q=A.B%20C%2B%2B%20A.B%2B&order=desc',
+    '/api/archives/123/preview?anchor=' + id + '&limit=20&order=desc',
+  ])
+})
+
 test('空档案可直接导入 JSON，自动打开导入账号，按日期保存该账号', async () => {
   const { browser, field } = await loadForm()
   enableMarkup(browser)
@@ -369,6 +481,27 @@ test('archive preview becomes interactive before images load without attaching t
   controller.abort()
   tick()
   assert.equal(tick, undefined)
+
+  const scrolls = []
+  browser.window.scrollY = 0
+  browser.window.scrollBy = (x, y) => { scrolls.push(y); browser.window.scrollY += y }
+  const card = {
+    isConnected: true, getBoundingClientRect: () => ({ top: 110 }),
+    classList: { add(name) { card.highlight = name } },
+    focus(options) { card.focused = options.preventScroll },
+  }
+  const id = '5148096201041967123'
+  body.querySelector = selector => selector.endsWith('[data-post-id="' + id + '"]') ? card : null
+  browser.showArchivePreview('<body></body>', '123', new AbortController().signal, '', id)
+  frame.contentDocument = { URL: 'about:srcdoc', readyState: 'interactive', body }
+  frame.getBoundingClientRect = () => ({ top: 60 - browser.window.scrollY })
+  tick()
+  assert.equal(card.highlight, 'archive-target')
+  assert.equal(card.focused, true)
+  assert.equal(scrolls.length, 1)
+  browser.window.scrollY += 50
+  resize()
+  assert.equal(scrolls.length, 1, '用户开始滚动后，加载图片不应把页面拉回搜索命中处')
 })
 
 test('archive changes only pending cards by ID, retries failed reads and ignores stale pages', async () => {
@@ -458,7 +591,7 @@ test('task tables show list differences only after retrieval, keeping incomplete
   const [labels, values] = browser.progressTable(target, false).children.map(group => group.children[0].children)
   assert.deepEqual(labels.map(cell => cell.textContent), ['时段完成', '已读页数', '微博显示', '实际找到', '差额', '新增', '长文完成', '文章完成'])
   assert.deepEqual(values.map(cell => cell.textContent), ['6 / 6', '14', '101', '99', '2', '2', '3 / 4', '2 / 2'])
-  assert.equal(values[6].children[0].textContent, '失败 1')
+  assert.equal(values[6].children[0].textContent, '本次失败 1')
   const running = { ...target, stage: 'fetch', planning: true, rangeStart: '2024-01-01', rangeEnd: '2024-02-29' }
   const planning = browser.jobProgress(running, { targets: [running], status: 'running', config: {} })
   assert.match(planning.children[1].textContent, /正在规划日期范围/)
@@ -473,18 +606,35 @@ test('task tables show list differences only after retrieval, keeping incomplete
   assert.equal(partial.children.some(c => c.className === 'count-difference'), false)
 
   const config = { ...browser.taskConfig(), verifyDaily: true }
-  const job = { id: 'example', status: 'complete', targets: [target], artifacts: [], config, pendingErrors: 1 }
-  let retry
-  browser.createBackup = async options => { retry = options }
+  const job = { id: 'example', phase: 'html', status: 'complete', targets: [target], artifacts: [], config, pendingErrors: 1 }
+  const actions = entry => browser.jobItem(entry).children.at(-1).children
+  const retry = entry => actions(entry).find(button => button.textContent === '重试失败详情（1 条）')
+  const calls = []
+  browser.post = async (...args) => { calls.push(args) }
+  browser.refreshState = async () => {}
   const card = browser.jobItem(job)
   assert.equal(card.dataset.group, 'issue')
   assert.equal(card.children.at(-1).children[0].textContent, '任务明细')
-  card.children.at(-1).children.find(button => button.textContent === '只补抓详情').click()
-  assert.deepEqual({ ...retry }, { ...config, onlyRetry: true, verifyDaily: false, isSkipFetch: false })
+  assert.ok(retry(job))
+  assert.ok(retry({ ...job, status: 'needs_rescan' }))
+  assert.ok(!retry({ ...job, status: 'running', phase: 'fetch' }))
+  const generating = { ...job, status: 'running' }
+  const button = retry(generating)
+  button.click()
+  button.click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [['/api/jobs/example/retry-details']])
+  new Script("currentJobs = [{ config: { retryDetailOf: 'example' }, status: 'queued' }]").runInContext(browser)
+  assert.ok(actions(generating).find(button => button.textContent === '详情重试已排队').disabled)
+  new Script("currentJobs[0].status = 'running'").runInContext(browser)
+  assert.ok(actions(job).find(button => button.textContent === '正在重试详情').disabled)
+  new Script('currentJobs = []').runInContext(browser)
+  assert.ok(actions({ ...job, status: 'failed' }).some(button => button.textContent === '重试任务'))
   assert.equal(config.onlyRetry, false)
   const resolved = browser.jobItem({ ...job, pendingErrors: 0 })
   assert.equal(resolved.dataset.group, 'complete')
-  assert.equal(resolved.children.at(-1).children.some(button => button.textContent === '只补抓详情'), false)
+  assert.ok(!retry({ ...job, pendingErrors: 0 }))
+  assert.ok(resolved.children.some(child => child.textContent?.includes('已在后续任务中补全')))
 })
 
 test('range rows nest probes above their children and distinguish limited results from errors', async () => {

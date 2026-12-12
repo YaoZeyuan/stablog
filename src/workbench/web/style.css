@@ -292,6 +292,26 @@ progress::-webkit-progress-value { background: var(--status); border-radius: 8px
 #archive-order .check { min-height: 36px; margin: 0 }
 #archive-order .check:has(:checked) { color: var(--accent); font-weight: 600 }
 #archive-order:disabled { opacity: .55 }
+#archive-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px }
+.archive-search-info { display: flex; align-items: center; gap: 10px; margin: 8px 0; color: var(--muted); font-size: 13px }
+.archive-search-info button { margin-left: auto; flex-shrink: 0 }
+#archive-results { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 14px; max-height: min(52vh, 440px); overflow: auto }
+.archive-hit {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 5px 14px;
+  width: 100%; padding: 12px 14px; text-align: left; font-weight: 400; line-height: 1.6;
+  border: none; border-radius: 0; background: var(--card); color: var(--text);
+}
+.archive-hit + .archive-hit { border-top: 1px solid var(--line) }
+.archive-hit:hover:enabled, .archive-hit[aria-current="true"] { background: var(--surface) }
+.archive-hit:focus-visible { outline-offset: -2px }
+.archive-hit time { font-variant-numeric: tabular-nums; color: var(--muted) }
+.archive-hit > span { grid-column: 2; overflow-wrap: anywhere }
+.archive-hit strong { display: inline-block; margin-right: 8px; padding: 1px 6px; border-radius: 5px; background: var(--soft); color: var(--accent); font-size: 12px }
+.archive-hit mark { color: #503411; background: #ffe1a6; border-radius: 3px }
+@media (max-width: 540px) {
+  .archive-hit { grid-template-columns: minmax(0, 1fr); padding: 10px }
+  .archive-hit > span { grid-column: 1 }
+}
 .archive-preview { display: block; width: 100%; border: none; border-radius: 8px }
 .archive-paging { justify-content: center; margin-top: 15px }
 .archive-paging > span, .archive-page-form { color: var(--muted); font-size: 13px }

@@ -19,6 +19,15 @@
   border-radius: 12px;
   overflow: hidden;
 }
+#archive-preview .mblog-container.archive-target {
+  border-radius: 12px;
+  outline: none;
+  animation: archive-target 3.5s ease-out;
+}
+@keyframes archive-target {
+  0%, 55% { box-shadow: 0 0 0 3px #25845d, 0 0 0 6px #25845d24 }
+  100% { box-shadow: 0 0 0 3px transparent }
+}
 #archive-preview .card-wrap { margin: 0; padding-top: 16px }
 #archive-preview .card-main { margin: 0 }
 #archive-preview .m-avatar-box { padding: 0 var(--gutter); align-items: center }

@@ -16,6 +16,16 @@ CREATE TABLE IF NOT EXISTS total_mblog (
 
 CREATE INDEX IF NOT EXISTS archive_by_author_date ON total_mblog(account_uid, post_publish_at, id);
 
+-- Plain text of visible archive content, populated on demand for keyword searches.
+CREATE TABLE IF NOT EXISTS archive_search (
+  post_id TEXT PRIMARY KEY REFERENCES total_mblog(id) ON DELETE CASCADE,
+  account_uid TEXT NOT NULL,
+  body TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  article TEXT NOT NULL,
+  quote_article TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS archived_quote ON total_mblog(json_extract(raw_json, '$.retweeted_status.id'))
   WHERE is_retweet = 1 AND json_extract(raw_json, '$.retweeted_status.longTextLoaded') = 1;
 

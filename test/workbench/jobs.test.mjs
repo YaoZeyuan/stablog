@@ -49,6 +49,7 @@ async function fixture(t) {
   let identity = { state: 'authenticated', uid: '888' }
   let fetchPage = async () => response([])
   let fetchDetail = async post => row(post)
+  let beforeHtml
 
   const close = async () => {
     await jobs?.shutdown()
@@ -73,7 +74,8 @@ async function fixture(t) {
           fetchWorkbenchPage: async (uid, query, options) => fetchPage(query, options, uid),
           fetchDetail: async (_uid, post) => fetchDetail(post),
         }),
-        renderHtml: async ({ onVolumePublished }) => {
+        renderHtml: async ({ onVolumePublished, signal }) => {
+          await beforeHtml?.(signal)
           const artifact = { id: '123-1', filename: '微博归档.zip', archivePath: join(dir, 'for-test.zip') }
           await onVolumePublished(artifact)
           return [artifact]
@@ -83,6 +85,7 @@ async function fixture(t) {
     },
     pages(fn) { fetchPage = fn },
     details(fn) { fetchDetail = fn },
+    html(fn) { beforeHtml = fn },
     identity(next) { identity = next },
     db() { return db },
   }
@@ -573,6 +576,95 @@ test('补抓明细仅处理选定日期范围内的失败项，不重复抓列�
   const { id } = await jobs.create({ ...config, onlyRetry: true })
   assert.equal((await state(jobs, 'complete', id)).pendingErrors, 0)
   assert.deepEqual(await f.db()('pending_detail').pluck('post_id'), ['2'])
+})
+
+test('任务卡补抓只处理原任务仍缺失的微博，补齐后保留原任务的失败记录和待核对时段', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const long = id => ({ ...post(id), isLongText: true })
+  f.pages(() => response([long('1'), long('2'), long('2')]))
+  f.details(p => ({ ...row(p), complete: false }))
+  const { id } = await jobs.create({ ...config, verifyDaily: true, retryDetailOf: '伪造来源', imageQuilty: 'none',
+    postAtOrderBy: 'asc', outputStartAtMs: midnight * 1000, outputEndAtMs: (midnight + 86399) * 1000 })
+  const original = await state(jobs, 'needs_rescan', id)
+  assert.equal(original.config.retryDetailOf, undefined)
+  assert.equal(original.pendingErrors, 2)
+  assert.equal(original.targets[0].longText.failed, 2)
+  assert.equal(original.targets[0].pendingRanges, 1)
+  // 同账号、同一天，之后由其他任务写入的待补项不能被这张卡片的按钮带上。
+  const { complete, ...unrelated } = row(long('3'))
+  await f.db()('total_mblog').insert(unrelated)
+  await f.db()('pending_detail').insert({ account_uid: '123', post_id: '3' })
+  f.pages(() => assert.fail('仅补详情不需要重新抓取列表'))
+  const calls = []
+  f.details(p => {
+    calls.push(p.id)
+    if (calls.length === 2) return { ...row(p), complete: false }
+    return row({ ...p, text: '已补全', longTextLoaded: true })
+  })
+  const first = await jobs.retryDetails(id)
+  assert.deepEqual(first.config, {
+    ...original.config, onlyRetry: true, verifyDaily: false, isSkipFetch: false, retryDetailOf: id,
+  })
+  assert.equal((await state(jobs, 'complete', first.id)).pendingErrors, 1)
+  assert.deepEqual(calls, ['1', '2'])
+  assert.deepEqual(await state(jobs, 'needs_rescan', id), { ...original, pendingErrors: 1 })
+  const second = await jobs.retryDetails(first.id)
+  assert.equal(second.config.retryDetailOf, first.id)
+  assert.equal((await state(jobs, 'complete', second.id)).pendingErrors, 0)
+  assert.deepEqual(calls, ['1', '2', '2'])
+  assert.deepEqual(await state(jobs, 'needs_rescan', id), { ...original, pendingErrors: 0 })
+  assert.deepEqual(await f.db()('pending_detail').pluck('post_id'), ['3'])
+  await assert.rejects(jobs.retryDetails(id), { code: 'NO_PENDING_DETAILS' })
+  await assert.rejects(jobs.retryDetails('missing'), { status: 404 })
+})
+
+test('生成 HTML 时可排队补抓，沿用原登录账号，同源任务不能重复排队或同时恢复', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const rendering = Promise.withResolvers()
+  f.html(async signal => {
+    rendering.resolve()
+    await delay(5000, undefined, { signal })
+  })
+  f.pages(() => response([{ ...post('1'), isLongText: true }]))
+  f.details(() => { throw problem('WEIBO_UNAVAILABLE') })
+  const { id } = await jobs.create(config)
+  assert.equal((await state(jobs, 'waiting_network', id)).pendingErrors, 1)
+  await assert.rejects(jobs.retryDetails(id), { code: 'FETCH_NOT_FINISHED' })
+  f.details(p => ({ ...row(p), complete: false }))
+  await jobs.resume(id)
+  await rendering.promise
+  f.html(undefined)
+  f.identity({ state: 'authenticated', uid: '999' })
+  const [one, duplicate] = await Promise.allSettled([jobs.retryDetails(id), jobs.retryDetails(id)])
+  assert.equal(one.status, 'fulfilled')
+  assert.equal(duplicate.reason?.code, 'DETAIL_RETRY_ACTIVE')
+  const retry = one.value
+  assert.equal(retry.loginUid, '888')
+  assert.equal((await state(jobs, 'queued', retry.id)).targets[0].stage, 'details')
+  await jobs.pause(id)
+  assert.equal((await state(jobs, 'paused', id)).phase, 'html')
+  await state(jobs, 'waiting_login', retry.id)
+  f.identity({ state: 'authenticated', uid: '888' })
+  const fetching = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  f.details(async p => {
+    fetching.resolve()
+    await finish.promise
+    return row({ ...p, text: '完整长文', longTextLoaded: true })
+  })
+  const next = await jobs.retryDetails(id)
+  try {
+    await fetching.promise
+    await assert.rejects(jobs.retryDetails(id), { code: 'DETAIL_RETRY_ACTIVE' })
+    await assert.rejects(jobs.resume(retry.id), { code: 'DETAIL_RETRY_ACTIVE' })
+  } finally {
+    finish.resolve()
+  }
+  assert.equal((await state(jobs, 'complete', next.id)).pendingErrors, 0)
+  assert.equal((await state(jobs, 'paused', id)).pendingErrors, 0)
+  await state(jobs, 'waiting_login', retry.id)
 })
 
 test('无效日期拒绝入队，空日期正常完成，失败响应可从原日期重试', async t => {

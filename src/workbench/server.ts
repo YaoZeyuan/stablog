@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { createWeiboAuth } from './auth.js'
 import { createArchivePreview } from './archive-preview.js'
+import { locateArchivePage, searchArchive } from './archive-search.js'
 import { exportArchive, importArchive } from './archive-transfer.js'
 import { createDiagnostics } from './diagnostics.js'
 import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
@@ -190,7 +191,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           const rangeId = integer(ranges[3], 0, 1, Number.MAX_SAFE_INTEGER)
           return json(response, await jobs.retryRange(ranges[1], ranges[2], rangeId), 201)
         }
-        const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause)$/.exec(path)
+        const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause|retry-details)$/.exec(path)
+        if (method === 'POST' && job?.[2] === 'retry-details') return json(response, await jobs.retryDetails(job[1]), 201)
         if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))
         const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)
         if (method === 'GET' && artifact) {
@@ -246,26 +248,43 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           if (diagnosis[2] === 'report') return json(response, report)
           return json(response, { text: await diagnostics.analyze(id, report.prompt, requestDiagnosis) })
         }
-        const archive = /^\/api\/archives\/(\d{1,25})(\/preview)?$/.exec(path)
+        const archive = /^\/api\/archives\/(\d{1,25})(\/preview|\/search)?$/.exec(path)
         if (archive && method === 'GET') {
           const order = url.searchParams.get('order') ?? 'asc'
           if (order !== 'asc' && order !== 'desc') throw new HttpError(400, '排序方式应为 asc 或 desc')
-          const filter = knex('total_mblog').where('account_uid', archive[1])
+          const uid = archive[1]
+          if (archive[2] === '/search') {
+            const query = url.searchParams.get('q')?.trim()
+            if (!query || query.length > 128) throw new HttpError(400, '请输入 1 至 128 个字符的关键词')
+            const controller = new AbortController()
+            response.once('close', () => controller.abort())
+            const results = await searchArchive(knex, uid, query, order, controller.signal)
+            if (controller.signal.aborted) return
+            return json(response, { results })
+          }
           if (archive[2] && url.searchParams.has('ids')) {
             const ids = url.searchParams.get('ids').split(',')
             if (ids.length > 20 || ids.some(id => !/^\d{1,25}$/.test(id))) {
               throw new HttpError(400, '请提供 1 至 20 个微博 ID')
             }
-            const records = await filter.whereIn('id', ids).pluck('raw_json')
+            const records = await knex('total_mblog').where('account_uid', uid).whereIn('id', ids).pluck('raw_json')
             return json(response, { html: preview.render(records.map(value => JSON.parse(value))), total: records.length })
           }
           const limit = integer(url.searchParams.get('limit'), 30, 1, 100)
-          const offset = integer(url.searchParams.get('offset'), 0, 0, 10000000)
-          const total = await filter.clone().count({ total: '*' }).first()
-          const rows = await filter.clone().select('raw_json').orderBy('post_publish_at', order).orderBy('id', order).limit(limit).offset(offset)
+          const anchor = url.searchParams.get('anchor')
+          if (anchor !== null && !/^\d{1,25}$/.test(anchor)) throw new HttpError(400, '微博 ID 无效')
+          const { rows, total, offset } = await knex.transaction(async trx => {
+            const offset = anchor ? await locateArchivePage(trx, uid, anchor, order, limit)
+              : integer(url.searchParams.get('offset'), 0, 0, 10000000)
+            if (offset === undefined) throw new HttpError(404, '该微博已不在当前档案中，请重新搜索')
+            const filter = trx('total_mblog').where('account_uid', uid)
+            const total = await filter.clone().count({ total: '*' }).first()
+            const rows = await filter.select('raw_json').orderBy('post_publish_at', order).orderBy('id', order).limit(limit).offset(offset)
+            return { rows, total, offset }
+          })
           const posts = rows.map(row => JSON.parse(row.raw_json))
           const count = Number(total?.total ?? 0)
-          return json(response, archive[2] ? { html: preview.render(posts), total: count } : { posts, total: count })
+          return json(response, archive[2] ? { html: preview.render(posts), total: count, ...(anchor && { offset }) } : { posts, total: count })
         }
         throw new HttpError(404, '稳部落接口不存在')
       } catch (error) {

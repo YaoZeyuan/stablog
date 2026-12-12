@@ -30,7 +30,7 @@ type Job = {
   createdAt: number
   status: string
   phase: 'fetch' | 'html'
-  config: ReturnType<typeof taskConfig>
+  config: ReturnType<typeof taskConfig> & { retryDetailOf?: string }
   pendingErrors: number
   error?: string
   targets: Target[]
@@ -47,7 +47,8 @@ type VersionInfo = {
   dismissed?: boolean
 }
 type ArchiveUser = { id?: string | number; idstr?: string; uid?: string; screen_name?: string }
-type ArchivePage = { html: string; total: number }
+type ArchivePage = { html: string; total: number; offset?: number }
+type ArchiveHit = { id: string; createdAt: number; matches: { source: string; snippet: string }[] }
 type OpenArchive = {
   uid: string
   frame: HTMLIFrameElement
@@ -174,6 +175,11 @@ const jsonTo = element<HTMLInputElement>('json-to')
 const exportError = element('export-json-error')
 const saveJson = element<HTMLButtonElement>('save-json')
 const archiveOrder = element<HTMLFieldSetElement>('archive-order')
+const archiveQuery = element<HTMLInputElement>('archive-query')
+const searchSubmit = element<HTMLButtonElement>('archive-search-submit')
+const searchStatus = element('archive-search-status')
+const searchToggle = element<HTMLButtonElement>('archive-search-toggle')
+const searchResults = element('archive-results')
 const archiveList = element('archive-list')
 const archivePage = element<HTMLInputElement>('archive-page')
 const archiveJump = element<HTMLButtonElement>('archive-jump')
@@ -187,6 +193,7 @@ let currentJobs: Job[] = []
 let previousAuthMessage = ''
 let authState = 'unknown'
 let archiveRequest: AbortController | undefined
+let searchRequest: AbortController | undefined
 let archiveResizeObserver: ResizeObserver | undefined
 let openArchive: OpenArchive | undefined
 let statePending = false
@@ -840,7 +847,7 @@ function progressTable(target: Target, onlyRetry: boolean) {
   function detail(label: string, counts: DetailCounts) {
     const value = counts?.total ? `${counts.completed} / ${counts.total}` : '—'
     const cell = column(label, value, '已完成数（含复用） / 需要补全的总数')
-    if (counts?.failed) cell.append(node('small', `失败 ${counts.failed}`))
+    if (counts?.failed) cell.append(node('small', `本次失败 ${counts.failed}`))
   }
   detail('长文完成', target.longText)
   detail('文章完成', target.article)
@@ -879,7 +886,10 @@ function jobProgress(target: Target, job: Job) {
     }
   }
   if (target.stage === 'details' && job.status === 'running') item.append(node('p', '正在补全长文和文章'))
-  if (target.pendingRanges) item.append(node('p', `${target.pendingRanges} 个时段待核对`, 'target-issue'))
+  if (target.pendingRanges) {
+    const hint = job.phase === 'html' && job.status === 'running' ? '，生成 HTML 后可重扫' : ''
+    item.append(node('p', `${target.pendingRanges} 个时段待核对${hint}`, 'target-issue'))
+  }
   if (target.stage === 'complete' && !target.pendingRanges) {
     if (onlyRetry) {
       if (target.detailsCompleted) item.append(node('p', `本次补全了 ${target.detailsCompleted} 条微博的详情`))
@@ -896,6 +906,28 @@ function jobGroup(job: Job) {
     || (job.status === 'complete' && job.pendingErrors && !job.config.isSkipFetch)) return 'issue'
   if (['paused', 'interrupted'].includes(job.status)) return 'paused'
   return job.status === 'complete' ? 'complete' : 'active'
+}
+
+function detailRetryButton(job: Job) {
+  const path = `/api/jobs/${encodeURIComponent(job.id)}/retry-details`
+  const active = currentJobs.find(other => other.config.retryDetailOf === job.id && canPause.has(other.status))
+  const pending = active || pendingRetries.has(path)
+  const label = active?.status === 'running' ? '正在重试详情' : pending ? '详情重试已排队' : `重试失败详情（${job.pendingErrors} 条）`
+  const button = action(label, async () => {
+    if (pendingRetries.has(path)) return
+    pendingRetries.add(path)
+    try {
+      await post(path)
+      jobFilter.value = 'all'
+      showNotice('已创建详情重试任务。只补抓尚未取得的长文和文章，完成后请保存新的 ZIP。')
+      await refreshState()
+    } finally {
+      pendingRetries.delete(path)
+    }
+  })
+  button.disabled = !!pending
+  button.title = '只重试这项任务尚未补全的长文和文章，不重新抓取列表。当前任务结束后按队列顺序执行。'
+  return button
 }
 
 function jobItem(job: Job) {
@@ -926,7 +958,7 @@ function jobItem(job: Job) {
     if (job.pendingErrors) {
       const warning = job.status === 'complete' ? 'target-issue' : 'job-range'
       item.append(node('p', `还有 ${job.pendingErrors} 条微博的详情待补全`, warning))
-    } else if (job.status === 'complete' && job.targets.some(target => target.longText?.failed || target.article?.failed)) {
+    } else if (job.phase === 'html' && job.targets.some(target => target.longText?.failed || target.article?.failed)) {
       item.append(node('p', '当时未取得的详情已在后续任务中补全。要更新电子书，可用本地档案重新导出。', 'job-range'))
     }
   }
@@ -936,10 +968,7 @@ function jobItem(job: Job) {
   if (job.error) item.append(node('p', job.error, 'job-error'))
   const actions = node('div', undefined, 'job-actions')
   if (!isSkipFetch && !onlyRetry && job.targets.length === 1) actions.append(detailButton(job, first))
-  if (job.pendingErrors && !isSkipFetch && ['complete', 'needs_rescan'].includes(job.status)) {
-    actions.append(action('只补抓详情', () =>
-      createBackup({ ...job.config, onlyRetry: true, isSkipFetch: false, verifyDaily: false })))
-  }
+  if (job.pendingErrors && !isSkipFetch && job.phase === 'html') actions.append(detailRetryButton(job))
   if (canPause.has(job.status)) {
     actions.append(action('暂停', async () => {
       await post(`/api/jobs/${encodeURIComponent(job.id)}/pause`)
@@ -947,7 +976,8 @@ function jobItem(job: Job) {
     }))
   }
   if (canResume.has(job.status)) {
-    actions.append(action(job.status === 'needs_rescan' ? '重扫待核对时段' : '继续', async () => {
+    const resumeLabel = job.status === 'needs_rescan' ? '重扫待核对时段' : job.status === 'failed' ? '重试任务' : '继续'
+    actions.append(action(resumeLabel, async () => {
       await post(`/api/jobs/${encodeURIComponent(job.id)}/resume`)
       await refreshState()
     }))
@@ -1231,7 +1261,7 @@ function openExternalLink(url: URL) {
   }
 }
 
-function showArchivePreview(html: string, uid: string, signal: AbortSignal, progress: string) {
+function showArchivePreview(html: string, uid: string, signal: AbortSignal, progress: string, anchor?: string) {
   clearArchivePreview()
   const frame = node('iframe', undefined, 'archive-preview')
   frame.title = '微博档案预览'
@@ -1254,15 +1284,28 @@ function showArchivePreview(html: string, uid: string, signal: AbortSignal, prog
     body.addEventListener('click', openArchiveLink, { signal })
     body.addEventListener('auxclick', openArchiveLink, { signal })
     body.addEventListener('keydown', openArchiveLink, { signal })
+    let target = anchor && body.querySelector<HTMLElement>(cardSelector + '[data-post-id="' + anchor + '"]')
+    let lastScroll: number | undefined
     const resize = () => {
       const { top, bottom } = body.getBoundingClientRect()
       const bottomMargin = Number.parseFloat(getComputedStyle(body).marginBottom) || 0
       const height = String(Math.max(1, Math.ceil(Math.max(bottom + bottomMargin, top + body.scrollHeight))))
+      // 先判断用户是否已滚动。缩短 iframe 会让浏览器自行调整页尾位置。
+      if (target && (!target.isConnected || (lastScroll !== undefined && window.scrollY !== lastScroll))) target = undefined
       if (frame.height !== height) frame.height = height
+      if (target) {
+        window.scrollBy(0, frame.getBoundingClientRect().top + target.getBoundingClientRect().top - 16)
+        lastScroll = window.scrollY
+      }
     }
     archiveResizeObserver = new ResizeObserver(resize)
     archiveResizeObserver.observe(body)
     resize()
+    if (target) {
+      target.tabIndex = -1
+      target.classList.add('archive-target')
+      target.focus({ preventScroll: true })
+    }
     if (body.querySelector(pendingSelector)) {
       openArchive = { frame, uid, signal, progress, resize, updating: false }
       void updateArchiveDetails(openArchive)
@@ -1287,9 +1330,10 @@ function updateArchivePaging(loading = false) {
 }
 
 async function listArchives(preferredUid?: string) {
+  resetArchiveSearch()
   const current = startArchiveRequest()
   const wasDisabled = archiveSelect.disabled
-  exportJson.disabled = archiveOrder.disabled = archiveSelect.disabled = true
+  enableArchiveControls(false)
   showArchiveStatus('正在读取本地档案…')
   updateArchivePaging(true)
   try {
@@ -1308,10 +1352,10 @@ async function listArchives(preferredUid?: string) {
       offset = shownTotal = 0
     }
     if (!archiveSelect.options.length) archiveSelect.append(node('option', '暂无本地账号'))
-    exportJson.disabled = archiveOrder.disabled = archiveSelect.disabled = !users.length
+    enableArchiveControls(!!users.length)
   } catch (error) {
     if (current.signal.aborted) return
-    exportJson.disabled = archiveOrder.disabled = archiveSelect.disabled = wasDisabled
+    enableArchiveControls(!wasDisabled)
     showArchiveStatus('读取本地账号失败。')
     updateArchivePaging()
     throw error
@@ -1319,7 +1363,16 @@ async function listArchives(preferredUid?: string) {
   await loadPosts(current)
 }
 
-async function loadPosts(current = startArchiveRequest()) {
+function enableArchiveControls(enabled: boolean) {
+  exportJson.disabled = archiveOrder.disabled = archiveSelect.disabled = !enabled
+  archiveQuery.disabled = searchSubmit.disabled = !enabled
+}
+
+function archiveSort() {
+  return element<HTMLInputElement>('archive-desc').checked ? 'desc' : 'asc'
+}
+
+async function loadPosts(current = startArchiveRequest(), anchor?: string) {
   const user = archiveSelect.disabled ? '' : archiveSelect.value
   if (!user) {
     offset = shownTotal = 0
@@ -1329,20 +1382,22 @@ async function loadPosts(current = startArchiveRequest()) {
   }
   showArchiveStatus('正在读取微博档案…')
   updateArchivePaging(true)
-  const order = element<HTMLInputElement>('archive-desc').checked ? 'desc' : 'asc'
+  const order = archiveSort()
   try {
     while (!current.signal.aborted) {
       const progress = detailProgress(user)
-      const { html, total } = await read<ArchivePage>(
-        `/api/archives/${encodeURIComponent(user)}/preview?offset=${offset}&limit=${pageSize}&order=${order}`, current.signal)
+      const position = anchor ? 'anchor=' + encodeURIComponent(anchor) : 'offset=' + offset
+      const { html, total, offset: located } = await read<ArchivePage>(
+        `/api/archives/${encodeURIComponent(user)}/preview?${position}&limit=${pageSize}&order=${order}`, current.signal)
       if (current.signal.aborted) return
+      if (located !== undefined) offset = located
       shownTotal = total
       const lastOffset = Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize
       if (total > 0 && offset > lastOffset) {
         offset = lastOffset
         continue
       }
-      if (html) showArchivePreview(html, user, current.signal, progress)
+      if (html) showArchivePreview(html, user, current.signal, progress, anchor)
       else showArchiveStatus('这个账号尚无微博备份。')
       if (!total) offset = 0
       updateArchivePaging()
@@ -1355,6 +1410,87 @@ async function loadPosts(current = startArchiveRequest()) {
     throw error
   }
 }
+
+function resetArchiveSearch(clearQuery = true) {
+  searchRequest?.abort()
+  searchRequest = undefined
+  searchSubmit.disabled = archiveQuery.disabled
+  if (clearQuery) archiveQuery.value = ''
+  searchStatus.textContent = ''
+  searchResults.textContent = ''
+  searchResults.hidden = searchToggle.hidden = true
+}
+
+function expandSearchResults(open: boolean) {
+  searchResults.hidden = !open
+  searchToggle.setAttribute('aria-expanded', String(open))
+  searchToggle.textContent = open ? '收起结果' : '展开结果'
+}
+
+function archiveHit(hit: ArchiveHit, keywords: RegExp) {
+  const button = node('button', undefined, 'archive-hit')
+  button.type = 'button'
+  const date = node('time', queryTime(hit.createdAt * 1000))
+  date.dateTime = new Date(hit.createdAt * 1000).toISOString()
+  button.append(date)
+  for (const { source, snippet } of hit.matches) {
+    const line = node('span')
+    line.append(node('strong', source))
+    // 文本片段来自档案，始终按纯文本写入；奇数项是分组捕获到的关键词。
+    snippet.split(keywords).forEach((part, index) => line.append(index % 2 ? node('mark', part) : part))
+    button.append(line)
+  }
+  button.addEventListener('click', () => {
+    searchResults.querySelector('[aria-current]')?.removeAttribute('aria-current')
+    button.setAttribute('aria-current', 'true')
+    expandSearchResults(false)
+    void loadPosts(startArchiveRequest(), hit.id).catch(onError)
+  })
+  return button
+}
+
+async function searchPosts() {
+  resetArchiveSearch(false)
+  const q = archiveQuery.value.trim()
+  const uid = archiveSelect.value
+  if (!q || archiveQuery.disabled || !uid) return
+  const current = new AbortController()
+  searchRequest = current
+  searchSubmit.disabled = true
+  searchStatus.textContent = '正在搜索该账号的本地档案…'
+  const order = archiveSort()
+  try {
+    const path = '/api/archives/' + encodeURIComponent(uid) + '/search?q=' + encodeURIComponent(q) + '&order=' + order
+    const { results } = await read<{ results: ArchiveHit[] }>(path, current.signal)
+    if (current.signal.aborted) return
+    if (!results.length) {
+      searchStatus.textContent = '该账号的本地档案中未找到相关微博，试试减少关键词。'
+      return
+    }
+    const terms = q.split(/\s+/u).sort((a, b) => b.length - a.length)
+    const pattern = new RegExp('(' + terms.map(term => term.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&')).join('|') + ')', 'giu')
+    searchResults.replaceChildren(...results.map(hit => archiveHit(hit, pattern)))
+    searchStatus.textContent = (order === 'asc' ? '从旧到新' : '从新到旧') +
+      (results.length === 10 ? ' · 显示前 10 条匹配微博' : ' · 找到 ' + results.length + ' 条微博')
+    searchToggle.hidden = false
+    expandSearchResults(true)
+    searchResults.scrollTop = 0
+  } catch (error) {
+    if (!current.signal.aborted) searchStatus.textContent = error instanceof Error ? error.message : '搜索失败，请重试。'
+  } finally {
+    if (searchRequest === current) {
+      searchRequest = undefined
+      searchSubmit.disabled = false
+    }
+  }
+}
+
+archiveQuery.addEventListener('input', () => resetArchiveSearch(false))
+element('archive-search').addEventListener('submit', event => {
+  event.preventDefault()
+  void searchPosts()
+})
+searchToggle.addEventListener('click', () => expandSearchResults(searchResults.hidden))
 
 async function importArchiveFile(file: File) {
   showNotice('正在导入 ' + file.name + '，请勿关闭工作台。')
@@ -1809,6 +1945,7 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]'
     if (view === 'archives') void listArchives().catch(onError)
     else if (previousView === 'archives') {
       archiveRequest?.abort()
+      resetArchiveSearch()
       clearArchivePreview()
     }
     if (view === 'logs') void selectLog()
@@ -1906,9 +2043,16 @@ element('export-json-form').addEventListener('submit', event => {
   event.preventDefault()
   if (!saveJson.disabled) void exportArchiveFile()
 })
-for (const control of [archiveSelect, archiveOrder]) {
-  control.addEventListener('change', () => { offset = shownTotal = 0; void loadPosts().catch(onError) })
-}
+archiveSelect.addEventListener('change', () => {
+  resetArchiveSearch()
+  offset = shownTotal = 0
+  void loadPosts().catch(onError)
+})
+archiveOrder.addEventListener('change', () => {
+  offset = shownTotal = 0
+  void loadPosts().catch(onError)
+  if (searchRequest || searchStatus.textContent) void searchPosts()
+})
 previousPosts.addEventListener('click', () => { offset = Math.max(0, offset - pageSize); void loadPosts().catch(onError) })
 nextPosts.addEventListener('click', () => { offset += pageSize; void loadPosts().catch(onError) })
 element<HTMLFormElement>('archive-page-form').addEventListener('submit', event => {

@@ -37,6 +37,8 @@ declare namespace TaskConfig {
      * 是否只进行重抓
      */
     onlyRetry: boolean
+    /** 从任务卡补抓时由服务端填写，限定到该任务已登记的微博。 */
+    retryDetailOf?: string
     /**
      * 是否跳过备份阶段
      */
