@@ -46,7 +46,7 @@ type JobOptions = {
 }
 
 // 测试阶段使用较短间隔，上线前改为 30 秒。
-export const DEFAULT_REQUEST_INTERVAL_MS = 10_000
+export const DEFAULT_REQUEST_INTERVAL_MS = 1_000
 
 const JOBS = 'backup_job'
 const TARGETS = 'backup_target'
@@ -115,7 +115,7 @@ function authFailure(state: string) {
   if (state === 'unavailable' || state === 'checking' || state === 'unknown') {
     return new JobError('WEIBO_UNAVAILABLE', '暂时无法验证微博登录，请重试')
   }
-  return new JobError('LOGIN_REQUIRED', '请重新登录微博后继续')
+  return new JobError('LOGIN_REQUIRED', '请登录微博后点击「继续」')
 }
 
 function fetchProblem(error: { code?: string; reason?: string; httpStatus?: number; field?: string }) {
@@ -133,7 +133,9 @@ function fetchProblem(error: { code?: string; reason?: string; httpStatus?: numb
 export async function createJobs({ knex, auth, createFetcher, renderHtml, runtimeDirectory, schemaSql, dataDir, onEvent,
   requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS }: JobOptions) {
   await prepareArchiveSchema(knex, schemaSql, dataDir)
-  await knex(JOBS).where({ status: 'running' }).update({ status: 'interrupted', updated_at: Date.now() })
+  // 上个进程遗留的排队任务也要暂停，避免新建或继续其他任务时一起执行。
+  await knex(JOBS).whereIn('status', ['running', 'queued', 'interrupted'])
+    .update({ status: 'paused', updated_at: Date.now() })
 
   let work: Promise<void> | undefined
   let active: { id: string; controller: AbortController } | undefined
@@ -317,11 +319,11 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       } else if (error?.code === 'LOGIN_REQUIRED') {
         if (!(error instanceof JobError) && job.login_uid) auth.requireLogin(job.login_uid)
         status = 'waiting_login'
-        message = error instanceof JobError ? error.message : '微博登录已失效，请登录后继续'
+        message = error instanceof JobError ? error.message : '微博登录已失效，请用原账号登录后点击「继续」'
       } else if (NETWORK_ERRORS.has(error?.code)) {
         const verified = error.code === 'WEIBO_RATE_LIMITED' ? undefined : await auth.check().catch(() => undefined)
         status = verified?.state === 'login_required' ? 'waiting_login' : 'waiting_network'
-        message = status === 'waiting_login' ? '微博登录已失效，请登录后继续' : fetchProblem(error)
+        message = status === 'waiting_login' ? '微博登录已失效，请用原账号登录后点击「继续」' : fetchProblem(error)
       }
       await setJob(job.id, { status, error: message })
       onEvent?.(job.id, { event: 'job_status', status, message })
@@ -404,16 +406,6 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         }
       }
       return snapshot(await getJob(id))
-    },
-    async recover() {
-      await knex(JOBS).where({ status: 'interrupted' }).update({ status: 'queued', updated_at: Date.now() })
-      const current = auth.status()
-      if (current.state === 'authenticated' && current.uid) {
-        await knex(JOBS).where({ status: 'waiting_login' })
-          .andWhere(query => query.where({ login_uid: String(current.uid) }).orWhereNull('login_uid'))
-          .update({ status: 'queued', updated_at: Date.now() })
-      }
-      kick()
     },
     async getArtifact(jobId: string, id: string) {
       const artifact = await knex(ARTIFACTS).where({ job_id: jobId, id }).first()

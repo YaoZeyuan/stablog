@@ -298,7 +298,7 @@ progress::-webkit-progress-value { background: var(--status); border-radius: 8px
 .archive-page-form { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px }
 .archive-page-form input { width: 64px }
 #view-logs { scroll-margin-top: 14px }
-.log-switch, .log-toolbar { display: flex; align-items: center; gap: 9px }
+.log-switch, .log-toolbar, .log-refresh { display: flex; align-items: center; gap: 9px }
 .log-switch { cursor: pointer; font-size: 13px; font-weight: 500 }
 .log-switch input {
   appearance: none;
@@ -322,8 +322,9 @@ progress::-webkit-progress-value { background: var(--status); border-radius: 8px
 .log-switch input:checked { background: var(--accent) }
 .log-switch input:checked::after { transform: translateX(15px) }
 .log-switch input:disabled { opacity: .55; cursor: wait }
-.log-toolbar { align-items: end; margin-top: 15px }
-.log-toolbar .field { flex: 1 }
+.log-toolbar { align-items: end; flex-wrap: wrap; margin-top: 15px }
+.log-toolbar .field { flex: 1 1 220px; min-width: 0 }
+.log-refresh { gap: 16px; margin-left: auto }
 .log-toolbar button { min-height: 36px }
 .log-note { margin: 6px 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
 #developer-hint { padding: 10px 13px; font-size: 13px; background: var(--surface); border-radius: 8px }
@@ -438,6 +439,9 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 }
 #login-check-message { margin: 12px 0 20px; overflow-wrap: anywhere }
 .dialog-actions { display: flex; justify-content: flex-end }
+#export-json-dialog { width: min(440px, calc(100% - 28px)); overflow-wrap: anywhere }
+#export-json-dialog .dialog-actions { gap: 8px }
+#export-json-account { font-weight: 600; color: var(--accent) }
 #version-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
 #version-dialog .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
 #close-version { border: 0; padding: 5px; min-height: 28px; color: var(--muted) }

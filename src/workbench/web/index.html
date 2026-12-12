@@ -165,6 +165,15 @@
     <section id="view-archives" class="panel" aria-labelledby="archive-heading" hidden>
       <div class="panel-heading">
         <h2 id="archive-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9M9 13h6"/><rect x="2" y="3" width="20" height="6" rx="1.5"/></svg>本地档案</h2>
+        <div class="job-actions">
+          <input type="file" id="archive-file" accept=".json,application/json" hidden>
+          <button type="button" class="secondary" id="import-json" title="导入稳部落 JSON 档案，已有微博会保留">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>导入 JSON
+          </button>
+          <button type="button" class="secondary" id="export-json" aria-haspopup="dialog" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>导出 JSON
+          </button>
+        </div>
       </div>
       <div class="archive-toolbar">
         <label class="field">
@@ -208,7 +217,10 @@
             <optgroup id="log-jobs" label="备份任务"></optgroup>
           </select>
         </label>
-        <button type="button" id="refresh-log" class="secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2-5l2 2m0-6v6h-6"/></svg>刷新</button>
+        <div class="log-refresh">
+          <label class="log-switch">自动刷新（每 3 秒）<input type="checkbox" role="switch" id="auto-refresh-log" checked></label>
+          <button type="button" id="refresh-log" class="secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2-5l2 2m0-6v6h-6"/></svg>刷新</button>
+        </div>
       </div>
       <p id="log-folder" class="log-note"></p>
       <p id="log-write-error" class="job-error" role="alert" hidden></p>
@@ -240,6 +252,22 @@
       <pre id="log" hidden>暂无日志</pre>
     </section>
   </main>
+  <dialog id="export-json-dialog" aria-labelledby="export-json-heading">
+    <form id="export-json-form" class="settings">
+      <h2 id="export-json-heading">导出 JSON 档案</h2>
+      <p id="export-json-account"></p>
+      <div class="fields two">
+        <label class="field"><span>起始日期</span><input type="date" id="json-from"></label>
+        <label class="field"><span>结束日期</span><input type="date" id="json-to"></label>
+      </div>
+      <p class="log-note">按北京时间筛选，留空导出全部日期。文件包含账号资料、微博正文和图片链接，可导入另一台设备。离线看图请保存 HTML 电子书。</p>
+      <p id="export-json-error" class="job-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="cancel-export-json" class="secondary">取消</button>
+        <button type="submit" id="save-json">保存 JSON</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="image-viewer" aria-labelledby="image-title">
     <header>
       <h2 id="image-title">图片预览</h2>

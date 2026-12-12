@@ -218,7 +218,8 @@ test('单段补查只查选定账号和日期，沿用登录账号及输出配�
   assert.deepEqual(calls, [])
   jobs = await f.open()
   f.identity({ state: 'authenticated', uid: '888' })
-  await jobs.recover()
+  assert.equal((await jobs.list()).find(job => job.id === retry.id).status, 'waiting_login')
+  await jobs.resume(retry.id)
   const result = await state(jobs, 'complete', retry.id)
   assert.equal(result.targets[0].addedPosts, 1)
   assert.deepEqual(calls, [{ uid: '123', page: 1, startAt: midnight, endAt: midnight + 86399 }])
@@ -590,7 +591,7 @@ test('无效日期拒绝入队，空日期正常完成，失败响应可从原�
   assert.equal(empty.targets[0].verifiedPosts, 0)
 })
 
-test('重启时恢复退出前正在运行的任务', async t => {
+test('重启后运行中、排队和已中断的任务都暂停，新建或继续只运行所选任务', async t => {
   const f = await fixture(t)
   const started = Promise.withResolvers()
   f.pages(async ({ page }, { signal }) => {
@@ -600,23 +601,46 @@ test('重启时恢复退出前正在运行的任务', async t => {
     throw new Error('没有在退出时停止请求')
   })
   let jobs = await f.open()
-  await jobs.create(config)
+  const running = await jobs.create(config)
   await started.promise
+  const queued = await jobs.create({ ...config, isSkipFetch: true })
+  const interrupted = await jobs.create(config)
   await jobs.shutdown()
-  const interrupted = await state(jobs, 'interrupted')
-  assert.equal(interrupted.targets[0].nextPage, 2)
-  await f.db()('backup_job').where({ id: interrupted.id }).update({ status: 'running' })
+  // 模拟异常退出留下的两种状态，以及旧服务正常退出留下的中断记录。
+  const previous = { running, queued, interrupted }
+  for (const [status, job] of Object.entries(previous)) {
+    await f.db()('backup_job').where({ id: job.id }).update({ status })
+  }
+  const pages = []
   f.pages(({ page }) => {
-    assert.equal(page, 2)
+    pages.push(page)
     return response([post('51')], 51)
   })
   jobs = await f.open()
-  assert.equal((await jobs.list())[0].status, 'interrupted')
-  await jobs.recover()
-  assert.equal((await state(jobs, 'complete')).targets[0].verifiedPosts, 51)
+  const assertPaused = async jobsToCheck => {
+    const list = await jobs.list()
+    for (const { id } of jobsToCheck) {
+      assert.partialDeepStrictEqual(list.find(job => job.id === id), { status: 'paused', artifacts: [] })
+    }
+  }
+  await assertPaused(Object.values(previous))
+  const fresh = await jobs.create({ ...config, isSkipFetch: true })
+  await state(jobs, 'complete', fresh.id)
+  await assertPaused(Object.values(previous))
+  assert.deepEqual(pages, [])
+  assert.equal((await state(jobs, 'paused', running.id)).targets[0].nextPage, 2)
+  assert.equal((await f.db()('backup_seen')).length, 50)
+
+  await jobs.resume(running.id)
+  assert.equal((await state(jobs, 'complete', running.id)).targets[0].verifiedPosts, 51)
+  assert.deepEqual(pages, [2])
+  await assertPaused([queued, interrupted])
+  await jobs.resume(queued.id)
+  assert.equal((await state(jobs, 'complete', queued.id)).artifacts.length, 1)
+  await assertPaused([interrupted])
 })
 
-test('从数据库恢复时要求重新登录为原账号', async t => {
+test('重启后继续任务仍校验原账号，切回原账号也须手动继续', async t => {
   const f = await fixture(t)
   f.pages(({ page }) => {
     if (page === 1) return response(firstPage, 51)
@@ -634,7 +658,16 @@ test('从数据库恢复时要求重新登录为原账号', async t => {
   assert.match(held.error, /切回/)
   assert.equal(held.targets[0].nextPage, 2)
   f.identity({ state: 'authenticated', uid: '888' })
-  f.pages(() => response([post('51')], 51))
-  await jobs.recover()
-  assert.equal((await state(jobs, 'complete')).targets[0].verifiedPosts, 51)
+  const pages = []
+  f.pages(({ page }) => {
+    pages.push(page)
+    return response([post('51')], 51)
+  })
+  const fresh = await jobs.create({ ...config, isSkipFetch: true })
+  await state(jobs, 'complete', fresh.id)
+  assert.equal((await jobs.list()).find(job => job.id === id).status, 'waiting_login')
+  assert.deepEqual(pages, [])
+  await jobs.resume(id)
+  assert.equal((await state(jobs, 'complete', id)).targets[0].verifiedPosts, 51)
+  assert.deepEqual(pages, [2])
 })

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -50,9 +51,13 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   let failPageTwo = false
   const badBody = '{"ok":1,"data":{"total":51,"list":"非数组，原始响应 9000000001"}}'
   const identity = { state: 'authenticated', uid: '9000000001' }
+  let loginChecks = 0
   const authFactory = () => ({
     status: () => identity,
-    check: async () => identity,
+    async check() {
+      loginChecks++
+      return identity
+    },
     async dispose() {},
     async request(url) {
       switch (url.pathname) {
@@ -94,16 +99,42 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   })
   const localFetch = globalThis.fetch
   t.mock.method(globalThis, 'fetch', () => assert.fail('Only the local workbench should be contacted'))
+  const waitingId = randomUUID()
+  const jobConfig = JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, imageQuilty: 'none' })
+  const seed = new Database(join(dataDir, 'stablog.sqlite'))
+  try {
+    seed.exec(readFileSync(new URL('../../dist/command/init.sql', import.meta.url), 'utf8'))
+    seed.prepare(`INSERT INTO backup_job (id, status, phase, config, login_uid, account_uid, created_at, updated_at)
+      VALUES (?, 'waiting_login', 'fetch', ?, ?, ?, 1, 1)`).run(waitingId, jobConfig, identity.uid, uid)
+    seed.prepare(`INSERT INTO backup_target (job_id, account_uid, sequence, stage)
+      VALUES (?, ?, 0, 'pending')`).run(waitingId, uid)
+  } finally {
+    seed.close()
+  }
   service = await startWorkbench(dataDir, token, authFactory, 0)
   database = new Database(join(dataDir, 'stablog.sqlite'), { readonly: true })
   const api = (path, init = {}) => localFetch(`http://127.0.0.1:${service.port}${path}`, {
     ...init, headers: { 'x-stablog-session': token, 'content-type': 'application/json' },
   })
 
+  await t.test('startup, status polling and successful login checks leave waiting jobs idle', async () => {
+    async function assertWaiting() {
+      const { auth, jobs } = await (await api('/api/state')).json()
+      assert.deepEqual(auth, identity)
+      assert.equal(jobs.find(job => job.id === waitingId)?.status, 'waiting_login')
+    }
+    await assertWaiting()
+    assert.equal(loginChecks, 1)
+    assert.deepEqual(await (await api('/api/login/check', { method: 'POST' })).json(), identity)
+    await assertWaiting()
+    assert.equal(loginChecks, 2)
+    assert.deepEqual(queries, [])
+  })
+
   async function backupDay(retryUrl) {
     const result = await api(retryUrl ?? '/api/jobs', {
       method: 'POST',
-      body: retryUrl ? undefined : JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, imageQuilty: 'none' }),
+      body: retryUrl ? undefined : jobConfig,
     })
     assert.equal(result.status, 201)
     const { id } = await result.json()

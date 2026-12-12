@@ -29,6 +29,9 @@ type LogEvent = {
   reusedRanges?: number
   total?: number
   added?: number
+  accounts?: number
+  imported?: number
+  skipped?: number
   issue?: string
   problem?: { uid?: string; start_date?: string; end_date?: string; issue?: string }
   config?: { configList?: { uid: string }[]; fetchStartDate?: string; fetchEndDate?: string; isSkipFetch?: boolean }
@@ -58,6 +61,7 @@ const labels: Record<string, string> = {
   child_stderr: '进程输出', child_exit: '进程退出',
   service_started: '服务启动', startup_error: '启动失败', recovery_failed: '恢复失败', auth_failed: '登录异常',
   developer_mode: '开发者模式', http_error: '服务错误', diagnosis_failed: '排障失败',
+  archive_imported: '档案导入完成',
   job_created: '任务创建', job_started: '任务开始', job_stopped: '任务停止', job_complete: '任务完成',
   job_status: '任务状态', job_failed: '任务失败', worker_failed: '执行失败', queue_failed: '队列异常',
   resume_requested: '继续任务', pause_requested: '暂停任务', login_checked: '登录检查',
@@ -139,6 +143,10 @@ function summarize(entry: LogEvent) {
     if (entry.added !== undefined) metric.push(`新增 ${entry.added} 条`)
   }
   if (name === 'service_started' && entry.version) description.push('稳部落 v' + entry.version)
+  if (name === 'archive_imported') {
+    description.push(`${entry.accounts} 个账号`)
+    metric.push(`新增 ${entry.imported} 条，跳过 ${entry.skipped} 条`)
+  }
   if (name === 'child_exit') description.push(entry.signal || `退出码 ${entry.code ?? '未知'}`)
   if (name === 'child_stderr' && entry.text) description.push(entry.text.trim().split('\n')[0])
   if (name === 'developer_mode') description.push(entry.enabled ? '已开启' : '已关闭')

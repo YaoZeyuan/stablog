@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { createWeiboAuth } from './auth.js'
 import { createArchivePreview } from './archive-preview.js'
+import { exportArchive, importArchive } from './archive-transfer.js'
 import { createDiagnostics } from './diagnostics.js'
 import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
 import { requestDiagnosis } from './diagnosis-ipc.js'
@@ -108,6 +109,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
   try {
     const config = require('../config/path.js').default
+    const archiveDatabase = require('../config/database.js').default.uri
     await Promise.all(config.allPathList.map((path: string) => mkdir(path, { recursive: true })))
     const preview = createArchivePreview(config.resourcePath, config.imgCachePath, session)
     const Fetcher = require('../command/fetch/customer.js').default as typeof import('../command/fetch/customer.js').default
@@ -124,12 +126,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
       schemaSql: await readFile(join(directory, 'command/init.sql'), 'utf8'),
     })
 
-    const recoveryFailed = (error: unknown) => diagnostics.record('service', { event: 'recovery_failed', error })
-    let recovery = auth.check().then(() => jobs.recover()).catch(recoveryFailed)
-    function recover() {
-      recovery = recovery.then(() => jobs.recover()).catch(recoveryFailed)
-      return recovery
-    }
+    const initialLoginCheck = auth.check().catch(error => diagnostics.record('service', { event: 'auth_failed', error }))
 
     const server = createServer(async (request, response) => {
       try {
@@ -153,7 +150,6 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           throw new HttpError(403, '请通过 DSH 打开稳部落')
         }
         if (method === 'GET' && path === '/api/state') {
-          if (auth.status().state === 'authenticated') await recover()
           return json(response, { auth: auth.status(), jobs: await jobs.list(), requestIntervalMs, version })
         }
         if (method === 'GET' && path === '/api/version') {
@@ -170,11 +166,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           return json(response, { dismissed: true })
         }
         if (method === 'POST' && path === '/api/login') return json(response, await auth.startLogin())
-        if (method === 'POST' && path === '/api/login/check') {
-          const state = await auth.check()
-          if (state.state === 'authenticated') await recover()
-          return json(response, state)
-        }
+        if (method === 'POST' && path === '/api/login/check') return json(response, await auth.check())
         if (method === 'POST' && path === '/api/logout') return json(response, await auth.logout())
 
         if (method === 'POST' && path === '/api/jobs') {
@@ -208,6 +200,15 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
 
         if (method === 'GET' && path === '/api/archives') return json(response, { users: await accounts.asyncGetUserList() })
+        if (method === 'POST' && path === '/api/archives/import') {
+          const result = await importArchive(archiveDatabase, request)
+          diagnostics.record('service', { event: 'archive_imported', ...result })
+          return json(response, result)
+        }
+        const download = /^\/api\/archives\/(\d{1,25})\/export$/.exec(path)
+        if (method === 'GET' && download) {
+          return await exportArchive(archiveDatabase, download[1], url.searchParams, response)
+        }
         if (method === 'GET' && path === '/api/log') {
           const id = url.searchParams.get('jobId') || undefined
           if (id && !/^(?:service|[a-f0-9-]{36})$/.test(id)) throw new HttpError(400, '无效的任务编号')
@@ -293,7 +294,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         closing ??= (async () => {
           diagnostics.dispose()
           const closed = new Promise<void>(resolve => server.close(() => resolve()))
-          await Promise.allSettled([jobs.shutdown(), auth.dispose(), recovery, closed])
+          await Promise.allSettled([jobs.shutdown(), auth.dispose(), initialLoginCheck, closed])
           await knex.destroy()
           lease.close()
         })()

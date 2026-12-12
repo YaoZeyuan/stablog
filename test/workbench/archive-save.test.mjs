@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { createRoute } from '../../dist/workbench/host.js'
+
+test('DSH 只转发授权的档案 JSON 导出路径与可选日期，保留 ZIP 下载', async () => {
+  const requests = []
+  const handler = createRoute({
+    download(path, response) {
+      requests.push(path)
+      response.writeHead(200)
+    },
+  }, request => request.headers.denied ? 401 : undefined)
+  async function request(url, method = 'GET', headers = {}) {
+    let status
+    await handler({
+      method, url, socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3000', ...headers },
+    }, { writeHead(code) { status = code }, end() {} })
+    return status
+  }
+
+  const path = '/stablog/archives/123/export'
+  const allowed = [
+    path, path + '?from=&to=', path + '?from=2026-11-01', path + '?to=2026-12-12',
+    path + '?to=2026-12-12&from=2026-11-01',
+    '/stablog/archives/1234567890123456789012345/export', '/stablog/artifacts/job-1/file_1',
+  ]
+  for (const url of allowed) assert.equal(await request(url), 200, url)
+  assert.equal(await request(path, 'POST'), 404)
+  assert.equal(await request(path, 'GET', { denied: true }), 401)
+  assert.equal(await request(path, 'GET', { origin: 'https://other.example' }), 403)
+  for (const url of [
+    '/stablog/archives/123/preview', '/stablog/archives/x/export', '/stablog/archives//export',
+    '/stablog/archives/12345678901234567890123456/export', '/stablog/archives/123/../42/export',
+    path + '/other', path + '?format=json', path + '?from=2026-11-01&uid=42',
+    path + '?to=2026-12-12&to=', path + '?from=2026-11', path + '?to=2026-12-12%26uid=42',
+  ]) assert.equal(await request(url), 404, url)
+  assert.deepEqual(requests, allowed)
+})
+
+test('工作台仅为活动 iframe 保存 JSON 和 ZIP，沿用 DSH 保存模式和结果回传', async t => {
+  const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
+  const origin = 'http://127.0.0.1:6135'
+  const status = { state: 'running', url: origin + '/#' + 'a'.repeat(64) }
+  const host = 'http://localhost:3000'
+  const saves = [], replies = [], reads = []
+  const source = { postMessage(reply, target) { replies.push([{ ...reply }, target]) } }
+  let client, render, mount, listener
+  runInNewContext(bundle, {
+    URL, AbortController, AbortSignal,
+    async fetch(url, options) {
+      reads.push([url.href, options.credentials])
+      return new Response('file')
+    },
+    window: {
+      location: { href: host + '/workspace' },
+      __ModuleLoader__: { load(value) { client = value } },
+      addEventListener(name, callback) { if (name === 'message') listener = callback },
+      removeEventListener() {},
+    },
+  })
+  const fileActions = {
+    canSaveAs: true,
+    async save(file, mode) {
+      const blob = await file.read(new AbortController().signal)
+      saves.push([file.url, file.name, mode, await blob.text()])
+      return { status: mode === 'saveAs' ? 'saved' : 'requested' }
+    },
+  }
+  let first = true
+  client.factory(() => ({
+    createElement(tag, props) {
+      if (tag === 'iframe') props.ref.current = { contentWindow: source }
+    },
+    useState(value) {
+      const current = first ? status : value
+      first = false
+      return [current, () => {}]
+    },
+    useRef: current => ({ current }),
+    useEffect(effect, dependencies) { if (dependencies.length) mount = effect },
+  })).apply({
+    fileActions,
+    effect: setup => setup(),
+    sidebarRightTabs: { register() {} },
+    slots: {
+      inject: (_slot, register) => register(),
+      register({ name }, component) { if (name === 'sidebar.right.pane.tab') render = component },
+    },
+  })
+  render()
+  t.after(mount())
+  const send = (data, overrides = {}) => listener({ origin, source, data, ...overrides })
+  const json = {
+    type: 'stablog:save-json', requestId: 'json-1', uid: '42', filename: '稿件/42.json',
+    from: '2026-11-01', to: '2026-12-12',
+  }
+  await send(json, { origin: host })
+  await send(json, { source: {} })
+  for (const invalid of [
+    { uid: '42/export' }, { uid: '1'.repeat(26) }, { uid: 42 }, { from: '2026-01-01&uid=1' },
+    { to: 42 }, { requestId: '' }, { type: 'other' },
+  ]) await send({ ...json, ...invalid })
+  assert.equal(saves.length, 0)
+  await send(json)
+  fileActions.canSaveAs = false
+  await send({ type: 'stablog:save-json', requestId: 'json-2', uid: '42', filename: '全部.json' })
+  await send({ type: 'stablog:save', requestId: 'zip', jobId: 'job', id: 'book', filename: '备份.zip' })
+  const path = host + '/stablog/archives/42/export'
+  assert.deepEqual(saves, [
+    [path + '?from=2026-11-01&to=2026-12-12', '稿件_42.json', 'saveAs', 'file'],
+    [path, '全部.json', 'download', 'file'],
+    [host + '/stablog/artifacts/job/book', '备份.zip', 'download', 'file'],
+  ])
+  assert.deepEqual(reads, saves.map(([url]) => [url, 'same-origin']))
+  assert.deepEqual(replies, [
+    [{ type: 'stablog:save-result', requestId: 'json-1', status: 'saved' }, origin],
+    [{ type: 'stablog:save-result', requestId: 'json-2', status: 'requested' }, origin],
+    [{ type: 'stablog:save-result', requestId: 'zip', status: 'requested' }, origin],
+  ])
+})

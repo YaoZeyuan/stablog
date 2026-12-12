@@ -71,6 +71,23 @@ type Loader = {
     } catch { /* The service hasn't provided a valid workbench link yet. */ }
   }
 
+  function exportUrl(request: Record<string, unknown>) {
+    if (request.type === 'stablog:save') {
+      const { jobId, id } = request
+      if (typeof jobId !== 'string' || !idPattern.test(jobId) || typeof id !== 'string' || !idPattern.test(id)) return
+      return new URL(`/stablog/artifacts/${jobId}/${id}`, window.location.href)
+    }
+    if (request.type !== 'stablog:save-json' || typeof request.uid !== 'string' || !/^\d{1,25}$/.test(request.uid)) return
+    const url = new URL(`/stablog/archives/${request.uid}/export`, window.location.href)
+    for (const key of ['from', 'to']) {
+      const value = request[key]
+      if (value === undefined) continue
+      if (typeof value !== 'string' || (value && !/^\d{4}-\d{2}-\d{2}$/.test(value))) return
+      url.searchParams.set(key, value)
+    }
+    return url
+  }
+
   async function control(action: string, signal: AbortSignal): Promise<Status> {
     const response = await fetch('/stablog/' + action, {
       credentials: 'same-origin', cache: 'no-store', signal,
@@ -164,14 +181,13 @@ type Loader = {
                   window.open(link.href, '_blank', 'noopener,noreferrer')
                   return
                 }
-                if (request?.type !== 'stablog:save' || typeof request.id !== 'string' || !idPattern.test(request.id)
-                    || typeof request.requestId !== 'string' || !idPattern.test(request.requestId)) return
-                const jobId = request.jobId
-                if (typeof jobId !== 'string' || !idPattern.test(jobId)) return
-                const path = '/stablog/artifacts/' + jobId + '/' + request.id
-                const download = new URL(path, window.location.href)
+                if (typeof request?.requestId !== 'string' || !idPattern.test(request.requestId)) return
+                const download = exportUrl(request)
+                if (!download) return
                 let filename = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200) : ''
-                if (!filename) filename = '稳部落电子书.zip'
+                if (request.type === 'stablog:save-json') {
+                  if (!/\.json$/i.test(filename)) filename = `稳部落-${request.uid}.json`
+                } else if (!filename) filename = '稳部落电子书.zip'
                 let result
                 try {
                   result = await context.fileActions.save({
@@ -232,7 +248,7 @@ type Loader = {
                 error
                   ? h('p', { className: 'stablog-service-description stablog-service-error', role: 'alert' }, error)
                   : h('p', { className: 'stablog-service-description' },
-                    checked ? '关闭会暂停备份，重新开启后从断点继续。' : '开启后可创建备份任务和查看本地档案。'),
+                    checked ? '关闭会暂停运行中和排队中的任务。重新开启后，点击「继续」恢复指定任务。' : '开启后可查看本地档案。已暂停的任务需要手动继续。'),
               ),
               url ? h('iframe', {
                 ref: frame, src: url.href, title, sandbox: 'allow-scripts allow-forms allow-same-origin',

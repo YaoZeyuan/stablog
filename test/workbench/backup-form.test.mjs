@@ -208,6 +208,61 @@ test('本地档案默认从旧到新，切换排序回到首页，翻页和换�
   ])
 })
 
+test('空档案可直接导入 JSON，自动打开导入账号，按日期保存该账号', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  new Script("view = 'archives'").runInContext(browser)
+  const account = field('archive-user')
+  account.replaceChildren = (...options) => { account.options = options; account.value = options[0]?.value || '' }
+  account.append = () => {}
+  field('archive-list').replaceChildren = field('archive-list').append = () => {}
+  const file = new File(['{}'], '旧版档案.json', { type: 'application/json' })
+  const scope = field('archive-file')
+  const dialog = field('export-json-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  let users = []
+  const saves = []
+  browser.saveArchive = async request => saves.push({ ...request })
+  browser.fetch = async (path, options) => {
+    if (path === '/api/archives') return Response.json({ users })
+    if (path === '/api/archives/import') {
+      assert.equal(options.body, file)
+      assert.equal(options.method, 'POST')
+      users = [{ id: '123' }, { id: '456' }]
+      return Response.json({ accounts: 1, firstUid: '456', imported: 5, skipped: 2 })
+    }
+    assert.match(path, /^\/api\/archives\/456\/preview\?offset=0&/)
+    return Response.json({ html: '', total: 5 })
+  }
+  await browser.listArchives()
+  assert.equal(field('export-json').disabled, true)
+  scope.files = [file]
+  scope.change()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(field('notice').textContent, /新增 5 条微博，跳过 2 条/)
+  assert.equal(scope.value, '')
+  assert.equal(account.value, '456')
+  assert.equal(field('export-json').disabled, false)
+  account.selectedOptions = [account.options[1]]
+  field('export-json').click()
+  assert.ok(dialog.open)
+  field('json-from').value = '2024-03-01'
+  field('json-to').value = '2024-02-29'
+  await browser.exportArchiveFile()
+  assert.equal(saves.length, 0)
+  assert.equal(field('export-json-error').hidden, false)
+  field('json-from').value = '2024-02-29'
+  field('json-from').input()
+  assert.equal(field('export-json-error').hidden, true)
+  await browser.exportArchiveFile()
+  assert.equal(dialog.open, false)
+  assert.deepEqual(saves, [{
+    type: 'stablog:save-json', uid: '456', from: '2024-02-29', to: '2024-02-29',
+    filename: '稳部落-456-2024-02-29至2024-02-29.json',
+  }])
+})
+
 test('archive anchors require a real user gesture and open safely outside the preview', async () => {
   const { browser } = await loadForm()
   const opened = []
@@ -740,6 +795,78 @@ test('year requests ignore late results, preserve keyboard selection and reflect
   assert.equal(browser.taskConfig().configList[0].uid, '456')
   assert.equal(browser.taskConfig().fetchStartDate, '2024-03-01')
   assert.equal(browser.taskConfig().verifyDaily, true)
+})
+
+test('日志默认每 3 秒刷新，关闭后手动刷新可用且迟到的自动响应不会覆盖新内容', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  const input = markup.match(/<input\b[^>]*id="auto-refresh-log"[^>]*>/)?.[0]
+  assert.match(input, /\bchecked\b/)
+
+  const { browser, field } = await loadForm()
+  const toggle = field('auto-refresh-log')
+  const refresh = field('refresh-log')
+  toggle.checked = true
+  toggle.disabled = refresh.disabled = false
+  const timers = new Map()
+  let serial = 0
+  browser.window.setInterval = (tick, delay) => {
+    timers.set(++serial, { tick, delay })
+    return serial
+  }
+  browser.window.clearInterval = id => timers.delete(id)
+  function advance() {
+    assert.equal(timers.size, 1)
+    const [timer] = timers.values()
+    assert.equal(timer.delay, 3000)
+    timer.tick()
+  }
+  const requests = []
+  browser.read = (path, signal) => {
+    const pending = Promise.withResolvers()
+    requests.push({ path, signal, resolve: pending.resolve })
+    return pending.promise
+  }
+  const enter = new Script("view = 'logs'; updateLogPolling()")
+  const leave = new Script("view = 'jobs'; updateLogPolling()")
+  enter.runInContext(browser)
+  browser.document.hidden = true
+  advance()
+  assert.equal(requests.length, 0)
+  browser.document.hidden = false
+  advance()
+  advance()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].path, '/api/log')
+
+  toggle.checked = false
+  toggle.change()
+  assert.equal(timers.size, 0)
+  assert.equal(requests[0].signal.aborted, true)
+  refresh.click()
+  assert.equal(requests.length, 2)
+  requests[1].resolve({ text: '手动刷新结果' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(field('log').textContent, '手动刷新结果')
+  requests[0].resolve({ text: '迟到的自动刷新结果' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(field('log').textContent, '手动刷新结果')
+  assert.equal(timers.size, 0)
+
+  leave.runInContext(browser)
+  enter.runInContext(browser)
+  assert.equal(timers.size, 0)
+  toggle.checked = true
+  toggle.change()
+  enter.runInContext(browser)
+  advance()
+  assert.equal(requests.length, 3)
+  leave.runInContext(browser)
+  assert.equal(requests[2].signal.aborted, true)
+  assert.equal(timers.size, 0)
+  enter.runInContext(browser)
+  assert.equal(timers.size, 1)
+  leave.runInContext(browser)
+  assert.equal(timers.size, 0)
 })
 
 test('log switching ignores delayed reads and keeps analyses scoped to the selected task', async () => {

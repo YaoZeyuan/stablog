@@ -18,6 +18,17 @@ const loopback = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i
 const artifactId = '[a-zA-Z0-9_-]{1,100}'
 const allowedDownload = new RegExp(`^/stablog/artifacts/${artifactId}/${artifactId}$`)
 
+function isArchiveExport(url: URL) {
+  if (!/^\/stablog\/archives\/\d{1,25}\/export$/.test(url.pathname)) return false
+  // 只转发两个可选日期，不允许同一个参数出现多次。实际日期及其顺序由工作台校验。
+  const seen = new Set<string>()
+  for (const [key, value] of url.searchParams) {
+    if ((key !== 'from' && key !== 'to') || seen.has(key) || (value && !/^\d{4}-\d{2}-\d{2}$/.test(value))) return false
+    seen.add(key)
+  }
+  return true
+}
+
 type Context = {
   get<K extends keyof DiagnosisContext>(key: K): DiagnosisContext[K] | undefined
   connection: { requestRejection(request: IncomingMessage): number | undefined }
@@ -191,9 +202,13 @@ export function createRoute(service: WorkbenchService, authorize: Context['conne
       const rejected = authorize(request)
       if (rejected) return json(response, rejected, { error: '请先登录 DSH' })
 
-      const path = new URL(request.url || '/', 'http://127.0.0.1').pathname
+      const url = new URL(request.url || '/', 'http://127.0.0.1')
+      const path = url.pathname
       if (request.method === 'GET' && path === prefix + '/status') return json(response, 200, service.status())
       if (request.method === 'GET' && allowedDownload.test(path)) return await service.download(path, response)
+      if (request.method === 'GET' && request.url === path + url.search && isArchiveExport(url)) {
+        return await service.download(path + url.search, response)
+      }
       if (request.method === 'POST' && request.headers['x-stablog-control'] === '1') {
         if (path === prefix + '/start') {
           await service.start()

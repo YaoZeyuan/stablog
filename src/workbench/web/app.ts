@@ -116,7 +116,7 @@ const statusLabels: Record<string, string> = {
   complete: '已完成',
   failed: '失败',
 }
-const canPause = new Set(['queued', 'running', 'interrupted', 'waiting_login', 'waiting_network'])
+const canPause = new Set(['queued', 'running'])
 const canResume = new Set(['paused', 'interrupted', 'waiting_login', 'waiting_network', 'needs_rescan', 'failed'])
 const pageSize = 20
 const token = location.hash.slice(1)
@@ -165,6 +165,14 @@ const pendingRetries = new Set<string>()
 const copyFetchRange = element<HTMLButtonElement>('copy-fetch-range')
 const rangeButtons = form.querySelectorAll<HTMLButtonElement>('button[data-range]')
 const archiveSelect = element<HTMLSelectElement>('archive-user')
+const archiveFile = element<HTMLInputElement>('archive-file')
+const importJson = element<HTMLButtonElement>('import-json')
+const exportJson = element<HTMLButtonElement>('export-json')
+const exportDialog = element<HTMLDialogElement>('export-json-dialog')
+const jsonFrom = element<HTMLInputElement>('json-from')
+const jsonTo = element<HTMLInputElement>('json-to')
+const exportError = element('export-json-error')
+const saveJson = element<HTMLButtonElement>('save-json')
 const archiveOrder = element<HTMLFieldSetElement>('archive-order')
 const archiveList = element('archive-list')
 const archivePage = element<HTMLInputElement>('archive-page')
@@ -954,7 +962,9 @@ function jobItem(job: Job) {
   })
   actions.append(inspect)
   for (const artifact of job.artifacts) {
-    const save = action('', async () => saveArchive(artifact, job.id))
+    const save = action('', async () => saveArchive({
+      type: 'stablog:save', jobId: job.id, id: artifact.id, filename: artifact.filename,
+    }))
     save.classList.add('download')
     save.append(node('span', artifact.filename), node('strong', '保存'))
     save.setAttribute('aria-label', `保存 ${artifact.filename}`)
@@ -1276,16 +1286,16 @@ function updateArchivePaging(loading = false) {
     ? `第 ${offset + 1}–${Math.min(offset + pageSize, shownTotal)} 条，共 ${shownTotal} 条` : ''
 }
 
-async function listArchives() {
+async function listArchives(preferredUid?: string) {
   const current = startArchiveRequest()
   const wasDisabled = archiveSelect.disabled
-  archiveOrder.disabled = archiveSelect.disabled = true
+  exportJson.disabled = archiveOrder.disabled = archiveSelect.disabled = true
   showArchiveStatus('正在读取本地档案…')
   updateArchivePaging(true)
   try {
     const { users } = await read<{ users: ArchiveUser[] }>('/api/archives', current.signal)
     if (current.signal.aborted) return
-    const selected = archiveSelect.value
+    const selected = preferredUid || archiveSelect.value
     archiveSelect.replaceChildren(...users.map(user => {
       const id = String(user.idstr ?? user.uid ?? user.id ?? '')
       const option = node('option', `${user.screen_name || id} · ${id}`)
@@ -1298,10 +1308,10 @@ async function listArchives() {
       offset = shownTotal = 0
     }
     if (!archiveSelect.options.length) archiveSelect.append(node('option', '暂无本地账号'))
-    archiveOrder.disabled = archiveSelect.disabled = !users.length
+    exportJson.disabled = archiveOrder.disabled = archiveSelect.disabled = !users.length
   } catch (error) {
     if (current.signal.aborted) return
-    archiveOrder.disabled = archiveSelect.disabled = wasDisabled
+    exportJson.disabled = archiveOrder.disabled = archiveSelect.disabled = wasDisabled
     showArchiveStatus('读取本地账号失败。')
     updateArchivePaging()
     throw error
@@ -1313,7 +1323,7 @@ async function loadPosts(current = startArchiveRequest()) {
   const user = archiveSelect.disabled ? '' : archiveSelect.value
   if (!user) {
     offset = shownTotal = 0
-    showArchiveStatus('完成一次备份即可查看档案。')
+    showArchiveStatus('还没有本地档案。可以导入稳部落的 JSON 文件，或先创建一次备份。')
     updateArchivePaging()
     return
   }
@@ -1346,6 +1356,47 @@ async function loadPosts(current = startArchiveRequest()) {
   }
 }
 
+async function importArchiveFile(file: File) {
+  showNotice('正在导入 ' + file.name + '，请勿关闭工作台。')
+  const response = await route('/api/archives/import', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: file,
+  })
+  const { accounts, firstUid, imported, skipped } = await response.json()
+  showNotice(`已读取 ${accounts} 个账号，新增 ${imported} 条微博，跳过 ${skipped} 条重复记录。`)
+  if (view === 'archives') {
+    offset = shownTotal = 0
+    await listArchives(firstUid)
+  }
+}
+
+async function exportArchiveFile() {
+  const uid = archiveSelect.value
+  const from = jsonFrom.value
+  const to = jsonTo.value
+  exportError.hidden = true
+  if (from && to && from > to) {
+    exportError.textContent = '结束日期不能早于起始日期。'
+    exportError.hidden = false
+    return
+  }
+  const range = from || to ? `-${from || '最早'}至${to || '最新'}` : ''
+  const filename = `稳部落-${uid}${range}.json`
+  saveJson.disabled = true
+  saveJson.textContent = '正在保存…'
+  try {
+    await saveArchive({ type: 'stablog:save-json', uid, from, to, filename })
+    exportDialog.close()
+  } catch (error) {
+    exportError.textContent = error instanceof Error ? error.message : '保存失败，请重试。'
+    exportError.hidden = false
+  } finally {
+    saveJson.disabled = false
+    saveJson.textContent = '保存 JSON'
+  }
+}
+
+type SaveRequest = (Artifact & { type: 'stablog:save'; jobId: string })
+  | { type: 'stablog:save-json'; uid: string; from: string; to: string; filename: string }
 type SaveResult = { status: string; message?: string }
 const saves = new Map<string, (result: SaveResult) => void>()
 window.addEventListener('message', event => {
@@ -1353,7 +1404,7 @@ window.addEventListener('message', event => {
   saves.get(event.data.requestId)?.(event.data)
 })
 
-async function saveArchive(artifact: Artifact, jobId: string) {
+async function saveArchive(request: SaveRequest) {
   if (window.parent !== window) {
     const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), part => part.toString(16).padStart(2, '0')).join('')
     const result = await new Promise<SaveResult>(resolve => {
@@ -1366,7 +1417,7 @@ async function saveArchive(artifact: Artifact, jobId: string) {
         saves.delete(requestId)
         resolve(reply)
       })
-      parent.postMessage({ type: 'stablog:save', jobId, id: artifact.id, filename: artifact.filename, requestId }, '*')
+      parent.postMessage({ ...request, requestId }, '*')
     })
     if (result.status === 'cancelled') return
     if (result.status === 'requested') {
@@ -1378,13 +1429,14 @@ async function saveArchive(artifact: Artifact, jobId: string) {
     return
   }
 
-  const id = encodeURIComponent(artifact.id)
-  const target = `/api/artifacts/${encodeURIComponent(jobId)}/${id}`
+  const target = request.type === 'stablog:save'
+    ? `/api/artifacts/${encodeURIComponent(request.jobId)}/${encodeURIComponent(request.id)}`
+    : `/api/archives/${encodeURIComponent(request.uid)}/export?from=${request.from}&to=${request.to}`
   const file = await (await route(target)).blob()
   const url = URL.createObjectURL(file)
   const anchor = node('a')
   anchor.href = url
-  anchor.download = artifact.filename
+  anchor.download = request.filename
   document.body.append(anchor)
   anchor.click()
   anchor.remove()
@@ -1403,12 +1455,14 @@ type LogSnapshot = {
 }
 
 const logScope = element<HTMLSelectElement>('log-scope')
+const autoRefreshLog = element<HTMLInputElement>('auto-refresh-log')
 const developerMode = element<HTMLInputElement>('developer-mode')
 const analyzeLog = element<HTMLButtonElement>('analyze-log')
 const copyReport = element<HTMLButtonElement>('copy-report')
 const reportPrompt = element<HTMLTextAreaElement>('report-prompt')
 const analyzing = new Set<string>()
-let logRequest: AbortController | undefined
+let logTimer: number | undefined
+let logRequest: { controller: AbortController; automatic: boolean } | undefined
 let logData: LogSnapshot | undefined
 let scopeVersion = 0
 let savingDeveloper = false
@@ -1602,14 +1656,28 @@ function displayLog() {
 }
 
 function cancelLogRead() {
-  logRequest?.abort()
+  logRequest?.controller.abort()
   logRequest = undefined
 }
 
-async function loadLog() {
+function stopLogPolling() {
+  window.clearInterval(logTimer)
+  logTimer = undefined
+  if (logRequest?.automatic) cancelLogRead()
+}
+
+function updateLogPolling() {
+  stopLogPolling()
+  if (view !== 'logs' || !autoRefreshLog.checked) return
+  logTimer = window.setInterval(() => {
+    if (!document.hidden) void loadLog(true).catch(onError)
+  }, 3000)
+}
+
+async function loadLog(automatic = false) {
   if (logRequest || savingDeveloper) return
   const request = new AbortController()
-  logRequest = request
+  logRequest = { controller: request, automatic }
   const query = logScope.value ? `?jobId=${encodeURIComponent(logScope.value)}` : ''
   try {
     const data = await read<LogSnapshot>('/api/log' + query, request.signal)
@@ -1625,7 +1693,7 @@ async function loadLog() {
       throw error
     }
   } finally {
-    if (logRequest === request) logRequest = undefined
+    if (logRequest?.controller === request) logRequest = undefined
   }
 }
 
@@ -1718,6 +1786,7 @@ async function copyDiagnosticPrompt() {
 }
 
 logScope.addEventListener('change', selectLog)
+autoRefreshLog.addEventListener('change', updateLogPolling)
 developerMode.addEventListener('change', () => { void changeDeveloperMode() })
 analyzeLog.addEventListener('click', () => { void requestAnalysis() })
 copyReport.addEventListener('click', () => { void copyDiagnosticPrompt() })
@@ -1742,7 +1811,8 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]'
       archiveRequest?.abort()
       clearArchivePreview()
     }
-    if (view === 'logs') selectLog()
+    if (view === 'logs') void selectLog()
+    if (view === 'logs' || previousView === 'logs') updateLogPolling()
   })
 }
 
@@ -1816,6 +1886,26 @@ logout.addEventListener('click', () => {
     await refreshState()
   })
 })
+importJson.addEventListener('click', () => archiveFile.click())
+archiveFile.addEventListener('change', () => {
+  const file = archiveFile.files?.[0]
+  archiveFile.value = ''
+  if (file) void run(importJson, () => importArchiveFile(file))
+})
+exportJson.addEventListener('click', () => {
+  element('export-json-account').textContent = archiveSelect.selectedOptions[0].textContent
+  jsonFrom.value = jsonTo.value = ''
+  exportError.hidden = true
+  exportDialog.showModal()
+})
+element('cancel-export-json').addEventListener('click', () => exportDialog.close())
+for (const date of [jsonFrom, jsonTo]) {
+  date.addEventListener('input', () => { exportError.hidden = true })
+}
+element('export-json-form').addEventListener('submit', event => {
+  event.preventDefault()
+  if (!saveJson.disabled) void exportArchiveFile()
+})
 for (const control of [archiveSelect, archiveOrder]) {
   control.addEventListener('change', () => { offset = shownTotal = 0; void loadPosts().catch(onError) })
 }
@@ -1844,13 +1934,13 @@ if (validSession) {
   }, 6 * 60 * 60 * 1000)
   const timer = window.setInterval(() => {
     void refreshState().catch(onError)
-    if (view === 'logs') void loadLog().catch(onError)
   }, 2500)
   window.addEventListener('pagehide', () => {
+    stopLogPolling()
     window.clearInterval(timer)
     window.clearInterval(versionTimer)
   }, { once: true })
 } else {
   showNotice('请从 DSH 打开稳部落工作台。', true)
-  login.disabled = createJob.disabled = refreshLog.disabled = checkVersion.disabled = true
+  login.disabled = createJob.disabled = refreshLog.disabled = autoRefreshLog.disabled = checkVersion.disabled = true
 }

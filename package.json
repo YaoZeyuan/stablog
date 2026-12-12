@@ -46,6 +46,7 @@
     "sync-version": "node script/sync-version.mjs"
   },
   "dependencies": {
+    "@streamparser/json": "0.0.26",
     "archiver": "^3.0.0",
     "better-sqlite3": "13.2.0",
     "dayjs": "^1.11.13",
