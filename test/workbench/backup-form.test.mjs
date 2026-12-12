@@ -14,10 +14,11 @@ async function loadForm() {
   const end = field('fetch-end')
   start.min = '2009-09-01'
   field('targets').value = '123'
+  field('job-list').querySelector = () => null
   field('pdf-hint').textContent = '每卷的 HTML 压缩包和 PDF 文件可分别保存。'
   const browser = createContext({
     Headers, AbortController, AbortSignal, URL,
-    window: { addEventListener() {} },
+    window: { addEventListener(event, handler) { this[event] = handler } },
     location: { hash: '' },
     document: { getElementById: field, querySelectorAll: () => [] },
     Date: class extends Date {
@@ -317,6 +318,50 @@ test('任务卡和日志选择器分别显示抓取、导出和各自排队的�
   assert.equal(list.children.length, 1)
 })
 
+function jobMenu(card) {
+  return card.children.at(-1).children.find(item => item.className === 'job-menu')
+}
+
+test('任务卡的更多菜单默认折叠，轮询后仍对应原任务，切换卡片、点击外部和 Esc 可收起', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const list = field('job-list')
+  list.children = []
+  list.replaceChildren = field('log-jobs').replaceChildren = function (...items) { this.children = items }
+  list.querySelectorAll = () => list.children.map(jobMenu)
+  list.querySelector = selector => list.querySelectorAll().find(menu => selector === '.job-menu[open]'
+    ? menu.open : menu.contains(browser.document.activeElement))
+  field('job-filter').value = 'all'
+  const job = { id: 'one', status: 'running', phase: 'html', config: { isSkipFetch: true }, targets: [{ uid: '42' }], artifacts: [] }
+  const other = { ...job, id: 'two' }
+  browser.updateJobs([job, other])
+  const [first, second] = list.querySelectorAll()
+  assert.equal(first.localName, 'details')
+  assert.ok(!first.open)
+  assert.ok(first.name && first.name === second.name)
+  assert.equal(first.children[0].localName, 'summary')
+  assert.equal(first.children[0].textContent, '更多')
+  assert.equal(first.children[1].textContent, '删除任务')
+  assert.equal(list.children[0].children.at(-1).children.some(button => button.textContent === '删除任务'), false)
+
+  first.open = true
+  browser.window.click({ target: second.children[0] })
+  assert.equal(first.open, false)
+  second.open = true
+  browser.window.click({ target: list })
+  assert.equal(second.open, false)
+  first.open = true
+  first.children[1].focus()
+  browser.updateJobs([other, { ...job, status: 'complete' }])
+  const [closed, active] = list.querySelectorAll()
+  assert.ok(!closed.open)
+  assert.equal(active.open, true)
+  assert.equal(browser.document.activeElement, active.children[1])
+  browser.window.keydown({ key: 'Escape' })
+  assert.equal(active.open, false)
+  assert.equal(browser.document.activeElement, active.children[0])
+})
+
 test('任意状态的任务都可删除，确认前不发送请求，成功后移除任务和日志筛选，过期轮询不会恢复任务', async () => {
   const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
   assert.match(markup, /<dialog id="delete-job-dialog"[^]*?正在执行[^]*?停止[^]*?已保存的微博、图片和导出文件都会保留。[^]*?<\/dialog>/)
@@ -335,7 +380,7 @@ test('任意状态的任务都可删除，确认前不发送请求，成功后�
     targets: [{ uid: '42', screenName: '测试账号', stage: 'pending' }], artifacts: [],
   }
   const other = { ...job, id: 'job-2', phase: 'html', status: 'complete' }
-  const remove = card => card.children.at(-1).children.find(button => button.textContent === '删除任务')
+  const remove = card => jobMenu(card).children.find(button => button.textContent === '删除任务')
   for (const status of ['queued', 'running', 'paused', 'interrupted', 'waiting_network', 'waiting_login', 'needs_rescan', 'failed', 'complete']) {
     assert.ok(remove(browser.jobItem({ ...job, status })), status)
   }
@@ -350,12 +395,15 @@ test('任意状态的任务都可删除，确认前不发送请求，成功后�
     posts.push([path, options.method, options.body])
     return posts.length === 1 ? Response.json({ error: '请稍后再试' }, { status: 409 }) : Response.json({ deleted: true })
   }
+  jobMenu(list.children[0]).open = true
   remove(list.children[0]).click()
+  assert.equal(jobMenu(list.children[0]).open, false)
   assert.equal(dialog.open, true)
   assert.match(field('delete-job-summary').textContent, /测试账号\(42\)/)
   field('cancel-delete-job').click()
   assert.equal(dialog.open, false)
   assert.equal(posts.length, 0)
+  jobMenu(list.children[0]).open = true
   remove(list.children[0]).click()
   await confirm.click()
   assert.equal(dialog.open, true)
@@ -785,8 +833,12 @@ test('archive changes only pending cards by ID, retries failed reads and ignores
 })
 
 function enableMarkup(browser) {
-  function element() {
+  function element(localName) {
     return {
+      localName,
+      focus() { browser.document.activeElement = this },
+      contains(target) { return this === target || this.children.includes(target) },
+      querySelector(name) { return this.children.find(item => item.localName === name) },
       style: { setProperty(key, value) { this[key] = value } },
       dataset: {}, children: [], setAttribute(name, value) { this[name] = value },
       addEventListener(event, handler) { this[event] = handler },

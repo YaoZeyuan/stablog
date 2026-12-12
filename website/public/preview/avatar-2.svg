@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104" width="52" height="52">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#efaa58"/>
+      <stop offset=".56" stop-color="#ffe5a2"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#d0c784"/>
+      <stop offset="1" stop-color="#36746a"/>
+    </linearGradient>
+    <path id="fir" d="M0 0L-5 13L-2 12L-8 22L-4 21L-10 31H10L4 21L8 22L2 12L5 13Z"/>
+  </defs>
+  <rect width="104" height="104" fill="url(#sky)"/>
+  <circle cx="60" cy="32" r="14" fill="#e95630"/>
+  <path fill="#ffe6a1" d="M8 28L35 26L50 28ZM67 23L78 21L95 23Z"/>
+  <path fill="#d59758" d="M0 42L16 34L24 38L37 31L54 46L64 42L74 34L85 38L104 24V69H0Z"/>
+  <path fill="#898752" d="M0 30L18 38L30 45L36 44L57 57L64 53L78 47L94 34L104 36V69H0Z"/>
+  <path fill="#416750" d="M0 43L14 46L26 51L41 53L61 61L79 53L89 51L104 43V68H0Z"/>
+  <path fill="url(#water)" d="M0 62H104V104H0Z"/>
+  <path fill="#ffe795" d="M51 63H67L54 65H70L62 67H47L58 66ZM52 70H67L57 72H46ZM53 75H63L54 77H48ZM57 81H68L51 83ZM43 87H59L49 89Z"/>
+  <g fill="#194b40">
+    <use href="#fir" transform="translate(12 26) scale(1.3)"/>
+    <use href="#fir" transform="translate(24 38) scale(.9)"/>
+    <use href="#fir" transform="translate(33 47) scale(.58)"/>
+    <use href="#fir" transform="translate(92 32) scale(1.15)"/>
+    <use href="#fir" transform="translate(82 46) scale(.64)"/>
+    <path d="M0 58L31 63L48 66L0 71ZM104 56L89 61L69 66L104 68Z"/>
+  </g>
+  <g fill="#0e3734">
+    <path d="M0 70L27 84L66 94L104 81V104H0Z"/>
+    <use href="#fir" transform="translate(21 55) scale(1.2)"/>
+    <use href="#fir" transform="translate(33 69) scale(.72)"/>
+    <use href="#fir" transform="translate(87 60) scale(1.1)"/>
+    <use href="#fir" transform="translate(75 76) scale(.56)"/>
+  </g>
+</svg>

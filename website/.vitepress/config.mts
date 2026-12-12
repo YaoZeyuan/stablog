@@ -14,6 +14,7 @@ export default defineConfig({
     nav: [
       { text: '首页', link: '/' },
       { text: '使用指南', link: '/guide/install', activeMatch: '^/guide/(install|backup|archive)' },
+      { text: '排版预览', link: '/preview' },
       { text: '常见问题', link: '/guide/faq' },
     ],
     sidebar: {

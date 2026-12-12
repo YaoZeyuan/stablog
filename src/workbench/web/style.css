@@ -193,7 +193,7 @@ fieldset .check { margin-top: 11px }
 .export-dates button { min-height: 30px; padding: 4px 9px; font-size: 12px }
 .options { padding-top: 10px; border-top: 1px solid var(--line) }
 .options summary { display: flex; align-items: center; gap: 8px; min-height: 29px; font-size: 13px; font-weight: 600; list-style: none }
-.options summary::after, .log-summary::after {
+.options summary::after, .log-summary::after, .job-menu summary::after {
   content: ""; width: 7px; height: 7px; margin: -3px 4px 0 auto; color: var(--muted);
   border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
 }
@@ -283,7 +283,18 @@ progress::-moz-progress-bar { background: var(--status); border-radius: 8px }
 .job-actions button { min-height: 30px; padding: 5px 11px; max-width: 100%; white-space: normal; overflow-wrap: anywhere }
 .job-actions time { margin-right: auto; color: var(--muted); font-size: 12px }
 .job-actions .inspect-job { color: var(--muted); padding-inline: 4px }
-.job-actions .delete-job { color: var(--error); padding-inline: 4px }
+.job-menu { position: relative }
+.job-menu summary {
+  display: flex; align-items: center; gap: 7px; list-style: none; min-height: 30px;
+  padding: 4px 7px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 550;
+}
+.job-menu summary:hover, .job-menu[open] summary { color: var(--text); background: var(--surface) }
+.job-menu .delete-job {
+  position: absolute; z-index: 1; right: 0; bottom: calc(100% + 4px);
+  width: 104px; max-width: calc(100vw - 56px); min-height: 38px;
+  background: var(--card); color: var(--error); border-color: var(--line); box-shadow: 0 4px 14px #14281e1f;
+}
+.job-menu .delete-job:hover { background: var(--error-bg) }
 .job[data-group="issue"] .inspect-job { color: var(--error); font-weight: 600 }
 .job .download {
   justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 12px;

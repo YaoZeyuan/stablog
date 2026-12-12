@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104" width="52" height="52">
+  <defs>
+    <linearGradient id="blue" x2=".3" y2="1">
+      <stop stop-color="#37b7cb"/>
+      <stop offset="1" stop-color="#12729d"/>
+    </linearGradient>
+  </defs>
+  <rect width="104" height="104" fill="url(#blue)"/>
+  <g transform="rotate(-9 52 55)" stroke-linejoin="round" stroke="#0d465d" stroke-width="3">
+    <rect x="17" y="37" width="71" height="46" rx="8" fill="#105d7a" stroke="none"/>
+    <rect x="23" y="28" width="13" height="10" rx="3" fill="#ffb43b"/>
+    <path d="M39 36L44 25H62L68 36" fill="#fff2ce"/>
+    <rect x="16" y="33" width="71" height="46" rx="8" fill="#fff7de"/>
+    <path fill="#e7cf9e" stroke="none" d="M18 70Q20 73 27 73H77Q83 73 85 70Q85 77 78 77H25Q18 77 18 70"/>
+    <path fill="#2c8193" d="M17 48H86V68H17Z"/>
+    <path stroke="#267084" stroke-linecap="round" d="M72 41H78"/>
+    <circle cx="27" cy="41" r="2.6" fill="#fb653a" stroke="none"/>
+    <circle cx="52" cy="56" r="19" fill="#f6e7c3"/>
+    <circle cx="52" cy="56" r="13.2" fill="#1b5974"/>
+    <circle cx="52" cy="56" r="7.2" fill="#0b374e" stroke="none"/>
+    <circle cx="47" cy="51" r="4.1" fill="#fff" stroke="none"/>
+    <circle cx="58" cy="62" r="2" fill="#95d9db" stroke="none"/>
+  </g>
+  <path fill="#fff3ad" d="M77 10Q78 20 87 21Q78 22 77 31Q75 22 67 21Q75 20 77 10"/>
+  <path fill="#fff9de" d="M30 14Q31 21 37 21Q31 22 30 29Q29 22 23 21Q29 21 30 14"/>
+</svg>

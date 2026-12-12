@@ -1083,9 +1083,15 @@ function jobItem(job: Job) {
     logScope.focus({ preventScroll: true })
     element('view-logs').scrollIntoView({ block: 'start' })
   })
-  const remove = node('button', '删除任务', 'text-action delete-job')
+  const menu = node('details', undefined, 'job-menu')
+  menu.name = 'job-actions'
+  menu.dataset.jobId = job.id
+  const more = node('summary', '更多')
+  const remove = node('button', '删除任务', 'delete-job')
   remove.type = 'button'
   remove.addEventListener('click', () => {
+    menu.open = false
+    more.focus({ preventScroll: true })
     deleteJobDialog.dataset.jobId = job.id
     const account = first ? targetLabel(first) : '微博备份'
     const group = job.targets.length > 1 ? ` 等 ${job.targets.length} 个账号` : ''
@@ -1093,7 +1099,8 @@ function jobItem(job: Job) {
     deleteJobError.hidden = true
     deleteJobDialog.showModal()
   })
-  actions.append(inspect, remove)
+  menu.append(more, remove)
+  actions.append(inspect, menu)
   for (const artifact of job.artifacts) {
     const save = action('', async () => saveArchive({
       type: 'stablog:save', jobId: job.id, id: artifact.id, filename: artifact.filename,
@@ -1117,6 +1124,21 @@ function jobItem(job: Job) {
   return item
 }
 
+function openJobMenu() {
+  return element('job-list').querySelector<HTMLDetailsElement>('.job-menu[open]')
+}
+window.addEventListener('click', event => {
+  const menu = openJobMenu()
+  if (menu && !menu.contains(event.target as Node)) menu.open = false
+})
+window.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return
+  const menu = openJobMenu()
+  if (!menu) return
+  menu.open = false
+  menu.querySelector('summary').focus({ preventScroll: true })
+})
+
 function displayJobs() {
   const all = jobFilter.value === 'all'
   const jobs = all ? currentJobs : currentJobs.filter(job => jobGroup(job) === jobFilter.value)
@@ -1138,7 +1160,17 @@ function displayJobs() {
       .filter(label => counts.has(label)).map(label => `${label} ${counts.get(label)} 项`).join(' · ')
   }
   const list = element('job-list')
+  // 进度轮询会重绘卡片，按任务 ID 恢复菜单和键盘焦点。
+  const previous = openJobMenu() ?? list.querySelector<HTMLDetailsElement>('.job-menu:focus-within')
+  const focus = previous?.contains(document.activeElement) ? document.activeElement.localName : ''
   list.replaceChildren(...jobs.map(jobItem))
+  if (previous) {
+    const menu = [...list.querySelectorAll<HTMLDetailsElement>('.job-menu')].find(item => item.dataset.jobId === previous.dataset.jobId)
+    if (menu) {
+      menu.open = previous.open
+      if (focus) menu.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true })
+    }
+  }
   if (total && !jobs.length) list.append(node('p', '当前状态下没有任务', 'empty'))
 }
 jobFilter.addEventListener('change', displayJobs)
