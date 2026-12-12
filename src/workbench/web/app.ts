@@ -2096,7 +2096,7 @@ async function checkPdfBrowser() {
   if (current.signal.aborted) return false
   retryPdfBrowser.disabled = false
   if (result?.available) {
-    pdfHint.textContent = '浏览器可用。' + defaultPdfHint
+    pdfHint.textContent = '需要本地有Chrome或Edge浏览器。' + defaultPdfHint
     if (pdfBrowserDialog.open) pdfBrowserDialog.close()
     return true
   }
