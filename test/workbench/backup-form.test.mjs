@@ -15,7 +15,11 @@ async function loadForm() {
   start.min = '2009-09-01'
   field('targets').value = '123'
   field('job-list').querySelector = () => null
-  field('pdf-hint').textContent = '每卷的 HTML 压缩包和 PDF 文件可分别保存。'
+  field('pdf-hint').textContent = 'HTML 压缩包和 PDF 文件可分别保存。'
+  Object.assign(field('pdf-limits'), { hidden: true, disabled: true })
+  field('volumeSplitCount').value = '5000'
+  field('pdfVolumeSizeMb').value = '500'
+  field('pdfVolumePostCount').value = ''
   const browser = createContext({
     Headers, AbortController, AbortSignal, URL,
     window: { addEventListener(event, handler) { this[event] = handler } },
@@ -35,6 +39,12 @@ async function loadForm() {
         if (field('only-retry').checked) this.set('onlyRetry', 'on')
         if (field('offline').checked) this.set('offline', 'on')
         if (field('export-pdf').checked) this.set('exportPdf', 'on')
+        if (field('split-year').checked) this.set('volumeSplitBy', 'year')
+        this.set('volumeSplitCount', field('volumeSplitCount').value)
+        if (!field('pdf-limits').disabled) {
+          this.set('pdfVolumeSizeMb', field('pdfVolumeSizeMb').value)
+          this.set('pdfVolumePostCount', field('pdfVolumePostCount').value)
+        }
       }
     },
   })
@@ -168,6 +178,58 @@ function changeBackupOption(field, id, checked) {
   field('new-job').change({ target })
 }
 
+test('分卷表单使用共用的年份开关，HTML 和 PDF 分别限制条数，PDF 大小为必填整数', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  assert.doesNotMatch(markup, /每卷范围|<select\b[^>]*name="split"/)
+  const input = name => markup.match(new RegExp('<input\\b[^>]*name="' + name + '"[^>]*>'))[0]
+  assert.match(input('volumeSplitBy'), /type="checkbox"/)
+  assert.doesNotMatch(input('volumeSplitBy'), /\bchecked\b/)
+  const limits = markup.match(/<fieldset\b[^>]*id="pdf-limits"[^>]*>/)[0]
+  assert.match(limits, /\bhidden\b/)
+  assert.match(limits, /\bdisabled\b/)
+  for (const [name, min, max, value] of [
+    ['volumeSplitCount', 1, 5000, 5000], ['pdfVolumeSizeMb', 100, 1000, 500], ['pdfVolumePostCount', 1, 500000, undefined],
+  ]) {
+    const tag = input(name)
+    for (const [attr, expected] of Object.entries({ type: 'number', step: 1, min, max })) {
+      assert.ok(tag.includes(`${attr}="${expected}"`), name + ' ' + attr)
+    }
+    assert.equal(/\brequired\b/.test(tag), value !== undefined)
+    assert.equal(tag.match(/\bvalue="([^"]*)"/)?.[1] ?? '', String(value ?? ''))
+  }
+})
+
+test('按年开关独立于条数，PDF 额度随导出方式切换，空白条数不继承 HTML 上限', async () => {
+  const { browser, field } = await loadForm()
+  browser.fetch = async () => Response.json({ available: true })
+  const snapshot = () => {
+    const config = browser.taskConfig()
+    return [config.volumeSplitBy, config.volumeSplitCount, config.pdfVolumeSizeMb, config.pdfVolumePostCount]
+  }
+  const limits = field('pdf-limits')
+  assert.deepEqual(snapshot(), ['single', 5000, undefined, undefined])
+  changeBackupOption(field, 'split-year', true)
+  field('volumeSplitCount').value = '10'
+  changeBackupOption(field, 'offline', true)
+  assert.equal(limits.hidden, false)
+  assert.equal(limits.disabled, false)
+  assert.deepEqual(snapshot(), ['year', 10, 500, undefined])
+  field('pdfVolumeSizeMb').value = '1000'
+  field('pdfVolumePostCount').value = '500000'
+  assert.deepEqual(snapshot(), ['year', 10, 1000, 500000])
+  changeBackupOption(field, 'offline', false)
+  assert.equal(limits.hidden, true)
+  assert.equal(limits.disabled, true)
+  assert.deepEqual(snapshot(), ['year', 10, undefined, undefined])
+  changeBackupOption(field, 'export-pdf', true)
+  changeBackupOption(field, 'split-year', false)
+  assert.deepEqual(snapshot(), ['single', 10, 1000, 500000])
+  field('pdfVolumeSizeMb').value = ''
+  changeBackupOption(field, 'export-pdf', false)
+  assert.equal(limits.disabled, true)
+  assert.deepEqual(snapshot(), ['single', 10, undefined, undefined])
+})
+
 test('跳过抓取时默认同时导出 PDF，立即提交共用一次检测，取消 PDF 后可只导出 HTML', async () => {
   const { browser, field } = await loadForm()
   const pending = Promise.withResolvers()
@@ -228,6 +290,8 @@ test('浏览器检测失败或取消时仍可只导出 HTML，过期结果不会
   field('cancel-pdf').click()
   assert.equal(dialog.open, false)
   assert.equal(browser.taskConfig().exportPdf, false)
+  assert.equal(field('pdf-limits').hidden, true)
+  assert.equal(field('pdf-limits').disabled, true)
   assert.equal(retrySignal.aborted, true)
   pending.resolve(Response.json({ available: false }))
   await new Promise(resolve => setImmediate(resolve))
@@ -843,12 +907,73 @@ function enableMarkup(browser) {
       dataset: {}, children: [], setAttribute(name, value) { this[name] = value },
       addEventListener(event, handler) { this[event] = handler },
       append(...children) { this.children.push(...children) },
+      prepend(...children) { this.children.unshift(...children) },
       closest() { return null },
     }
   }
   browser.document.createElement = element
   browser.document.createDocumentFragment = element
 }
+
+test('导出结束后可一次保存全部，多卷列表按卷号排序并记住展开状态', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const artifacts = [12, 1, 5, 2, 10].map(n => ({ id: '42-' + n, filename: `第${n}卷-50条-2026-01-03.zip` }))
+  const job = {
+    id: 'export', phase: 'html', status: 'complete', createdAt: Date.parse('2026-12-12T09:07:00+08:00'),
+    targets: [{ uid: '42', screenName: '测试/账号', stage: 'complete' }], config: { isSkipFetch: true }, artifacts,
+  }
+  const render = overrides => browser.jobItem({ ...job, ...overrides }).children
+  const all = overrides => render(overrides).find(button => button['aria-label']?.startsWith('保存全部'))
+  const list = () => render().find(node => node.className === 'download-list')
+  const calls = []
+  browser.saveArchive = async request => calls.push({ ...request })
+  for (const status of ['running', 'paused', 'failed']) assert.equal(all({ status }), undefined)
+  assert.equal(all({ artifacts: artifacts.slice(0, 1) }), undefined)
+  assert.ok(all({ status: 'needs_rescan' }))
+  assert.ok(all({ artifacts: artifacts.slice(0, 2) }))
+  all().click()
+  assert.deepEqual(calls, [{
+    type: 'stablog:save', jobId: 'export', id: 'all', filename: '测试_账号-全部分卷-2026-12-12_0907.zip',
+  }])
+  const collapsed = list()
+  assert.equal(collapsed.open, false)
+  assert.equal(collapsed.children.length, 1)
+  collapsed.open = true
+  collapsed.toggle()
+  const refreshed = list()
+  assert.equal(refreshed.open, true)
+  assert.deepEqual(refreshed.children.slice(1).map(button => button.children[0].textContent),
+    [1, 2, 5, 10, 12].map(n => `第${n}卷-50条-2026-01-03.zip`))
+  refreshed.children[2].click()
+  assert.equal(calls.at(-1).id, '42-2')
+  refreshed.open = false
+  refreshed.toggle()
+  assert.equal(list().open, false)
+})
+
+test('独立工作台保存全部时流式写入系统所选文件，用户取消时不请求下载', async () => {
+  const { browser } = await loadForm()
+  browser.window.parent = browser.window
+  const request = { type: 'stablog:save', jobId: 'job', id: 'all', filename: '整套.zip' }
+  const reads = [], chunks = []
+  browser.fetch = async path => {
+    reads.push(path)
+    const response = new Response('packed')
+    response.blob = () => assert.fail('不应先将整包读成 Blob')
+    return response
+  }
+  browser.window.showSaveFilePicker = async () => { throw new DOMException('取消', 'AbortError') }
+  await browser.saveArchive(request)
+  assert.deepEqual(reads, [])
+  browser.window.showSaveFilePicker = async ({ suggestedName }) => {
+    assert.equal(suggestedName, request.filename)
+    return { createWritable: () => new WritableStream({ write(chunk) { chunks.push(Buffer.from(chunk)) } }) }
+  }
+  await browser.saveArchive(request)
+  assert.deepEqual(reads, ['/api/artifacts/job/all'])
+  assert.equal(Buffer.concat(chunks).toString(), 'packed')
+})
 
 test('task tables show list differences only after retrieval, keeping incomplete details separate', async () => {
   const { browser } = await loadForm()
@@ -986,10 +1111,10 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   assert.equal(typesetting.bar.value, 50)
   assert.equal(typesetting.bar.max, 123)
   assert.equal(render({ ...pdf, stage: 'packing' }, pdfConfig).bar.max, 3)
-  const downloads = render({ ...pdf, stage: 'complete', pdfProcessed: 123, completedVolumes: 3 }, {
+  const downloads = render({ ...pdf, stage: 'complete', pdfProcessed: 123, completedVolumes: 3, pdfVolumes: 4 }, {
     ...pdfConfig, status: 'complete', artifacts: [{ filename: '微博.zip', id: '42-1' }, { filename: '微博.pdf', id: '42-1-pdf' }],
   })
-  assert.match(downloads.text, /ZIP 共 3 卷（复用 1 卷）.*PDF 共 3 卷（复用 2 卷）/)
+  assert.match(downloads.text, /ZIP 共 3 卷（复用 1 卷）.*PDF 共 4 卷（复用 2 卷）/)
   assert.match(downloads.card, /微博\.zip 保存 ZIP.*微博\.pdf 保存 PDF/)
   const saved = []
   browser.saveArchive = async request => saved.push([request.type, request.jobId, request.id, request.filename])

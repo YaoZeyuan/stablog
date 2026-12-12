@@ -228,7 +228,7 @@ class Base {
   static generateFooterGuideAction({ date, previous, next }: { date: string; previous?: string; next?: string }) {
     return <nav className="footer-container" aria-label="按日期阅读" key="footer-guide">
       {previous ? <a title={previous} href={`./${previous}.html`}>上一页</a> : <span>上一页</span>}
-      <a className="back-to-calendar" href={`./index.html#day-${date}`}>返回目录<small>{date}</small></a>
+      <a className="back-to-calendar" href={`../index.html#day-${date}`}>返回目录<small>{date}</small></a>
       {next ? <a title={next} href={`./${next}.html`}>下一页</a> : <span>下一页</span>}
     </nav>
   }

@@ -45,6 +45,10 @@ declare namespace TaskConfig {
     isSkipFetch: boolean
     /** 生成 HTML 压缩包的同时，单独导出 PDF。 */
     exportPdf: boolean
+    /** PDF 每卷的文件大小上限，十进制 MB。 */
+    pdfVolumeSizeMb?: number
+    /** 留空时 PDF 不按条数拆分。 */
+    pdfVolumePostCount?: number
     /**
      * 是否只看微博文章(微博文章一定是原创, 转发微博不算原创)
      */
@@ -56,9 +60,9 @@ declare namespace TaskConfig {
     /**
      * 电子书分卷依据
      */
-    volumeSplitBy: 'single' | 'year' | 'month' | 'count'
+    volumeSplitBy: 'single' | 'year'
     /**
-     * 若按单本电子书内微博总数进行分卷, 单卷最大微博数
+     * HTML 每卷最多包含的微博条数，独立于 PDF。
      */
     volumeSplitCount: number
   }

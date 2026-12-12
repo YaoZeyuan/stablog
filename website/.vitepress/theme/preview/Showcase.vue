@@ -73,7 +73,7 @@ onUnmounted(() => window.removeEventListener('scroll', trackScroll))
         <button :aria-pressed="!pdf" @click="changeView(active, false)"><Icon name="screen" />HTML</button>
         <button :aria-pressed="pdf" @click="changeView(active, true)"><Icon name="pdf" />PDF</button>
       </div>
-      <a :href="withBase('/showcase/book/html/index.html')" class="download" target="_blank" rel="noopener" aria-label="试读电子书目录" title="试读电子书目录">
+      <a :href="withBase('/showcase/book/index.html')" class="download" target="_blank" rel="noopener" aria-label="试读电子书目录" title="试读电子书目录">
         <Icon name="grid" /><span>试读目录</span>
       </a>
       <a :href="asset('sample.pdf')" class="download" aria-label="下载 PDF 样张" title="下载 PDF 样张" download="稳部落-排版样张.pdf">

@@ -25,7 +25,7 @@ test('DSH 只转发授权的档案 JSON 导出路径与可选日期，保留 ZIP
     path, path + '?from=&to=', path + '?from=2026-11-01', path + '?to=2026-12-12',
     path + '?to=2026-12-12&from=2026-11-01',
     '/stablog/archives/1234567890123456789012345/export', '/stablog/artifacts/job-1/file_1',
-    '/stablog/artifacts/job-1/42-2-pdf',
+    '/stablog/artifacts/job-1/42-2-pdf', '/stablog/artifacts/job-1/all',
   ]
   for (const url of allowed) assert.equal(await request(url), 200, url)
   assert.equal(await request(path, 'POST'), 404)
@@ -48,8 +48,9 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP 和 PDF，沿用 DSH 保存
   const saves = [], replies = [], reads = []
   const source = { postMessage(reply, target) { replies.push([{ ...reply }, target]) } }
   let client, render, mount, listener
-  runInNewContext(bundle, {
+  const environment = {
     URL, AbortController, AbortSignal,
+    navigator: { userActivation: { isActive: true } },
     async fetch(url, options) {
       reads.push([url.href, options.credentials])
       return new Response('file')
@@ -60,7 +61,8 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP 和 PDF，沿用 DSH 保存
       addEventListener(name, callback) { if (name === 'message') listener = callback },
       removeEventListener() {},
     },
-  })
+  }
+  runInNewContext(bundle, environment)
   const fileActions = {
     canSaveAs: true,
     async save(file, mode) {
@@ -126,4 +128,24 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP 和 PDF，沿用 DSH 保存
     [{ type: 'stablog:save-result', requestId: 'zip', status: 'requested' }, origin],
     [{ type: 'stablog:save-result', requestId: 'pdf-2', status: 'requested' }, origin],
   ])
+
+  const all = { type: 'stablog:save', requestId: 'bundle', jobId: 'job', id: 'all', filename: '全部分卷.zip' }
+  const bundleUrl = host + '/stablog/artifacts/job/all'
+  await send(all, { isTrusted: true })
+  assert.deepEqual(saves.at(-1), [bundleUrl, all.filename, 'download', 'file'])
+  fileActions.canSaveAs = true
+  const written = []
+  environment.window.showSaveFilePicker = async ({ suggestedName }) => {
+    assert.equal(suggestedName, all.filename)
+    return { createWritable: () => new WritableStream({ write(bytes) { written.push(Buffer.from(bytes)) } }) }
+  }
+  await send(all, { isTrusted: true })
+  assert.deepEqual(reads.at(-1), [bundleUrl, 'same-origin'])
+  assert.equal(Buffer.concat(written).toString(), 'file')
+  assert.equal(replies.at(-1)[0].status, 'saved')
+  const requests = reads.length
+  environment.window.showSaveFilePicker = async () => { throw new DOMException('用户取消', 'AbortError') }
+  await send(all, { isTrusted: true })
+  assert.equal(replies.at(-1)[0].status, 'cancelled')
+  assert.equal(reads.length, requests)
 })

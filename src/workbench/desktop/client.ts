@@ -88,6 +88,29 @@ type Loader = {
     return url
   }
 
+  // 整包可能有数 GB。宿主支持系统保存对话框时直接写流，否则沿用 DSH 的文件保存接口。
+  async function saveBundle(url: URL, filename: string, signal: AbortSignal) {
+    const host = window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }
+    if (!host.showSaveFilePicker || !navigator.userActivation?.isActive) return
+    let file: FileSystemFileHandle
+    try {
+      file = await host.showSaveFilePicker({ suggestedName: filename })
+    } catch (error) {
+      if (error.name === 'AbortError') return { status: 'cancelled' }
+      // 某些宿主暴露了该 API，但禁止在当前窗口中打开。
+      if (error.name === 'SecurityError' || error.name === 'NotAllowedError') return
+      throw error
+    }
+    const response = await fetch(url, { signal, credentials: 'same-origin' })
+    if (!response.ok || !response.body) throw new Error('无法读取导出文件')
+    try {
+      await response.body.pipeTo(await file.createWritable(), { signal })
+    } finally {
+      if (!response.body.locked) await response.body.cancel().catch(() => {})
+    }
+    return { status: 'saved' }
+  }
+
   async function control(action: string, signal: AbortSignal): Promise<Status> {
     const response = await fetch('/stablog/' + action, {
       credentials: 'same-origin', cache: 'no-store', signal,
@@ -191,7 +214,9 @@ type Loader = {
                 const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension
                 let result
                 try {
-                  result = await context.fileActions.save({
+                  const streamed = !json && request.id === 'all' && event.isTrusted && context.fileActions.canSaveAs
+                    ? await saveBundle(download, filename, abort.signal) : undefined
+                  result = streamed ?? await context.fileActions.save({
                     url: download.href,
                     name: filename,
                     async read(signal) {

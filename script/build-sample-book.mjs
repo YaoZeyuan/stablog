@@ -141,7 +141,7 @@ try {
       const writing = pipeline(archive, createWriteStream(zip, { flags: 'wx' }))
       archive.directory(book, false)
       await Promise.all([archive.finalize(), writing])
-      console.log(JSON.stringify({ book, index: join(book, 'html/index.html'), zip, volume }, null, 2))
+      console.log(JSON.stringify({ book, index: join(book, 'index.html'), zip, volume }, null, 2))
     },
   })
   assert.equal(pages, 12, '样书应包含 12 个日期')

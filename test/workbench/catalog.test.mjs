@@ -17,7 +17,7 @@ const attr = (node, name) => node.attrs.find(item => item.name === name)?.value
 
 test('离线目录只导航到本卷有微博的年月日，正文可按日期锚点返回', () => {
   const records = [day('2026-12-10', 5), day('2019-05-28'), day('2026-01-02', 2), day('2022-10-12', 0)]
-  const html = renderCatalog('四季手记-微博整理-(2019-05-28~2026-12-10)', records)
+  const html = renderCatalog('四季手记 · 微博整理', records)
   const nodes = elements(parse(html))
   const ids = nodes.map(node => attr(node, 'id')).filter(Boolean)
   assert.equal(ids.length, new Set(ids).size)
@@ -27,8 +27,8 @@ test('离线目录只导航到本卷有微博的年月日，正文可按日期�
   assert.deepEqual(hrefs.filter(href => href.startsWith('#year-')), ['#year-2019', '#year-2026'])
   assert.deepEqual(hrefs.filter(href => href.startsWith('#month-')), ['#month-2019-05', '#month-2026-01', '#month-2026-12'])
   const dates = links.filter(node => attr(node, 'href').endsWith('.html'))
-  assert.deepEqual(dates.map(node => attr(node, 'href')), ['./2019-05-28.html', './2026-01-02.html', './2026-12-10.html'])
-  for (const node of dates) assert.equal(attr(node, 'href'), './' + attr(node, 'id').slice(4) + '.html')
+  assert.deepEqual(dates.map(node => attr(node, 'href')), ['./html/2019-05-28.html', './html/2026-01-02.html', './html/2026-12-10.html'])
+  for (const node of dates) assert.equal(attr(node, 'href'), './html/' + attr(node, 'id').slice(4) + '.html')
   assert.equal(attr(dates.at(-1), 'aria-label'), '2026年12月10日，5条微博')
   assert.match(html, /UID 123/)
   assert.match(html, /2019-05-28 至 2026-12-10/)
@@ -54,7 +54,7 @@ test('目录只加载同卷样式，书名按文本显示，空卷无失效入�
   assert.equal(nodes.find(n => n.tagName === 'title').childNodes[0].value, title)
   assert.equal(nodes.find(n => n.tagName === 'h1').childNodes[0].value, title)
   assert.ok(!nodes.some(n => ['script', 'img', 'style', 'a'].includes(n.tagName)))
-  assert.deepEqual(nodes.filter(n => n.tagName === 'link').map(n => attr(n, 'href')), ['../css/catalog.css'])
+  assert.deepEqual(nodes.filter(n => n.tagName === 'link').map(n => attr(n, 'href')), ['./css/catalog.css'])
   const policy = nodes.find(n => attr(n, 'http-equiv') === 'Content-Security-Policy')
   assert.match(attr(policy, 'content'), /default-src 'none'/)
   assert.match(attr(policy, 'content'), /script-src 'none'/)

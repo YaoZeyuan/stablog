@@ -1,9 +1,8 @@
-import { createReadStream, realpathSync } from 'node:fs'
-import { mkdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { createWeiboAuth } from './auth.js'
@@ -11,6 +10,7 @@ import { hasPdfBrowser } from './system-browser.js'
 import { createArchivePreview } from './archive-preview.js'
 import { locateArchivePage, searchArchive } from './archive-search.js'
 import { exportArchive, importArchive } from './archive-transfer.js'
+import { sendArtifact, sendAllArtifacts } from './artifact-download.js'
 import { createDiagnostics } from './diagnostics.js'
 import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
 import { requestDiagnosis } from './diagnosis-ipc.js'
@@ -66,23 +66,6 @@ function hasSession(request: IncomingMessage, expected: string) {
   const actual = request.headers['x-stablog-session']
   return typeof actual === 'string' && /^[a-f0-9]{64}$/.test(actual)
     && timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
-}
-
-async function sendFile(response: ServerResponse, dataDir: string, file: string, filename: string, type: string) {
-  const root = realpathSync(dataDir)
-  const resolved = realpathSync(file)
-  const inside = relative(root, resolved)
-  if (!inside || isAbsolute(inside) || inside === '..' || inside.startsWith('..' + sep)) throw new HttpError(404, '导出文件不存在')
-  const metadata = await stat(resolved)
-  if (!metadata.isFile()) throw new HttpError(404, '导出文件不存在')
-  response.writeHead(200, {
-    'Content-Type': type,
-    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, char => '%' + char.charCodeAt(0).toString(16))}`,
-    'Content-Length': metadata.size,
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  })
-  await pipeline(createReadStream(resolved), response)
 }
 
 function dataLease(dataDir: string) {
@@ -201,10 +184,13 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))
         const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)
         if (method === 'GET' && artifact) {
+          if (artifact[2] === 'all') {
+            const files = await jobs.listArtifacts(artifact[1])
+            return await sendAllArtifacts(response, config.htmlOutputPath, artifact[1], files)
+          }
           const result = await jobs.getArtifact(artifact[1], artifact[2])
           if (!result) throw new HttpError(404, '导出文件不存在')
-          const type = result.id.endsWith('-pdf') ? 'application/pdf' : 'application/zip'
-          return await sendFile(response, config.htmlOutputPath, result.archivePath, result.filename, type)
+          return await sendArtifact(response, config.htmlOutputPath, artifact[1], result)
         }
 
         if (method === 'GET' && path === '/api/archives') return json(response, { users: await accounts.asyncGetUserList() })

@@ -249,7 +249,8 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
     assert.match(page, /被转发微博的完整正文/)
     assert.doesNotMatch(page, /全文待补全|转发摘要|原文摘要|<span\b[^>]*class="expand"/)
   }
-  assert.ok(zip.includes(Buffer.from('html/index.html')))
+  assert.ok(zip.includes(Buffer.from('index.html')))
+  assert.ok(!zip.includes(Buffer.from('html/index.html')))
 
   // Interrupt a second page before developer mode is enabled. Troubleshooting
   // must still work without reissuing the failing request.

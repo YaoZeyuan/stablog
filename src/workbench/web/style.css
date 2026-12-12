@@ -201,6 +201,15 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .options summary:hover { color: var(--accent) }
 .options[open] summary { margin-bottom: 8px }
 .options .check { margin-top: 10px }
+.volume-options > .check:first-of-type { margin-top: 0 }
+.volume-options small { display: block; color: var(--muted); font-size: 12px }
+.volume-limit {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(88px, 35%); align-items: center;
+  gap: 8px; margin-top: 10px; font-size: 13px;
+}
+#pdf-limits { background: var(--surface); border-radius: 9px; margin-top: 9px; padding: 11px 12px }
+#pdf-limits .volume-limit:first-child { margin-top: 0 }
+#pdf-limits .date-hint { margin: 9px 0 0 }
 #create-job { min-height: 41px; font-size: 14px; font-weight: 600 }
 .jump { display: none }
 
@@ -297,12 +306,16 @@ progress::-moz-progress-bar { background: var(--status); border-radius: 8px }
 .job-menu .delete-job:hover { background: var(--error-bg) }
 .job[data-group="issue"] .inspect-job { color: var(--error); font-weight: 600 }
 .job .download {
-  justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 12px;
+  justify-content: space-between; gap: 12px; width: 100%; min-width: 0; padding: 10px 12px;
   border-color: transparent; text-align: left; background: var(--surface); color: var(--text);
 }
 .download span { overflow-wrap: anywhere; font-weight: 400 }
 .download strong { flex: none; color: var(--accent); font-weight: 600 }
 .download strong::before { content: "↓"; margin-right: 4px }
+.job .download-all { background: var(--soft); color: var(--accent) }
+.download-list summary { width: fit-content; font-size: 13px; color: var(--muted); padding-block: 4px }
+.download-list summary:hover { color: var(--accent) }
+.download-list .download { margin-top: 8px }
 
 /* Archive and diagnostics */
 .archive-toolbar .field { flex: 1 1 180px }
@@ -720,6 +733,8 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
   .login { width: 100% }
   nav .icon, h2 .icon { display: none }
   .fields.two { grid-template-columns: minmax(0, 1fr) }
+  .volume-limit { grid-template-columns: minmax(0, 1fr); gap: 4px }
+  .volume-options .check { flex-wrap: wrap; row-gap: 2px }
   .date-presets button { font-size: 12px; padding-inline: 0 }
   .log-summary { grid-template-columns: auto minmax(0,1fr) 12px }
   .log-summary::after { grid-column: 3; grid-row: 1 }

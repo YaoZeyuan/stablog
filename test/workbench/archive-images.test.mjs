@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, posix, resolve } from 'node:path'
@@ -192,15 +193,17 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     .filter(tag => attribute(tag, 'rel') === 'stylesheet')
   const stylesheets = stylesheetTags.map(tag => resolveAsset(attribute(tag, 'href')))
   assert.deepEqual(stylesheets.toSorted(), ['css/archive-preview.css', 'css/customer.css', 'css/markdown.css', 'css/normalize.css'])
-  for (const name of [...stylesheets, 'html/index.html', 'css/catalog.css']) {
+  for (const name of [...stylesheets, 'index.html', 'css/catalog.css']) {
     assert.ok(files.has(name), `ZIP entry is missing for ${name}`)
   }
-  const catalog = files.get('html/index.html').toString('utf8')
+  assert.equal(files.has('html/index.html'), false)
+  const catalog = files.get('index.html').toString('utf8')
   const day = page.slice(5, -5)
-  assert.match(catalog, /href="\.\.\/css\/catalog\.css"/)
-  assert.ok(catalog.includes(`id="day-${day}" href="./${day}.html"`))
+  assert.match(catalog, /href="\.\/css\/catalog\.css"/)
+  assert.match(catalog, /<h1>合成账号 · 微博整理<\/h1>/)
+  assert.ok(catalog.includes(`id="day-${day}" href="./html/${day}.html"`))
   assert.doesNotMatch(catalog, /<script\b|\sonclick=/i)
-  assert.ok(html.includes(`href="./index.html#day-${day}"`))
+  assert.ok(html.includes(`href="../index.html#day-${day}"`))
   assert.ok(html.includes('name="viewport"'))
 
   await t.test('resuming skips completed ZIPs and a new export reuses cached images', async () => {
@@ -305,7 +308,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       completedVolumes: 2, volumes: 2, reusedVolumes: 0,
     })
     assert.ok(progress.filter(item => item.stage === 'images').every(item => item.total === 7))
-    assert.equal(archive.filename, '合成账号-微博整理-(2024-12-31~2025-01-01).zip')
+    assert.equal(archive.filename, '合成账号-微博整理-5条-(2024-12-31~2025-01-01).zip')
     const days = readZipEntries(await readFile(archive.archivePath))
     const before = days.get('html/2024-12-31.html').toString('utf8')
     const after = days.get('html/2025-01-01.html').toString('utf8')
@@ -319,8 +322,65 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.equal(before.includes('跨年前一秒'), true)
     assert.equal(after.includes('跨年前一秒'), false)
     const volumes = await renderHtml({ jobId: 'midnight-by-year', config: { ...config, volumeSplitBy: 'year' } })
-    assert.equal(volumes.length, 2)
-    assert.ok(volumes[1].filename.endsWith('(2025-01-01~2025-01-01).zip'))
+    assert.deepEqual(volumes.map(item => item.filename), [
+      '合成账号-微博整理-第001卷-1条-(2024-12-31~2024-12-31).zip',
+      '合成账号-微博整理-第002卷-4条-(2025-01-01~2025-01-01).zip',
+    ])
+  })
+
+  await t.test('按年时仍限制每卷条数，超限的单日按阅读顺序拆分，每卷可从根目录独立阅读', async () => {
+    const config = {
+      ...options.config, imageQuilty: 'none', outputStartAtMs: timestamp * 1000,
+      volumeSplitBy: 'year', volumeSplitCount: 3, postAtOrderBy: 'desc',
+    }
+    const parts = await renderHtml({ jobId: 'split-day', config })
+    assert.deepEqual(parts.map(item => item.filename), [
+      '合成账号-微博整理-第001卷-3条-(2025-01-01~2025-01-01).zip',
+      '合成账号-微博整理-第002卷-1条-(2025-01-01~2025-01-01).zip',
+    ])
+    const ids = []
+    for (const [index, part] of parts.entries()) {
+      const files = readZipEntries(await readFile(part.archivePath))
+      const catalog = files.get('index.html').toString('utf8')
+      const page = files.get('html/2025-01-01.html').toString('utf8')
+      assert.ok(catalog.includes(`<h1>合成账号 · 微博整理 · 第00${index + 1}卷</h1>`))
+      assert.ok(catalog.includes(`<strong>${index ? 1 : 3}</strong> 条微博`))
+      assert.ok(catalog.includes('id="day-2025-01-01" href="./html/2025-01-01.html"'))
+      assert.ok(page.includes('href="../index.html#day-2025-01-01"'))
+      assert.doesNotMatch(page, /href="\.\/\d{4}-\d{2}-\d{2}\.html"/)
+      ids.push([...page.matchAll(/data-post-id="(\d+)"/g)].map(match => match[1]))
+    }
+    assert.deepEqual(ids, [['4203', '4202', '4201'], ['4200']])
+  })
+
+  await t.test('整组 PDF 指纹包含本账号各卷，后一卷变化不会影响前一卷 ZIP 的复用', async () => {
+    const { GenerateCustomer } = require('../../dist/command/generate/customer.js')
+    const author = { id: '85', screen_name: '山/海' }
+    await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
+    const record = (id, text) => ({ id, account_uid: author.id, post_publish_at: timestamp,
+      raw_json: JSON.stringify({ id, user: author, created_timestamp_at: timestamp, text }) })
+    await knex('total_mblog').insert([record('8501', '山'), record('8502', '海')])
+    const plan = async () => {
+      const volumes = []
+      await new GenerateCustomer().execute({
+        config: { ...options.config, configList: [{ uid: author.id }], volumeSplitBy: 'single', volumeSplitCount: 1 },
+        async prepareVolume(volume) { volumes.push(volume) },
+        async writeVolume(volume) { assert.deepEqual(volume, volumes[volume.number - 1]) },
+      })
+      return volumes
+    }
+    const before = await plan()
+    assert.deepEqual(before.map(v => v.lastVolume), [false, true])
+    const group = createHash('sha256').update(before.map(v => v.fingerprint).join('')).digest('hex')
+    for (const volume of before) {
+      assert.partialDeepStrictEqual(volume, { authorName: '山/海', firstDay: '2025-01-01', lastDay: '2025-01-01', groupFingerprint: group })
+      assert.match(volume.title, /^山／海-微博整理-/)
+    }
+    await knex('total_mblog').where('id', '8502').update({ raw_json: record('8502', '湖').raw_json })
+    const after = await plan()
+    assert.equal(after[0].fingerprint, before[0].fingerprint)
+    assert.notEqual(after[1].fingerprint, before[1].fingerprint)
+    assert.notEqual(after[0].groupFingerprint, group)
   })
 
   await t.test('导出下载图片期间允许同一账号继续入库，当前卷仍使用已读取的微博', async t => {

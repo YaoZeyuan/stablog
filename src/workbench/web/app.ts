@@ -153,6 +153,7 @@ const fetchStart = element<HTMLInputElement>('fetch-start')
 const fetchEnd = element<HTMLInputElement>('fetch-end')
 const offline = element<HTMLInputElement>('offline')
 const exportPdf = element<HTMLInputElement>('export-pdf')
+const pdfLimits = element<HTMLFieldSetElement>('pdf-limits')
 const pdfBrowserDialog = element<HTMLDialogElement>('pdf-browser-dialog')
 const retryPdfBrowser = element<HTMLButtonElement>('retry-pdf-browser')
 const pdfHint = element('pdf-hint')
@@ -959,7 +960,8 @@ function detailRetryButton(job: Job) {
 function appendExportProgress(item: HTMLElement, job: Job) {
   if (job.phase !== 'html' || job.status === 'queued' || !job.exportProgress) return
   const { stage, total, downloaded, cached, failed, pages, volumes, completedVolumes, reusedVolumes } = job.exportProgress
-  const { pdfTotal = 0, pdfProcessed = 0, reusedPdfs = 0 } = job.exportProgress
+  const { pdfTotal = 0, pdfProcessed = 0, reusedPdfs = 0, oversizedPdfs = 0 } = job.exportProgress
+  const pdfVolumes = job.exportProgress.pdfVolumes ?? job.artifacts.filter(file => file.id.endsWith('-pdf')).length
   const withPdf = job.config.exportPdf
   const complete = stage === 'complete'
   if (complete && !volumes) return
@@ -1005,9 +1007,10 @@ function appendExportProgress(item: HTMLElement, job: Job) {
   }
   if (complete) {
     stats.append(node('span', `ZIP 共 ${volumes} 卷${reuse}`))
-    if (withPdf) stats.append(node('span', `PDF 共 ${volumes} 卷` + (reusedPdfs ? `（复用 ${reusedPdfs} 卷）` : '')))
+    if (withPdf) stats.append(node('span', `PDF 共 ${pdfVolumes} 卷` + (reusedPdfs ? `（复用 ${reusedPdfs} 卷）` : '')))
   } else if (withPdf) {
-    if ((images || stage === 'pdf') && volumes) stats.append(node('span', `已导出 ${completedVolumes} / ${volumes} 卷`))
+    if ((images || stage === 'pdf') && volumes) stats.append(node('span', `ZIP 已导出 ${completedVolumes} / ${volumes} 卷`))
+    if (pdfVolumes) stats.append(node('span', `PDF 已生成 ${pdfVolumes} 卷`))
     if (reusedVolumes) stats.append(node('span', `复用 ZIP ${reusedVolumes} 卷`))
     if (reusedPdfs) stats.append(node('span', `复用 PDF ${reusedPdfs} 卷`))
   }
@@ -1020,6 +1023,7 @@ function appendExportProgress(item: HTMLElement, job: Job) {
     if (failed) stats.append(node('span', `失败 ${failed} 张`, 'export-failed'))
     if (!withPdf && images && volumes) stats.append(node('span', `ZIP 已完成 ${completedVolumes} / ${volumes} 卷${reuse}`))
   }
+  if (oversizedPdfs) stats.append(node('span', `${oversizedPdfs} 条微博单独成卷后仍超过大小上限，已完整保留。`, 'export-failed'))
   if (stats.children.length) section.append(stats)
   item.append(section)
 }
@@ -1101,16 +1105,7 @@ function jobItem(job: Job) {
   })
   menu.append(more, remove)
   actions.append(inspect, menu)
-  for (const artifact of job.artifacts) {
-    const save = action('', async () => saveArchive({
-      type: 'stablog:save', jobId: job.id, id: artifact.id, filename: artifact.filename,
-    }))
-    save.classList.add('download')
-    const saveLabel = job.config.exportPdf ? (/\.pdf$/i.test(artifact.filename) ? '保存 PDF' : '保存 ZIP') : '保存'
-    save.append(node('span', artifact.filename), node('strong', saveLabel))
-    save.setAttribute('aria-label', `保存 ${artifact.filename}`)
-    item.append(save)
-  }
+  if (job.artifacts.length) appendDownloads(item, job)
   if (job.createdAt) {
     const date = new Date(job.createdAt)
     const created = node('time', date.toLocaleString('zh-CN', {
@@ -1276,6 +1271,8 @@ function dateMs(value: string, end = false) {
 function taskConfig() {
   const values = new FormData(form)
   const get = (name: string) => String(values.get(name) ?? '')
+  const withPdf = values.has('exportPdf')
+  const pdfPostLimit = get('pdfVolumePostCount')
   const targets = [...new Set(get('targets').split(/\r?\n/).flatMap(line => {
     const value = line.trim()
     return /^[\d\s,，、]+$/.test(value) ? value.split(/[\s,，、]+/) : [value]
@@ -1294,11 +1291,13 @@ function taskConfig() {
     fetchEndDate: get('fetchEndDate') || undefined,
     outputStartAtMs,
     outputEndAtMs,
-    exportPdf: values.has('exportPdf'),
+    exportPdf: withPdf,
+    pdfVolumeSizeMb: withPdf ? Number(get('pdfVolumeSizeMb') || 500) : undefined,
+    pdfVolumePostCount: withPdf && pdfPostLimit ? Number(pdfPostLimit) : undefined,
     imageQuilty: get('images'),
     postAtOrderBy: get('order'),
-    volumeSplitBy: get('split'),
-    volumeSplitCount: Number(get('splitCount')),
+    volumeSplitBy: values.has('volumeSplitBy') ? 'year' : 'single',
+    volumeSplitCount: Number(get('volumeSplitCount') || 5000),
     verifyDaily: values.has('verifyDaily') && !values.has('offline') && !values.has('onlyRetry'),
     onlyRetry: values.has('onlyRetry'),
     isSkipFetch: values.has('offline'),
@@ -1725,6 +1724,60 @@ async function exportArchiveFile() {
 type SaveRequest = (Artifact & { type: 'stablog:save'; jobId: string })
   | { type: 'stablog:save-json'; uid: string; from: string; to: string; filename: string }
 type SaveResult = { status: string; message?: string }
+const expandedDownloads = new Set<string>()
+const savingFiles = new Map<string, HTMLButtonElement>()
+const fileOrder = new Intl.Collator('en', { numeric: true })
+
+function appendDownloads(item: HTMLElement, job: Job) {
+  const count = job.artifacts.length
+  function download({ id, filename }: Artifact, label: string, description = filename) {
+    // 轮询重绘期间沿用正在保存的按钮，避免同一个大文件重复打包。
+    const key = `${job.id}/${id}`
+    const current = savingFiles.get(key)
+    if (current) return current
+    const button = action('', async control => {
+      savingFiles.set(key, control)
+      try {
+        await saveArchive({ type: 'stablog:save', jobId: job.id, id, filename })
+      } finally {
+        savingFiles.delete(key)
+      }
+    })
+    button.className = 'secondary download' + (id === 'all' ? ' download-all' : '')
+    button.append(node('span', description), node('strong', label))
+    button.setAttribute('aria-label', id === 'all' ? `保存全部（${description}）` : `保存 ${filename}`)
+    return button
+  }
+  if (count > 1 && ['complete', 'needs_rescan'].includes(job.status)) {
+    const first = job.targets[0]
+    const name = (first?.screenName || first?.uid || '微博备份').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    const others = job.targets.length > 1 ? `等${job.targets.length}个账号` : ''
+    const stamp = job.createdAt ? queryTime(job.createdAt).replace(' ', '_').replace(':', '') : job.id
+    const filename = `${name}${others}-全部分卷-${stamp}.zip`
+    item.append(download({ id: 'all', filename }, '保存全部', `${count} 个文件打包为 1 个 ZIP`))
+  }
+  function appendFiles(container: HTMLElement) {
+    const artifacts = [...job.artifacts].sort((a, b) => fileOrder.compare(a.id, b.id))
+    for (const artifact of artifacts) {
+      const label = job.config.exportPdf ? (/\.pdf$/i.test(artifact.filename) ? '保存 PDF' : '保存 ZIP') : '保存'
+      container.append(download(artifact, label))
+    }
+  }
+  if (count <= 4) return appendFiles(item)
+  const details = node('details', undefined, 'download-list')
+  details.append(node('summary', `分别保存（${count} 个文件）`))
+  details.open = expandedDownloads.has(job.id)
+  if (details.open) appendFiles(details)
+  details.addEventListener('toggle', () => {
+    if (details.isConnected === false) return
+    if (details.open) {
+      expandedDownloads.add(job.id)
+      if (details.children.length === 1) appendFiles(details)
+    } else expandedDownloads.delete(job.id)
+  })
+  item.append(details)
+}
+
 const saves = new Map<string, (result: SaveResult) => void>()
 window.addEventListener('message', event => {
   if (event.source !== parent || event.data?.type !== 'stablog:save-result') return
@@ -1738,7 +1791,7 @@ async function saveArchive(request: SaveRequest) {
       const timer = window.setTimeout(() => {
         saves.delete(requestId)
         resolve({ status: 'failed', message: 'DSH 保存请求超时，请重试' })
-      }, 300_000)
+      }, request.type === 'stablog:save' && request.id === 'all' ? 3_600_000 : 300_000)
       saves.set(requestId, reply => {
         window.clearTimeout(timer)
         saves.delete(requestId)
@@ -1759,6 +1812,27 @@ async function saveArchive(request: SaveRequest) {
   const target = request.type === 'stablog:save'
     ? `/api/artifacts/${encodeURIComponent(request.jobId)}/${encodeURIComponent(request.id)}`
     : `/api/archives/${encodeURIComponent(request.uid)}/export?from=${request.from}&to=${request.to}`
+  const host = window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }
+  if (request.type === 'stablog:save' && host.showSaveFilePicker) {
+    let file: FileSystemFileHandle | undefined
+    try {
+      file = await host.showSaveFilePicker({ suggestedName: request.filename })
+    } catch (error) {
+      if (error.name === 'AbortError') return
+      if (error.name !== 'SecurityError' && error.name !== 'NotAllowedError') throw error
+    }
+    if (file) {
+      const response = await route(target)
+      if (!response.body) throw new Error('无法读取导出文件')
+      try {
+        await response.body.pipeTo(await file.createWritable())
+      } finally {
+        if (!response.body.locked) await response.body.cancel().catch(() => {})
+      }
+      showNotice('已保存文件')
+      return
+    }
+  }
   const file = await (await route(target)).blob()
   const url = URL.createObjectURL(file)
   const anchor = node('a')
@@ -2175,7 +2249,15 @@ function disablePdf() {
   pdfCheck?.abort()
   pdfReady = undefined
   exportPdf.checked = false
+  pdfLimits.disabled = pdfLimits.hidden = true
   pdfHint.textContent = defaultPdfHint
+}
+
+function enablePdf(autoSelected = false) {
+  pdfAutoSelected = autoSelected
+  exportPdf.checked = true
+  pdfLimits.disabled = pdfLimits.hidden = false
+  pdfReady = checkPdfBrowser()
 }
 
 async function checkPdfBrowser() {
@@ -2204,14 +2286,10 @@ async function checkPdfBrowser() {
 
 offline.addEventListener('change', () => {
   // 仅在切换到本地导出时默认开启，后续调整导出设置不覆盖用户的选择。
-  if (offline.checked && !exportPdf.checked) {
-    pdfAutoSelected = true
-    exportPdf.checked = true
-    pdfReady = checkPdfBrowser()
-  }
+  if (offline.checked && !exportPdf.checked) enablePdf(true)
 })
 exportPdf.addEventListener('change', () => {
-  if (exportPdf.checked) pdfReady = checkPdfBrowser()
+  if (exportPdf.checked) enablePdf()
   else disablePdf()
 })
 retryPdfBrowser.addEventListener('click', () => { pdfReady = checkPdfBrowser() })
@@ -2245,7 +2323,6 @@ function updateFormOptions() {
   verifyDaily.disabled = offline.checked || onlyRetry.checked
   element('daily-option').hidden = verifyDaily.disabled
   updateQueryHint()
-  element('split-count-field').hidden = new FormData(form).get('split') !== 'count'
 }
 form.addEventListener('change', updateFormOptions)
 

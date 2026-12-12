@@ -162,18 +162,21 @@ export class WorkbenchService {
     if (this.current.state !== 'running' || !this.current.url || !this.session) return json(response, 409, { error: '请先启动稳部落' })
     const target = new URL('/api' + path.slice(prefix.length), this.current.url)
     const signal = new AbortController()
-    const abort = () => signal.abort()
+    const abort = () => { if (!response.writableFinished) signal.abort() }
     response.once('close', abort)
     try {
       const result = await fetch(target, { headers: { 'x-stablog-session': this.session }, signal: signal.signal, redirect: 'error' })
-      if (!result.ok || !result.body) return json(response, result.status, { error: '无法读取导出文件' })
+      if (!result.ok || !result.body) {
+        await result.body?.cancel()
+        return json(response, result.status, { error: '无法读取导出文件' })
+      }
       const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
       for (const key of ['content-type', 'content-disposition', 'content-length']) {
         const value = result.headers.get(key)
         if (value) headers[key] = value
       }
       response.writeHead(200, headers)
-      await pipeline(Readable.fromWeb(result.body as import('node:stream/web').ReadableStream), response)
+      await pipeline(Readable.fromWeb(result.body as import('node:stream/web').ReadableStream), response, { signal: signal.signal })
     } finally {
       response.off('close', abort)
     }

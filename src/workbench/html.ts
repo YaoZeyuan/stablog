@@ -25,6 +25,8 @@ export interface HtmlProgress extends ImageCounts {
   pdfTotal?: number
   pdfProcessed?: number
   reusedPdfs?: number
+  pdfVolumes?: number
+  oversizedPdfs?: number
 }
 
 export interface RenderHtmlOptions {
@@ -85,7 +87,7 @@ export async function renderHtml({
   const progress: HtmlProgress = {
     stage: 'preparing', pages: 0, volumes: 0, completedVolumes: 0, reusedVolumes: 0,
     total: 0, downloaded: 0, cached: 0, failed: 0,
-    ...(config.exportPdf && { pdfTotal: 0, pdfProcessed: 0, reusedPdfs: 0 }),
+    ...(config.exportPdf && { pdfTotal: 0, pdfProcessed: 0, reusedPdfs: 0, pdfVolumes: 0, oversizedPdfs: 0 }),
   }
   function update(patch: Partial<HtmlProgress>) {
     Object.assign(progress, patch)
@@ -94,6 +96,8 @@ export async function renderHtml({
 
   const stagingRoot = join(jobDirectory, '.pending')
   const ready = new Set<string>()
+  const pdfAccounts = new Map<string, import('./pdf-volumes.js').PdfVolumes>()
+  const skippedPosts = new Map<string, number>()
   let printer: import('./pdf.js').PdfExporter | undefined
   async function publish(artifact: HtmlArtifact) {
     await onVolumePublished?.(artifact)
@@ -106,8 +110,7 @@ export async function renderHtml({
     const id = `${authorUid}-${number}`
     const stagingDirectory = join(stagingRoot, id)
     const archivePath = join(jobDirectory, `${id}-${fingerprint}.zip`)
-    const pdfPath = join(jobDirectory, `${id}-v1-${fingerprint}.pdf`)
-    return { id, archivePath, pdfPath, stagingDirectory, htmlDirectory: join(stagingDirectory, 'html-book') }
+    return { id, archivePath, stagingDirectory, htmlDirectory: join(stagingDirectory, 'html-book') }
   }
 
   signal?.throwIfAborted()
@@ -122,26 +125,38 @@ export async function renderHtml({
       onImages: update,
       async prepareVolume(volume) {
         signal?.throwIfAborted()
-        const { archivePath, pdfPath, htmlDirectory } = volumePaths(volume)
+        const { id, archivePath, htmlDirectory } = volumePaths(volume)
         if (await archiveReady(archivePath)) {
           ready.add(archivePath)
           progress.reusedVolumes++
         }
         if (config.exportPdf) {
-          if (await archiveReady(pdfPath)) {
-            ready.add(pdfPath)
-            progress.reusedPdfs++
-          } else {
-            progress.pdfTotal += volume.postCount
+          let account = pdfAccounts.get(volume.authorUid)
+          if (!account) {
+            const { PdfVolumes, pdfPolicy } = await import('./pdf-volumes.js')
+            account = new PdfVolumes(jobDirectory, stagingRoot, volume, pdfPolicy(config), async (file, reused, oversized) => {
+              await publish(file)
+              progress.pdfVolumes++
+              if (reused) progress.reusedPdfs++
+              if (oversized) progress.oversizedPdfs++
+              update({})
+            }, signal)
+            pdfAccounts.set(volume.authorUid, account)
+            await account.restore()
           }
+          const skip = account.skipIn(volume.postCount)
+          skippedPosts.set(id, skip)
+          progress.pdfTotal += volume.postCount - skip
         }
         update({ volumes: progress.volumes + 1 })
-        if (!ready.has(archivePath) || (config.exportPdf && !ready.has(pdfPath))) return htmlDirectory
+        if (!ready.has(archivePath) || (config.exportPdf && skippedPosts.get(id) < volume.postCount)) return htmlDirectory
       },
       async writeVolume(volume, render) {
         signal?.throwIfAborted()
-        const { id, archivePath, pdfPath, stagingDirectory, htmlDirectory } = volumePaths(volume)
-        const print = config.exportPdf && !ready.has(pdfPath)
+        const { id, archivePath, stagingDirectory, htmlDirectory } = volumePaths(volume)
+        const account = pdfAccounts.get(volume.authorUid)
+        const skipped = skippedPosts.get(id) ?? 0
+        const print = account && skipped < volume.postCount
         if (!ready.has(archivePath) || print) {
           update({ stage: 'images' })
           await render(htmlDirectory)
@@ -155,26 +170,22 @@ export async function renderHtml({
         }
         // 先发布 ZIP，即使系统浏览器无法启动，HTML 仍可保存。
         await publish({ id, accountUid: volume.authorUid, filename: `${volume.title}.zip`, archivePath })
+        update({ completedVolumes: progress.completedVolumes + 1 })
         if (print) {
           signal?.throwIfAborted()
           update({ stage: 'pdf' })
           printer ??= new (await import('./pdf.js')).PdfExporter(signal)
-          const pendingPdf = join(stagingDirectory, 'archive.pdf')
-          await printer.write(htmlDirectory, pendingPdf, volume, count => {
-            update({ pdfProcessed: progress.pdfProcessed + count })
-          })
-          signal?.throwIfAborted()
-          await rename(pendingPdf, pdfPath)
+          for await (const batch of printer.batches(htmlDirectory, volume, skipped)) {
+            await account.append(batch)
+            update({ pdfProcessed: progress.pdfProcessed + batch.posts.length })
+          }
         }
-        if (config.exportPdf) {
-          await publish({ id: id + '-pdf', accountUid: volume.authorUid, filename: `${volume.title}.pdf`, archivePath: pdfPath })
-        }
+        if (account && volume.lastVolume) await account.flush()
         await rm(stagingDirectory, { recursive: true, force: true })
-        update({ completedVolumes: progress.completedVolumes + 1 })
       },
     })
     update({ stage: 'complete' })
-    return archiveList
+    return archiveList.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))
   } finally {
     await printer?.close()
     await rm(stagingRoot, { recursive: true, force: true })

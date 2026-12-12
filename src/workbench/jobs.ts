@@ -108,8 +108,10 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     outputEndAtMs: integerOption(input.outputEndAtMs, undefined, startDate),
     imageQuilty: ['none', 'default', 'raw', 'hd'].includes(input.imageQuilty) ? input.imageQuilty : 'default',
     postAtOrderBy: input.postAtOrderBy === 'asc' ? 'asc' : 'desc',
-    volumeSplitBy: ['year', 'month', 'count', 'single'].includes(input.volumeSplitBy) ? input.volumeSplitBy : 'single',
-    volumeSplitCount: integerOption(input.volumeSplitCount, 1000, 1, 500000),
+    volumeSplitBy: input.volumeSplitBy === 'year' ? 'year' : 'single',
+    volumeSplitCount: integerOption(input.volumeSplitCount, 5000, 1, 5000),
+    pdfVolumeSizeMb: integerOption(input.pdfVolumeSizeMb, 500, 100, 1000),
+    pdfVolumePostCount: integerOption(input.pdfVolumePostCount, undefined, 1, 500000),
     onlyRetry: input.isSkipFetch !== true && input.onlyRetry === true,
     isSkipFetch: input.isSkipFetch === true,
     exportPdf: input.exportPdf === true,
@@ -204,7 +206,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         pagesCommitted: target.pages_committed, addedPosts: target.added_posts,
         detailsCompleted: target.details_completed, ...progress.target(target.account_uid),
       })),
-      artifacts, pendingErrors: progress.pendingErrors,
+      artifacts: artifacts.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true })), pendingErrors: progress.pendingErrors,
       ...(exportProgress && { exportProgress: { ...exportProgress } }),
     }
   }
@@ -523,6 +525,16 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     async remove(id: string) {
       await stopJob(id, 'delete')
       return { deleted: true }
+    },
+    async listArtifacts(jobId: string) {
+      const job = await getJob(jobId)
+      if (!['complete', 'needs_rescan'].includes(job.status)) {
+        throw new JobError('JOB_NOT_READY', '导出完成后才能一次保存全部文件')
+      }
+      const rows = await knex(ARTIFACTS).where({ job_id: jobId })
+        .select('id', 'filename', 'archive_path as archivePath', 'account_uid as accountUid')
+      if (!rows.length) throw new JobError('ARTIFACT_NOT_FOUND', '本次任务没有可下载的文件', 404)
+      return rows.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))
     },
     async getArtifact(jobId: string, id: string) {
       const artifact = await knex(ARTIFACTS).where({ job_id: jobId, id }).first()

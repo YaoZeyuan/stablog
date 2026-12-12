@@ -1,19 +1,27 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { defaultTreeAdapter as tree, parse, serializeOuter, type DefaultTreeAdapterTypes } from 'parse5'
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib'
+import { PDFDocument } from 'pdf-lib'
 import type { Browser, Page } from 'playwright'
 import type { HtmlVolume } from '../command/generate/customer.js'
+import { imageElements } from '../library/archive-image-markup.js'
 import { sanitizePreviewBody } from './archive-preview.js'
 import { launchPdfBrowser } from './system-browser.js'
 
 const pageWidth = 642
 const maxPageHeight = 18_000
 const batchSize = 80
+const batchInputBytes = 32 * 1024 * 1024
 const origin = 'https://archive.invalid'
 const printUrl = origin + '/html/print.html'
 const styles = ['normalize', 'markdown', 'customer', 'archive-preview', 'archive-pdf']
 
+export interface PrintedBatch {
+  bytes: Uint8Array
+  posts: { date: string; pages: number }[]
+}
+
+type PrintCard = { date: string; html: string }
 type Element = DefaultTreeAdapterTypes.Element
 const attr = (node: Element, name: string) => node.attrs.find(item => item.name === name)?.value
 const hasClass = (node: Element, name: string) => attr(node, 'class')?.split(/\s+/).includes(name)
@@ -73,7 +81,7 @@ function printPhotos(parent: Element, viewers: Map<string, string>, scope = { te
   }
 }
 
-export function* printablePosts(markup: string) {
+function* printableElements(markup: string) {
   const root = parse(markup).childNodes.find(tree.isElementNode)
   const body = root.childNodes.filter(tree.isElementNode).find(node => node.tagName === 'body')
   const children = body.childNodes.filter(tree.isElementNode)
@@ -90,17 +98,69 @@ export function* printablePosts(markup: string) {
     if (!attr(node, 'data-post-id')) continue
     printPhotos(node, viewers)
     sanitizePreviewBody(node)
-    yield serializeOuter(node)
+    yield node
   }
 }
 
-async function* cards(directory: string, signal?: AbortSignal) {
+export function* printablePosts(markup: string) {
+  for (const node of printableElements(markup)) yield serializeOuter(node)
+}
+
+function localImagePath(url: URL | null) {
+  if (url?.origin === origin && /^\/image\/[\w.-]+\.[a-z0-9]+$/i.test(url.pathname)) return url.pathname.slice(1)
+}
+
+// 输入大小只用于限制 Chromium 单次加载量。内嵌图片已计入 HTML 字节，同一卷中的文件只查一次大小。
+async function* cardBatches(directory: string, skip: number, signal?: AbortSignal) {
   const html = join(directory, 'html')
   const days = (await readdir(html)).filter(name => /^\d{4}-\d{2}-\d{2}\.html$/.test(name)).sort()
+  const sizes = new Map<string, number>()
+  const loaded = new Set<string>()
+  let batch: PrintCard[] = []
+  let bytes = 0
   for (const day of days) {
     signal?.throwIfAborted()
-    yield* printablePosts(await readFile(join(html, day), 'utf8'))
+    const content = await readFile(join(html, day), { encoding: 'utf8', signal })
+    for (const node of printableElements(content)) {
+      signal?.throwIfAborted()
+      if (skip > 0) {
+        skip--
+        continue
+      }
+      const paths = new Set<string>()
+      for (const image of imageElements(node)) {
+        const src = attr(image, 'src')
+        if (!src || src.startsWith('data:')) continue
+        const path = localImagePath(URL.parse(src, printUrl))
+        if (path) paths.add(path)
+      }
+      const unknown = [...paths].filter(path => !sizes.has(path))
+      for (let i = 0; i < unknown.length; i += 32) {
+        signal?.throwIfAborted()
+        await Promise.all(unknown.slice(i, i + 32).map(async path => {
+          const file = await stat(join(directory, path)).catch(() => undefined)
+          sizes.set(path, file?.size ?? 0)
+        }))
+      }
+      const card = { date: day.slice(0, 10), html: serializeOuter(node) }
+      const textBytes = Buffer.byteLength(card.html)
+      let extra = textBytes
+      for (const path of paths) if (!loaded.has(path)) extra += sizes.get(path)
+      if (batch.length && (batch.length >= batchSize || bytes + extra > batchInputBytes)) {
+        yield batch
+        batch = []
+        loaded.clear()
+        bytes = 0
+      }
+      batch.push(card)
+      bytes += textBytes
+      for (const path of paths) {
+        if (!loaded.has(path)) bytes += sizes.get(path)
+        loaded.add(path)
+      }
+    }
   }
+  if (batch.length) yield batch
 }
 
 async function layout(page: Page, title: string) {
@@ -151,20 +211,47 @@ async function layout(page: Page, title: string) {
       `@page post${index} {size:${width}px ${Math.min(height, maxHeight)}px; margin:${top}px 0 ${bottom}px}`).join('\n')
     document.head.append(rules)
     cards.forEach((card, index) => { card.style.page = 'post' + index })
-    return { count: cards.length, hasOverflow: heights.some(height => height > maxHeight) }
+    return heights.map(height => height > maxHeight)
   }, { title, width: pageWidth, maxHeight: maxPageHeight })
 }
 
-// 超长微博可能占多页，只有合并所有批次后才知道分卷的实际页数。
-async function numberPages(document: PDFDocument) {
-  const font = await document.embedFont(StandardFonts.Helvetica)
-  const pages = document.getPages()
-  for (const [index, page] of pages.entries()) {
-    const label = String(index + 1).padStart(2, '0') + ' / ' + pages.length
-    page.drawText(label, {
-      font, size: 9, color: rgb(100 / 255, 128 / 255, 117 / 255),
-      x: page.getWidth() - 22.5 - font.widthOfTextAtSize(label, 9), y: 14,
-    })
+// 在同一份已排版的 DOM 内隔离超长微博。图片避断和字体取整会改变分页，页数以实际 PDF 为准。
+async function* printBatch(page: Page, title: string, cards: PrintCard[], signal?: AbortSignal): AsyncGenerator<PrintedBatch> {
+  const overflow = await layout(page, title)
+  if (overflow.length !== cards.length) throw new Error(`PDF 微博数量异常，应有 ${cards.length} 条，实际排版 ${overflow.length} 条`)
+  const ranges: [number, number][] = []
+  let next = 0
+  for (const [index, long] of overflow.entries()) {
+    if (!long) continue
+    if (next < index) ranges.push([next, index])
+    ranges.push([index, index + 1])
+    next = index + 1
+  }
+  if (next < cards.length) ranges.push([next, cards.length])
+
+  while (ranges.length) {
+    signal?.throwIfAborted()
+    const [start, end] = ranges.shift()
+    if (start || end < cards.length) {
+      await page.evaluate(({ start, end }) => {
+        document.querySelectorAll<HTMLElement>('.container > [data-post-id]').forEach((card, i) => {
+          card.style.display = i >= start && i < end ? '' : 'none'
+          card.style.breakBefore = i === start ? 'auto' : ''
+        })
+      }, { start, end })
+    }
+    const bytes = await page.pdf({ preferCSSPageSize: true, printBackground: true, tagged: true })
+    signal?.throwIfAborted()
+    const pages = (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount()
+    signal?.throwIfAborted()
+    if (end - start > 1 && pages !== end - start) {
+      // 批次页数意外变化时二分重印，避免把续页误算给下一天。
+      const mid = Math.floor((start + end) / 2)
+      ranges.unshift([start, mid], [mid, end])
+      continue
+    }
+    if (!pages) throw new Error(`PDF 排版异常，${cards[start].date} 的微博未生成任何页面`)
+    yield { bytes, posts: cards.slice(start, end).map(({ date }) => ({ date, pages: end - start === 1 ? pages : 1 })) }
   }
 }
 
@@ -180,13 +267,19 @@ export class PdfExporter {
 
   async close() {
     this.signal?.removeEventListener('abort', this.abort)
-    await this.browser?.close().catch(() => {})
+    const browser = this.browser
+    this.browser = undefined
+    await browser?.close().catch(() => {})
   }
 
-  async write(directory: string, output: string, volume: HtmlVolume, advance: (posts: number) => void) {
+  async *batches(directory: string, volume: HtmlVolume, skip = 0): AsyncGenerator<PrintedBatch> {
     this.signal?.throwIfAborted()
+    if (!Number.isSafeInteger(skip) || skip < 0 || skip > volume.postCount) throw new RangeError('PDF 续跑位置无效')
+    const remaining = volume.postCount - skip
+    if (skip > 0 && !remaining) return
     if (!this.browser) {
       this.browser = await launchPdfBrowser()
+      if (this.signal?.aborted) await this.close()
       this.signal?.throwIfAborted()
       this.signal?.addEventListener('abort', this.abort, { once: true })
     }
@@ -206,47 +299,28 @@ export class PdfExporter {
             'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'",
           } })
         }
-        if (url.origin === origin && request.resourceType() === 'image' && /^\/image\/[\w.-]+\.[a-z0-9]+$/i.test(url.pathname)) {
-          return route.fulfill({ path: join(directory, url.pathname.slice(1)) }).catch(() => route.abort())
-        }
+        const image = request.resourceType() === 'image' && localImagePath(url)
+        if (image) return route.fulfill({ path: join(directory, image) }).catch(() => route.abort())
         return route.abort()
       })
       const page = await context.newPage()
       await page.emulateMedia({ media: 'print' })
-      const { title, postCount } = volume
-      let merged = postCount > batchSize ? await PDFDocument.create() : undefined
-      merged?.setTitle(title)
+      const { title } = volume
       let processed = 0
-      let batch: string[] = []
-      for await (const card of cards(directory, this.signal)) {
+      for await (const batch of cardBatches(directory, skip, this.signal)) {
         this.signal?.throwIfAborted()
-        batch.push(card)
-        if (batch.length < batchSize && processed + batch.length < postCount) continue
-
         markup = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css.join('\n')}</style></head>` +
-          `<body id="archive-preview"><div class="container">${batch.join('')}</div></body></html>`
+          `<body id="archive-preview"><div class="container">${batch.map(card => card.html).join('')}</div></body></html>`
         await page.goto(printUrl, { waitUntil: 'load' })
-        const measured = await layout(page, title)
-        const bytes = await page.pdf({ preferCSSPageSize: true, printBackground: true, tagged: true })
-        this.signal?.throwIfAborted()
-        const part = await PDFDocument.load(bytes, { updateMetadata: false })
-        if (measured.count !== batch.length || part.getPageCount() < batch.length ||
-            (!measured.hasOverflow && part.getPageCount() !== batch.length)) {
-          throw new Error(`PDF 排版异常，第 ${processed + 1} 条起的 ${batch.length} 条微博生成了 ${part.getPageCount()} 页`)
-        }
-        if (merged) {
-          const pages = await merged.copyPages(part, part.getPageIndices())
-          for (const pdfPage of pages) merged.addPage(pdfPage)
-        } else {
-          merged = part
-        }
+        markup = ''
+        yield* printBatch(page, title, batch, this.signal)
         processed += batch.length
-        advance(batch.length)
-        batch = []
       }
-      if (processed !== postCount || !processed) throw new Error(`PDF 微博数量异常，应有 ${postCount} 条，实际排版 ${processed} 条`)
-      await numberPages(merged)
-      await writeFile(output, await merged.save())
+      this.signal?.throwIfAborted()
+      if (processed !== remaining || !processed) throw new Error(`PDF 微博数量异常，应有 ${remaining} 条，实际排版 ${processed} 条`)
+    } catch (error) {
+      this.signal?.throwIfAborted()
+      throw error
     } finally {
       await context.close().catch(() => {})
     }

@@ -23,7 +23,7 @@ function renderMonth(month: Month) {
         const date = `${month.id}-${String(day).padStart(2, '0')}`
         const count = month.dates.get(date)
         if (!count) return <span key={date}>{day}</span>
-        return <a key={date} id={`day-${date}`} href={`./${date}.html`}
+        return <a key={date} id={`day-${date}`} href={`./html/${date}.html`}
           aria-label={`${year}年${number}月${day}日，${count}条微博`}>{day}<small>{count}条</small></a>
       })}
     </div>
@@ -49,7 +49,7 @@ function renderYear(year: Year) {
   </div>
 }
 
-export default function renderCatalog(bookname: string, days: TypeWeiboListByDay[]): string {
+export default function renderCatalog(title: string, days: TypeWeiboListByDay[]): string {
   const records = days.filter(day => day.weiboList.length).sort((a, b) => a.title.localeCompare(b.title))
   const years = new Map<string, Year>()
   let total = 0
@@ -71,14 +71,13 @@ export default function renderCatalog(bookname: string, days: TypeWeiboListByDay
   const monthCount = sections.reduce((sum, year) => sum + year.months.size, 0)
   const user = records[0]?.weiboList[0]?.user
   const uid = user?.idstr || user?.id
-  const title = bookname.replace(/-?\(\d{4}-\d{2}-\d{2}~\d{4}-\d{2}-\d{2}\)$/, '').replace(/-微博整理-?/, ' · 微博整理 ')
   return '<!doctype html>' + renderToStaticMarkup(<html lang="zh-CN">
     <head>
       <meta charSet="utf-8" />
       <meta httpEquiv="Content-Security-Policy" content={policy} />
       <meta name="viewport" content="width=device-width, initial-scale=1" />
-      <title>{bookname}</title>
-      <link rel="stylesheet" href="../css/catalog.css" />
+      <title>{title}</title>
+      <link rel="stylesheet" href="./css/catalog.css" />
     </head>
     <body>
       <main className={monthCount <= 1 ? 'single' : monthCount === 2 ? 'compact' : undefined}>

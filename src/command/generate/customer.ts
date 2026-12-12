@@ -12,13 +12,18 @@ import path from 'path'
 import { createHash } from 'node:crypto'
 
 const MaxPostsPerVolume = 5000
-const HtmlArchiveVersion = 9
+const HtmlArchiveVersion = 10
 
 export type HtmlVolume = {
   authorUid: string
+  authorName: string
+  firstDay: string
+  lastDay: string
   number: number
   title: string
   fingerprint: string
+  groupFingerprint: string
+  lastVolume: boolean
   postCount: number
 }
 
@@ -66,24 +71,38 @@ export class GenerateCustomer extends Base {
         continue
       }
 
+      const authorName = userInfo.screen_name
       const volumes = this.groupVolumes(posts, config)
-      this.log(`开始输出 ${userInfo.screen_name} 的 ${posts.length} 条微博，共 ${volumes.length} 卷`)
+      this.log(`开始输出 ${authorName} 的 ${posts.length} 条微博，共 ${volumes.length} 卷`)
 
-      for (const [index, days] of volumes.entries()) {
+      const plans = volumes.map((days, index) => {
         this.signal?.throwIfAborted()
         const firstDay = days[0].title
         const lastDay = days[days.length - 1].title
-        const volumeLabel = volumes.length > 1 ? `第${index + 1}/${volumes.length}卷-` : ''
-        const title = StringUtil.encodeFilename(`${userInfo.screen_name}-微博整理-${volumeLabel}(${firstDay}~${lastDay})`)
-        const digest = createHash('sha256').update(JSON.stringify([HtmlArchiveVersion, title, this.imageQuilty]))
+        const postCount = days.reduce((total, day) => total + day.weiboList.length, 0)
+        const parts = [authorName, '微博整理']
+        if (volumes.length > 1) parts.push(`第${String(index + 1).padStart(3, '0')}卷`)
+        // 目录单独展示日期和条数，不从转义后的文件名反推书名。
+        const catalogTitle = parts.join(' · ')
+        const title = StringUtil.encodeFilename(`${parts.join('-')}-${postCount}条-(${firstDay}~${lastDay})`)
+        const digest = createHash('sha256').update(JSON.stringify([HtmlArchiveVersion, catalogTitle, this.imageQuilty]))
         for (const day of days) {
           digest.update(JSON.stringify(day)).update('\n')
         }
-        const postCount = days.reduce((total, day) => total + day.weiboList.length, 0)
-        const volume = { authorUid: uid, number: index + 1, title, fingerprint: digest.digest('hex'), postCount }
+        const metadata = {
+          authorUid: uid, authorName, firstDay, lastDay, number: index + 1, title,
+          fingerprint: digest.digest('hex'), postCount, lastVolume: index === volumes.length - 1,
+        }
+        return { metadata, days, catalogTitle }
+      })
+      // PDF 可以跨 HTML 分卷。整组指纹只供 PDF 使用，单卷 ZIP 仍然独立复用。
+      const groupFingerprint = createHash('sha256').update(plans.map(p => p.metadata.fingerprint).join('')).digest('hex')
+      for (const { metadata, days, catalogTitle } of plans) {
+        this.signal?.throwIfAborted()
+        const volume: HtmlVolume = { ...metadata, groupFingerprint }
         const directory = await prepareVolume(volume)
         const images: VolumeImages = new Map()
-        const pages = directory ? await this.preparePages(days, title, directory, images, onPage) : []
+        const pages = directory ? await this.preparePages(days, catalogTitle, directory, images, onPage) : []
         queue.push({ volume, pages, images, volumeCount: volumes.length })
       }
     }
@@ -97,50 +116,42 @@ export class GenerateCustomer extends Base {
   }
 
   private groupVolumes(posts: TypeMblog[], config: TypeTaskConfig.Customer) {
-    const daysByTitle = new Map<string, TypeWeiboListByDay>()
-
+    // 数据库已经按发布时间、微博 ID 升序返回，倒序只改变同一日内的阅读顺序。
+    const days = new Map<string, TypeMblog[]>()
     for (const post of posts) {
-      const timestamp = post.created_timestamp_at ?? 0
-      const title = weiboDay(timestamp)
-      let day = daysByTitle.get(title)
-      if (!day) {
-        day = {
-          title,
-          splitByStr: title,
-          dayStartAt: weiboDayStart(title),
-          postStartAt: timestamp,
-          postEndAt: timestamp,
-          weiboList: [],
-        }
-        daysByTitle.set(title, day)
-      }
-      day.weiboList.push(post)
-      day.postStartAt = Math.min(day.postStartAt, timestamp)
-      day.postEndAt = Math.max(day.postEndAt, timestamp)
+      const title = weiboDay(post.created_timestamp_at ?? 0)
+      const day = days.get(title)
+      if (day) day.push(post)
+      else days.set(title, [post])
     }
 
-    const days = [...daysByTitle.values()].sort((a, b) => a.postStartAt - b.postStartAt)
-    const splitLength = config.volumeSplitBy === 'count' ? config.volumeSplitCount : MaxPostsPerVolume
-    const maxPosts = Math.min(MaxPostsPerVolume, splitLength)
+    const limit = config.volumeSplitCount
+    const maxPosts = Number.isSafeInteger(limit) && limit > 0 ? Math.min(MaxPostsPerVolume, limit) : MaxPostsPerVolume
     const volumes: TypeWeiboListByDay[][] = []
     let currentDays: TypeWeiboListByDay[] = []
     let currentPostCount = 0
     let currentPeriod: string | undefined
 
-    for (const day of days) {
-      if (config.postAtOrderBy === 'desc') {
-        day.weiboList.reverse()
+    for (const [title, day] of days) {
+      if (config.postAtOrderBy === 'desc') day.reverse()
+      const period = config.volumeSplitBy === 'year' ? title.slice(0, 4) : undefined
+      // 优先保留完整日期。单日超限时按阅读顺序拆开，每卷只统计自己那一段。
+      for (let offset = 0; offset < day.length; offset += maxPosts) {
+        const weiboList = day.slice(offset, offset + maxPosts)
+        if (currentDays.length && (currentPostCount + weiboList.length > maxPosts || period !== currentPeriod)) {
+          volumes.push(currentDays)
+          currentDays = []
+          currentPostCount = 0
+        }
+        const first = weiboList[0].created_timestamp_at
+        const last = weiboList.at(-1).created_timestamp_at
+        currentDays.push({
+          title, splitByStr: title, dayStartAt: weiboDayStart(title), weiboList,
+          postStartAt: Math.min(first, last), postEndAt: Math.max(first, last),
+        })
+        currentPostCount += weiboList.length
+        currentPeriod = period
       }
-      const period = config.volumeSplitBy === 'year' ? day.title.slice(0, 4)
-        : config.volumeSplitBy === 'month' ? day.title.slice(0, 7) : undefined
-      if (currentDays.length && (currentPostCount + day.weiboList.length > maxPosts || period !== currentPeriod)) {
-        volumes.push(currentDays)
-        currentDays = []
-        currentPostCount = 0
-      }
-      currentDays.push(day)
-      currentPostCount += day.weiboList.length
-      currentPeriod = period
     }
     if (currentDays.length) {
       volumes.push(currentDays)
@@ -164,7 +175,7 @@ export class GenerateCustomer extends Base {
       pages.push(filename)
       onPage(this.collectImages(content, images))
     }
-    await writeFile(path.join(html, 'index.html'), BaseView.renderIndex(title, days))
+    await writeFile(path.join(directory, 'index.html'), BaseView.renderIndex(title, days))
     return pages
   }
 

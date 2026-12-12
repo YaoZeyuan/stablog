@@ -5,6 +5,7 @@ import { copyFile, mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PDFDocument } from 'pdf-lib'
+import { addDateBookmarks } from '../dist/workbench/pdf-document.js'
 import { launchPdfBrowser } from '../dist/workbench/system-browser.js'
 
 const website = fileURLToPath(new URL('../website/', import.meta.url))
@@ -23,7 +24,7 @@ try {
   await page.emulateMedia({ media: 'print' })
   await page.goto(origin + '/preview.html?format=pdf')
   await page.waitForSelector('.paper .folio', { timeout: 10000 })
-  const count = await page.evaluate(async () => {
+  const dates = await page.evaluate(async () => {
     // 与文档页共用图片组件和排版，移除文档站的导航和搜索栏。
     const main = document.querySelector('.layout-preview')
     document.body.replaceChildren(main)
@@ -38,18 +39,19 @@ try {
     const heights = posts.map(el => Math.ceil(el.getBoundingClientRect().height) + 4)
     css.textContent += heights.map((h, i) => '@page sample' + i + '{size:642px ' + h + 'px;margin:0}').join('')
     posts.forEach((el, i) => { el.style.page = 'sample' + i })
-    return posts.length
+    return posts.map(post => post.querySelector('header time').textContent.slice(0, 10))
   })
   const bytes = await page.pdf({ printBackground: true, preferCSSPageSize: true, tagged: true })
   const doc = await PDFDocument.load(bytes)
-  assert.ok(count > 0)
-  assert.equal(doc.getPageCount(), count, '请检查跨页或空白页')
+  assert.ok(dates.length > 0 && dates.every(day => /^\d{4}-\d\d-\d\d$/.test(day)))
+  assert.equal(doc.getPageCount(), dates.length, '请检查跨页或空白页')
+  addDateBookmarks(doc, dates)
   await mkdir(output, { recursive: true })
   const sample = join(output, 'stablog-preview.pdf')
-  await writeFile(sample, bytes)
+  await writeFile(sample, await doc.save())
   await copyFile(sample, join(website, 'public/preview/sample.pdf'))
   await copyFile(sample, join(site, 'preview/sample.pdf'))
-  console.log(sample, count, '页')
+  console.log(sample, dates.length, '页')
 } finally {
   await browser.close()
 }

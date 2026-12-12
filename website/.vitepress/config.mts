@@ -12,8 +12,8 @@ const types = {
 function sampleBook() {
   const bytes = readFileSync(new URL('../public/showcase/sample-book.zip', import.meta.url))
   const files = unzipSync(bytes, { filter: ({ name }) =>
-    /^(?:(?:html|image|css)\/[\w-]+\.[\w]+|credits\.txt)$/.test(name) })
-  if (!files['html/index.html']) throw new Error('示例电子书缺少目录页')
+    /^(?:index\.html|html\/\d{4}-\d{2}-\d{2}\.html|(?:image|css)\/[\w-]+\.\w+|credits\.txt)$/.test(name) })
+  if (!files['index.html']) throw new Error('示例电子书缺少目录页')
   return files
 }
 
@@ -35,7 +35,7 @@ export default defineConfig({
       configureServer(server) {
         const files = sampleBook()
         server.middlewares.use(bookPath, (request, response, next) => {
-          const name = request.url?.slice(1).split('?')[0] ?? ''
+          const name = request.url?.slice(1).split('?')[0] || 'index.html'
           const type = types[name.split('.').at(-1) as keyof typeof types]
           if (!type || !Object.hasOwn(files, name)) return next()
           response.setHeader('Content-Type', type)

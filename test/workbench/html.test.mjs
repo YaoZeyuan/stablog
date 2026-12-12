@@ -31,7 +31,7 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
             await writeVolume(volume, async directory => {
               await mkdir(join(directory, 'html'), { recursive: true })
               await appendFile(${JSON.stringify(generationLog)}, number + '\\n')
-              await writeFile(join(directory, 'html/index.html'), '<h1>备份 ' + number + '.' + version + '</h1>')
+              await writeFile(join(directory, 'index.html'), '<h1>备份 ' + number + '.' + version + '</h1>')
               if (number === 2 && existsSync(${JSON.stringify(interruption)})) {
                 await rm(${JSON.stringify(interruption)})
                 throw new Error('中断第二卷')
@@ -62,7 +62,7 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
     for (const artifact of artifacts) {
       const zip = await readFile(artifact.archivePath)
       assert.equal(zip.readUInt32LE(0), 0x04034b50)
-      assert.ok(zip.includes(Buffer.from('html/index.html')))
+      assert.ok(zip.includes(Buffer.from('index.html')))
     }
 
     const updated = await renderHtml({ ...options, config: { version: 2 } })
