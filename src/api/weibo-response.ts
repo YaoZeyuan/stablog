@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isSummary } from '../library/weibo-long-text.js'
 import type { TypeMblog, TypeWeiboUserInfo } from '../type/namespace/weibo.js'
 
 const id = z.string().regex(/^\d+$/)
@@ -114,23 +115,39 @@ const post: z.ZodType<TypeMblog> = z.looseObject({
   }
 })
 
+// searchProfile 按 50 个位置翻页，过滤后可见微博可能不足一页。
+export const SEARCH_PROFILE_PAGE_SIZE = 50
+
 export const searchResponse = z.object({
   ok: z.literal(1),
-  data: z.object({ list: z.array(post).max(50), total: count })
+  data: z.object({ list: z.array(post).max(SEARCH_PROFILE_PAGE_SIZE), total: count })
     .refine(({ total, list }) => total > 0 || list.length === 0),
+})
+
+// 详情页直接返回微博对象。两层分别核对 ID 和正文，缺失或不可见的原文不影响转发正文。
+const detailText = z.object({
+  idstr: id,
+  mblogid: z.string().min(1),
+  text: z.string().optional(),
+  text_raw: z.string().nullish(),
+})
+
+export const showResponse = detailText.extend({
+  ok: z.literal(1),
+  retweeted_status: detailText.nullish().catch(undefined),
 })
 
 export const longTextResponse = z.object({
   ok: z.literal(1),
   data: z.object({
-    longTextContent: z.string().min(1),
+    longTextContent: z.string().refine(text => !!text.trim() && !isSummary(text)),
     longTextContent_raw: z.string().optional(),
     isMarkdown: z.boolean().default(false),
   }),
 })
 
 export const articleResponse = z.object({
-  code: z.literal(100000),
+  code: z.literal([100000, '100000']),
   data: z.looseObject({
     title: z.string(),
     content: z.string().min(1),

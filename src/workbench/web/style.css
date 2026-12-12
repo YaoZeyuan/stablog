@@ -230,13 +230,37 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .job-title h3 span { margin-left: 5px; font-size: 13px; font-weight: 400; color: var(--muted) }
 .job-status { padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--status); background: var(--tint) }
 .job-range { color: var(--muted); font-size: 12px; margin-top: 2px }
-.job-targets { list-style: none; margin: 0; padding: 0; font-size: 13px; overflow-wrap: anywhere }
-.job-targets li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px 10px }
-.job-targets li + li { margin-top: 10px }
-.target-info { display: flex; flex-wrap: wrap; gap: 3px 14px; color: var(--muted) }
-.target-info span:first-child { color: var(--text); font-weight: 500 }
-.job-targets li button { grid-column: 2; padding: 2px 0 2px 6px; border: 0; min-height: 26px; color: var(--accent) }
-.job-targets li button:hover { background: none; text-decoration: underline; text-underline-offset: 3px }
+.job-targets { list-style: none; container-type: inline-size; margin: 0; padding: 0; font-size: 13px; overflow-wrap: anywhere }
+.job-targets li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; color: var(--muted) }
+.job-targets li + li { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line) }
+.target-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text) }
+.target-heading button { flex: none }
+.progress-table {
+  width: 100%;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  text-align: center;
+}
+.progress-table th { padding: 6px 3px; background: var(--surface); font-weight: 500; font-size: 12px }
+.progress-table td { padding: 7px 3px; color: var(--text); font-weight: 600; vertical-align: top }
+.progress-table td small { display: block; font-size: 12px; font-weight: 500; color: var(--error) }
+.progress-table td.count-difference, .job-targets .count-difference { color: var(--pending) }
+.job .target-issue { color: var(--error); font-size: 13px }
+@container (max-width: 488px) {
+  .progress-table, .progress-table tbody { display: block }
+  .progress-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .progress-table tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) }
+  .progress-table.retry-only tr { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .progress-table td { padding-block: 6px }
+  .progress-table td::before { content: attr(data-label); display: block; font-weight: 400; color: var(--muted); font-size: 12px }
+  .progress-table td:nth-child(n+5) { border-top: 1px solid var(--line) }
+}
+@container (max-width: 255px) {
+  .progress-table tr { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .progress-table td:nth-child(n+3) { border-top: 1px solid var(--line) }
+}
 .job-targets progress { grid-column: 1/-1; width: 100%; height: 5px; border: none; border-radius: 8px; overflow: hidden; appearance: none; background: var(--surface) }
 progress::-webkit-progress-bar { background: var(--surface) }
 progress::-webkit-progress-value { background: var(--status); border-radius: 8px }
@@ -354,6 +378,16 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
 .daily-toolbar select { flex: 1; text-align: center }
 #daily-message { margin: 4px 0; color: var(--muted); font-size: 13px }
 #daily-scroll { overflow: auto; overscroll-behavior: contain; min-height: min(100px, 24vh); border: 1px solid var(--line); border-radius: 10px }
+#daily-ranges { border-bottom: 1px solid var(--line) }
+#daily-ranges summary { padding: 9px 11px; font-size: 13px; font-weight: 600; color: var(--accent) }
+#range-count { margin-left: 5px; font-weight: 400; color: var(--muted) }
+#daily-ranges table { table-layout: fixed; overflow-wrap: anywhere }
+#daily-ranges thead th:first-child { width: 36% }
+#daily-dialog #range-rows th { text-align: left; padding-left: 9px; font-weight: 400 }
+#daily-dialog #range-rows [data-depth="1"] th { padding-left: 20px }
+#daily-dialog #range-rows [data-depth="2"] th { padding-left: 31px }
+#range-rows th span { display: block; font-size: 12px; color: var(--muted); text-wrap: balance }
+#range-rows :is([data-status="split"], [data-status="merged"]) { background: var(--surface) }
 #daily-dialog table { width: 100%; border-spacing: 0; font-size: 14px; text-align: center }
 #daily-dialog thead th { position: sticky; top: 0; padding-block: 9px; background: var(--surface); font-weight: 600; color: var(--muted) }
 #daily-dialog tbody :is(th, td) { padding: 6px 3px }
@@ -362,7 +396,10 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
 #daily-dialog td:last-child { color: var(--muted); font-size: 13px }
 #daily-dialog [data-status="verified"] td:last-child { color: var(--accent); font-weight: 600 }
 #daily-dialog [data-status="mismatch"] td, #daily-dialog td.daily-issue { color: var(--error); background: var(--error-bg) }
-#daily-dialog td.daily-issue { text-align: left; padding-inline: 10px; overflow-wrap: anywhere }
+#daily-dialog :is([data-status="limited"], [data-status="grouped_limited"]) td:last-child, #daily-dialog td.daily-difference {
+  color: var(--pending); background: var(--pending-bg);
+}
+#daily-dialog :is(td.daily-issue, td.daily-difference) { text-align: left; padding-inline: 10px; overflow-wrap: anywhere }
 @media (max-width: 940px) {
   .workspace { gap: 14px }
   .panel, .job { padding: 16px }
@@ -410,7 +447,6 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
   .job-title h3 { font-size: 14px }
   .job-status { padding-inline: 7px }
   .job-actions button { padding-inline: 7px }
-  .target-info { gap: 3px 8px }
   .job-range { font-size: 12px }
   .segmented button { padding-inline: 7px }
   .log-views > span { display: none }
@@ -428,7 +464,6 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
   nav .icon, h2 .icon { display: none }
   .fields.two { grid-template-columns: minmax(0, 1fr) }
   .date-presets button { font-size: 12px; padding-inline: 0 }
-  .job-targets li { display: flex; flex-wrap: wrap }
   .log-summary { grid-template-columns: auto minmax(0,1fr) 12px }
   .log-summary::after { grid-column: 3; grid-row: 1 }
   .log-metric { grid-column: 1/-1; text-align: left; max-width: none }

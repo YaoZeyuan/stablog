@@ -317,6 +317,19 @@ body::-webkit-scrollbar {
 .mblog-container .card-wrap .weibo-main .weibo-text a {
   color: #3c6e9e;
 }
+.weibo-plain-text {
+  white-space: pre-wrap;
+}
+.weibo-longtext-pending {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  color: #805415;
+  background: #fff3d6;
+  font-size: 14px;
+  line-height: 1.6;
+}
 .mblog-container .card-wrap .weibo-main .weibo-text .url-icon {
   display: inline-block;
   vertical-align: middle;

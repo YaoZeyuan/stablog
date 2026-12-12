@@ -1,6 +1,8 @@
 import { ZodError, type z } from 'zod'
 import type { TypeWeiboArticleRecord } from '../type/namespace/weibo.js'
-import { articleResponse, legacyArticleResponse, longTextResponse, profileResponse, searchResponse } from './weibo-response.js'
+import {
+  articleResponse, legacyArticleResponse, longTextResponse, profileResponse, SEARCH_PROFILE_PAGE_SIZE, searchResponse, showResponse,
+} from './weibo-response.js'
 
 export type WeiboRequest = (input: URL, init: RequestInit) => Promise<Response>
 export type SearchPage = { startAt: number; endAt: number; page: number }
@@ -82,14 +84,19 @@ export default class WeiboApi {
 
   async searchProfile(uid: string, { startAt, endAt, page }: SearchPage, signal: AbortSignal) {
     const endpoint = '/ajax/statuses/searchProfile'
-    const { value, context } = await this.get(endpoint, {
-      uid, starttime: startAt, endtime: endAt, page,
+    const { value } = await this.get(endpoint, {
+      uid, starttime: startAt, endtime: endAt, page, count: SEARCH_PROFILE_PAGE_SIZE,
       hasori: 1, hasret: 1, hastext: 1, haspic: 1, hasvideo: 1, hasmusic: 1,
     }, `https://weibo.com/u/${uid}`, searchResponse, signal)
     const { total, list } = value.data
-    // 查询期间总数减少时，原定的末页可能已消失，交由日期段核对逻辑处理。
-    if (page === 1 && total > 0 && !list.length) throw apiFailure(endpoint, 'schema', { ...context, field: 'data.list' })
     return { total, posts: list }
+  }
+
+  async show(uid: string, bid: string, signal: AbortSignal) {
+    const endpoint = '/ajax/statuses/show'
+    const { value } = await this.get(endpoint, { id: bid, locale: 'zh-CN', isGetLongText: 'true' },
+      'https://weibo.com/' + uid + '/' + bid, showResponse, signal)
+    return value
   }
 
   async longText(uid: string, bid: string, signal: AbortSignal) {

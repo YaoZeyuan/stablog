@@ -3,8 +3,22 @@ import ReactDomServer from 'react-dom/server'
 import TypeWeibo, { TypeWeiboListByDay } from '../type/namespace/weibo'
 import CommonUtil from '../library/util/common'
 import { weiboDay } from '../library/weibo-date'
+import { needsLongText, summaryText } from '../library/weibo-long-text'
 import _ from 'lodash'
 import Logger from '../library/logger'
+
+function PostText({ post, className }: { post: TypeWeibo.TypeMblog; className?: string }) {
+  const pending = needsLongText(post)
+  const text = pending ? summaryText(post.text) : post.text
+  // longtext 也会直接返回带换行的纯文本。由 React 转义，避免将原文中的尖括号当作 HTML。
+  const plain = !pending && post.longTextLoaded && text === post.raw_text
+  return <>
+    {plain
+      ? <div className={className}><span className="weibo-plain-text">{text}</span></div>
+      : <div className={className} dangerouslySetInnerHTML={{ __html: text }} />}
+    {pending && <span className="weibo-longtext-pending">全文待补全</span>}
+  </>
+}
 
 class Base {
   static renderIndex(bookname: string, recordList: Array<TypeWeiboListByDay>) {
@@ -157,8 +171,7 @@ class Base {
             <span>
               <a href={mblog.user.profile_url}>@{mblog.user.screen_name}</a>:
             </span>
-            <div dangerouslySetInnerHTML={{ __html: `${mblog.text}` }} />
-            {/* <div>${mblog.text}</div> */}
+            <PostText post={mblog} />
           </div>
           <div className="weibo-img-list-container">
             {/* 如果是图片的话, 需要展示九张图 */}
@@ -246,7 +259,7 @@ class Base {
     }
 
     let mblogElement = (
-      <div key={CommonUtil.getUuid()} className="mblog-container">
+      <div key={CommonUtil.getUuid()} className="mblog-container" data-post-id={mblog.id}>
         <div className="card m-panel card9 weibo-member card-vip">
           <div className="card-wrap">
             <div className="card-main">
@@ -282,9 +295,7 @@ class Base {
               {/*转发文字*/}
               <article className="weibo-main">
                 <div className="weibo-og">
-                  <div className="weibo-text" dangerouslySetInnerHTML={{ __html: `${mblog.text}` }}>
-                    {/* 微博评论内容 */}
-                  </div>
+                  <PostText post={mblog} className="weibo-text" />
                 </div>
                 {/* 所发布九图内容 */}
                 <div className="weibo-img-list-container">

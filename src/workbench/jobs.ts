@@ -41,6 +41,9 @@ type JobOptions = {
   requestIntervalMs?: number
 }
 
+// 测试阶段使用较短间隔，上线前改为 30 秒。
+export const DEFAULT_REQUEST_INTERVAL_MS = 10_000
+
 const JOBS = 'backup_job'
 const TARGETS = 'backup_target'
 const ARTIFACTS = 'backup_artifact'
@@ -124,9 +127,16 @@ function fetchProblem(error: { code?: string; reason?: string; httpStatus?: numb
 }
 
 export async function createJobs({ knex, auth, createFetcher, renderHtml, runtimeDirectory, schemaSql, onEvent,
-  requestIntervalMs = 10_000 }: JobOptions) {
+  requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS }: JobOptions) {
   await knex.transaction(async database => {
     for (const sql of schemaSql.split(';').map(sql => sql.trim()).filter(Boolean)) await database.raw(sql)
+    if (!await database.schema.hasColumn('backup_range', 'observed')) {
+      await database.schema.alterTable('backup_range', table => table.integer('observed').notNullable().defaultTo(0))
+      await database.raw(`UPDATE backup_range AS r SET observed = (
+        SELECT coalesce(sum(d.observed), 0) FROM backup_day AS d
+        WHERE d.job_id = r.job_id AND d.uid = r.uid AND d.date BETWEEN r.start_date AND r.end_date
+      ) WHERE r.expected IS NOT NULL`)
+    }
   })
   await knex(JOBS).where({ status: 'running' }).update({ status: 'interrupted', updated_at: Date.now() })
 

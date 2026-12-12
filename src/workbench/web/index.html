@@ -70,7 +70,7 @@
           </div>
           <div id="daily-option">
             <label class="check"><input type="checkbox" name="verifyDaily" id="verify-daily" aria-describedby="daily-cost"><span>逐日核对</span></label>
-            <p id="daily-cost" class="date-hint">每天单独查询，请求间隔至少 10 秒。</p>
+            <p id="daily-cost" class="date-hint">每天单独查询。</p>
           </div>
           <label class="check"><input type="checkbox" name="onlyRetry" id="only-retry"><span>只补抓已记录的失败项</span></label>
         </fieldset>
@@ -245,6 +245,13 @@
     <p class="date-hint">本地含历史备份，本次按 ID 去重。「—」表示暂无单日总数。点击日期可填入任务。</p>
     <p id="daily-message" role="status" hidden></p>
     <div id="daily-scroll">
+      <details id="daily-ranges" hidden>
+        <summary>时段进度 <span id="range-count"></span></summary>
+        <table aria-label="本月涉及的抓取时段">
+          <thead><tr><th scope="col">抓取时段</th><th scope="col">页进度</th><th scope="col">接口报告</th><th scope="col">实际取得</th><th scope="col">状态</th></tr></thead>
+          <tbody id="range-rows"></tbody>
+        </table>
+      </details>
       <table aria-label="按北京时间统计每日微博条数">
         <thead><tr><th scope="col">日期</th><th scope="col">本地</th><th scope="col">本次</th><th scope="col">微博</th><th scope="col">状态</th></tr></thead>
         <tbody id="daily-rows"></tbody>

@@ -44,7 +44,7 @@ const labels: Record<string, string> = {
   resume_requested: '继续任务', pause_requested: '暂停任务', login_checked: '登录检查',
   target_started: '开始抓取', target_complete: '抓取结束', needs_rescan: '待核对',
   page_started: '抓取列表', page_committed: '列表已保存', detail_started: '获取详情',
-  detail_pending: '详情待补', detail_failed: '详情失败', request: '发出请求', response: '收到响应',
+  detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文', request: '发出请求', response: '收到响应',
   response_capture_failed: '响应存档失败', request_failed: '请求失败',
   html_started: '开始导出', html_log: '导出日志', volume_saved: '分卷已保存',
 }

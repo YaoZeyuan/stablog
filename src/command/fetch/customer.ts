@@ -1,10 +1,12 @@
 import WeiboApi, { type SearchPage, type WeiboRequest } from '../../api/weibo.js'
+import { isSummary, needsLongText, setFullText } from '../../library/weibo-long-text.js'
 import type { TypeMblog } from '../../type/namespace/weibo.js'
 
 export type FetchOptions = {
   signal: AbortSignal
   beforeRequest(): Promise<void>
   assertAccount(): void
+  savePartial?(post: TypeMblog): Promise<void>
   onEvent?(event: { event: string; [key: string]: unknown }): void
 }
 
@@ -18,22 +20,18 @@ export type ArchiveRow = {
   complete: boolean
 }
 
-function needsLongText(post: TypeMblog) {
-  return post.isLongText && !post.longTextLoaded
-}
-
 function needsArticle(post: TypeMblog) {
   return post.page_info?.type === 'article' && !post.article
 }
 
-export function archiveRow(uid: string, post: TypeMblog): ArchiveRow {
-  let complete = true
+export function isComplete(post: TypeMblog) {
   for (let current = post; current?.user; current = current.retweeted_status) {
-    if (needsLongText(current) || needsArticle(current)) {
-      complete = false
-      break
-    }
+    if (needsLongText(current) || needsArticle(current)) return false
   }
+  return true
+}
+
+export function archiveRow(uid: string, post: TypeMblog): ArchiveRow {
   return {
     id: post.id,
     author_uid: uid,
@@ -41,7 +39,7 @@ export function archiveRow(uid: string, post: TypeMblog): ArchiveRow {
     is_article: Number(!!post.article),
     raw_json: JSON.stringify(post),
     post_publish_at: post.created_timestamp_at,
-    complete,
+    complete: isComplete(post),
   }
 }
 
@@ -89,26 +87,52 @@ export default class FetchCustomer {
     return this.api.searchProfile(uid, page, options.signal)
   }
 
-  /** 已保存的长文和文章可独立复用，一次请求失败只影响当前微博。 */
+  /** 外层微博与被转发微博的长文、文章分别补抓，已完成的部分随归档行保存。 */
   async fetchDetail(uid: string, post: TypeMblog, options: FetchOptions) {
-    try {
-      for (let current = post; current?.user; current = current.retweeted_status) {
-        if (needsLongText(current)) {
-          await options.beforeRequest()
-          const detail = await this.api.longText(uid, current.bid, options.signal)
-          current.text = detail.isMarkdown ? await renderMarkdown(detail.longTextContent) : detail.longTextContent
-          current.raw_text = detail.longTextContent_raw ?? current.raw_text
-          current.longTextLoaded = true
-        }
-        if (needsArticle(current)) {
-          await options.beforeRequest()
-          current.article = await this.api.article(articleId(current.page_info), options.signal)
-        }
+    async function load(current: TypeMblog, detailType: 'show' | 'longtext' | 'article', resourceId: string, request: () => Promise<void>) {
+      await options.beforeRequest()
+      try {
+        await request()
+      } catch (error) {
+        options.signal.throwIfAborted()
+        if (error?.code !== 'WEIBO_UNAVAILABLE') throw error
+        options.onEvent?.({
+          event: 'detail_failed', uid, postId: post.id, detailPostId: current.id, detailType, resourceId, error,
+        })
+        return
       }
-    } catch (error) {
-      options.signal.throwIfAborted()
-      if (error?.code !== 'WEIBO_UNAVAILABLE') throw error
-      options.onEvent?.({ event: 'detail_failed', uid, postId: post.id, error })
+      // 下一项可能需要等待、重新登录或重启，先保存本条已经取得的部分。
+      if (!isComplete(post)) await options.savePartial?.(post)
+    }
+
+    // 网页详情一次返回两层富文本。保留列表里的图片、文章等元数据，只合并 ID 匹配的完整正文。
+    const quoted = post.retweeted_status
+    if (needsLongText(post) && needsLongText(quoted)) {
+      await load(post, 'show', post.bid, async () => {
+        const result = await this.api.show(uid, post.bid, options.signal)
+        if (result.idstr !== post.id || result.mblogid !== post.bid) return
+        for (const [target, source] of [[post, result], [quoted, result.retweeted_status]] as const) {
+          if (source?.idstr !== target.id || source.mblogid !== target.bid ||
+              !source.text?.trim() || isSummary(source.text) || source.text === target.text) continue
+          setFullText(target, source.text, source.text_raw)
+        }
+      })
+    }
+    // 单段长文，或详情页仍缺少的那一段，才使用单独的展开接口。
+    for (let current = post; current?.user; current = current.retweeted_status) {
+      if (needsLongText(current)) {
+        await load(current, 'longtext', current.bid, async () => {
+          const detail = await this.api.longText(uid, current.bid, options.signal)
+          const text = detail.isMarkdown ? await renderMarkdown(detail.longTextContent) : detail.longTextContent
+          setFullText(current, text, detail.longTextContent_raw)
+        })
+      }
+      if (needsArticle(current)) {
+        const id = articleId(current.page_info)
+        await load(current, 'article', id, async () => {
+          current.article = await this.api.article(id, options.signal)
+        })
+      }
     }
     return archiveRow(uid, post)
   }

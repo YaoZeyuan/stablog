@@ -100,16 +100,136 @@ test('task filter keeps recoverable failures and unfinished details under 需处
   assert.equal(group('complete'), 'complete')
 })
 
-test('daily rows distinguish a confirmed zero from a missing daily total and group repeated range errors', async () => {
+test('archive changes only pending cards by ID, retries failed reads and ignores stale pages', async () => {
   const { browser } = await loadForm()
+  const target = { uid: '123', stage: 'details', detailsCompleted: 0 }
+  const other = { uid: '456', stage: 'details', detailsCompleted: 0 }
+  browser.jobs = [{ id: 'example', status: 'running', config: {}, targets: [target, other] }]
+  new Script('currentJobs = jobs').runInContext(browser)
+  function card(id, missing) {
+    return {
+      dataset: { postId: id },
+      querySelector: () => missing > 0,
+      querySelectorAll: () => Array(missing),
+      getBoundingClientRect: () => ({ bottom: 200, height: 200 }),
+      replaceWith(next) { visible[visible.indexOf(this)] = next },
+    }
+  }
+  const visible = [card('1', 2), card('2', 1), card('3', 0)]
+  const original = visible.slice()
+  const fresh = [card('3', 0), card('2', 1), card('1', 1)]
+  const controller = new AbortController()
+  const page = {
+    uid: target.uid, progress: browser.detailProgress(target.uid), signal: controller.signal,
+    frame: {
+      isConnected: true, getBoundingClientRect: () => ({ top: 0 }),
+      contentDocument: {
+        querySelectorAll: () => visible,
+        createElement: () => ({ content: { querySelectorAll: () => fresh } }),
+      },
+    },
+  }
+  const calls = []
+  browser.fetch = async path => {
+    calls.push(path)
+    if (calls.length === 1) throw new Error('temporary local read failure')
+    return Response.json({ html: 'updated cards' })
+  }
+  other.detailsCompleted++
+  await browser.updateArchiveDetails(page)
+  assert.equal(calls.length, 0)
+  target.detailsCompleted++
+  await browser.updateArchiveDetails(page)
+  assert.equal(visible[0], original[0])
+  await browser.updateArchiveDetails(page)
+  assert.equal(visible[0], fresh[2])
+  assert.equal(visible[1], original[1])
+  assert.equal(visible[2], original[2])
+  await browser.updateArchiveDetails(page)
+  assert.deepEqual(calls, Array(2).fill('/api/archives/123/preview?ids=1%2C2'))
+
+  fresh[1] = card('2', 0)
+  target.detailsCompleted++
+  await browser.updateArchiveDetails(page)
+  assert.equal(visible[1], fresh[1])
+  const partial = visible[0]
+  fresh[2] = card('1', 0)
+  target.stage = 'complete'
+  const stale = browser.updateArchiveDetails(page)
+  controller.abort()
+  await stale
+  assert.equal(calls.at(-1), '/api/archives/123/preview?ids=1')
+  assert.equal(visible[0], partial)
+})
+
+function enableMarkup(browser) {
   function element() {
     return {
-      dataset: {}, children: [], setAttribute() {}, addEventListener() {},
+      dataset: {}, children: [], setAttribute() {},
+      addEventListener(event, handler) { this[event] = handler },
       append(...children) { this.children.push(...children) },
     }
   }
   browser.document.createElement = element
   browser.document.createDocumentFragment = element
+}
+
+test('task tables show list differences only after retrieval, keeping incomplete details separate', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const target = {
+    uid: '123', stage: 'complete', verifiedRanges: 6, plannedRanges: 6, pagesCommitted: 14,
+    reportedPosts: 101, receivedPosts: 99, addedPosts: 2, pendingRanges: 0,
+    longText: { completed: 3, total: 4, failed: 1 }, article: { completed: 2, total: 2, failed: 0 },
+  }
+  const [labels, values] = browser.progressTable(target, false).children.map(group => group.children[0].children)
+  assert.deepEqual(labels.map(cell => cell.textContent), ['时段完成', '列表页数', '接口报告', '实际取得', '差额', '新增', '长文完成', '文章完成'])
+  assert.deepEqual(values.map(cell => cell.textContent), ['6 / 6', '14', '101', '99', '2', '2', '3 / 4', '2 / 2'])
+  assert.equal(values[6].children[0].textContent, '失败 1')
+  const running = { ...target, stage: 'fetch', planning: true, rangeStart: '2024-01-01', rangeEnd: '2024-02-29' }
+  const planning = browser.jobProgress(running, { targets: [running], status: 'running', config: {} })
+  assert.match(planning.children[1].textContent, /正在规划日期范围/)
+  assert.equal(planning.children[0].children[1].children[0].children[4].textContent, '—')
+  assert.equal(browser.progressTable(target, true).children[0].children[0].children.length, 2)
+
+  const config = { ...browser.taskConfig(), verifyDaily: true }
+  const job = { id: 'example', status: 'complete', targets: [target], artifacts: [], config, pendingErrors: 1 }
+  let retry
+  browser.createBackup = async options => { retry = options }
+  const card = browser.jobItem(job)
+  assert.equal(card.dataset.group, 'issue')
+  card.children.at(-1).children.find(button => button.textContent === '只补抓详情').click()
+  assert.deepEqual({ ...retry }, { ...config, onlyRetry: true, verifyDaily: false, isSkipFetch: false })
+  assert.equal(config.onlyRetry, false)
+  const resolved = browser.jobItem({ ...job, pendingErrors: 0 })
+  assert.equal(resolved.dataset.group, 'complete')
+  assert.equal(resolved.children.at(-1).children.some(button => button.textContent === '只补抓详情'), false)
+})
+
+test('range rows nest probes above their children and distinguish limited results from errors', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const range = { startDate: '2024-02-01', endDate: '2024-02-29', pages: 1, totalPages: 3, expected: 45, observed: 20 }
+  const rows = browser.rangeEntries([
+    { ...range, id: 2, parentId: 1, kind: 'month', state: 'split' },
+    { ...range, id: 3, parentId: 2, kind: 'segment', state: 'limited', pages: 3, issue: '本时段有差额' },
+    { ...range, id: 1, parentId: null, kind: 'year', state: 'merged' },
+  ]).children
+  assert.deepEqual(rows.slice(0, 3).map(row => row.dataset.depth), ['0', '1', '2'])
+  assert.equal(rows[0].children[0].children[0].textContent, '年探测')
+  assert.equal(rows[1].children[1].textContent, '1')
+  assert.deepEqual(rows[2].children.slice(1).map(cell => cell.textContent), ['3 / 3', '45', '20', '有差额'])
+  assert.equal(rows[3].children[0].className, 'daily-difference')
+  const daily = browser.dailyEntries('123', [
+    { date: '2024-02-01', status: 'limited', localCount: 6, observed: 3, expected: 5 },
+    { date: '2024-02-02', status: 'grouped_limited', localCount: 6, observed: 3, expected: null },
+  ]).children
+  assert.deepEqual(daily.map(row => row.children.at(-1).textContent), ['单日有差额', '整段有差额'])
+})
+
+test('daily rows distinguish a confirmed zero from a missing daily total and group repeated range errors', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
   const day = { localCount: 5, observed: 0, expected: null }
   const issue = '时段总数发生变化'
   const rows = browser.dailyEntries('123', [

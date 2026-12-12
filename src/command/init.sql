@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS total_mblog (
 
 CREATE INDEX IF NOT EXISTS archive_by_author_date ON total_mblog(author_uid, post_publish_at, id);
 
+CREATE INDEX IF NOT EXISTS archived_quote ON total_mblog(json_extract(raw_json, '$.retweeted_status.id'))
+  WHERE is_retweet = 1 AND json_extract(raw_json, '$.retweeted_status.longTextLoaded') = 1;
+
 CREATE TABLE IF NOT EXISTS pending_detail (
   post_id TEXT PRIMARY KEY REFERENCES total_mblog(id) ON DELETE CASCADE
 );
@@ -51,6 +54,7 @@ CREATE TABLE IF NOT EXISTS backup_range (
   state TEXT NOT NULL DEFAULT 'pending',
   next_page INTEGER NOT NULL DEFAULT 1,
   expected INTEGER,
+  observed INTEGER NOT NULL DEFAULT 0,
   issue TEXT NOT NULL DEFAULT '',
   FOREIGN KEY (job_id, uid) REFERENCES backup_target(job_id, uid) ON DELETE CASCADE,
   UNIQUE (job_id, uid, start_date, end_date)
@@ -84,4 +88,30 @@ CREATE TABLE IF NOT EXISTS backup_artifact (
   archive_path TEXT NOT NULL,
   PRIMARY KEY (job_id, id)
 );
+
+-- A repost and its quoted post can each require both kinds of detail.
+CREATE TABLE IF NOT EXISTS backup_detail (
+  job_id TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  post_id TEXT NOT NULL,
+  depth INTEGER NOT NULL,
+  long_text TEXT CHECK (long_text IN ('pending', 'completed', 'failed')),
+  article TEXT CHECK (article IN ('pending', 'completed', 'failed')),
+  PRIMARY KEY (job_id, uid, post_id, depth),
+  FOREIGN KEY (job_id, uid) REFERENCES backup_target(job_id, uid) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS backup_detail_progress (
+  job_id TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  long_text_total INTEGER NOT NULL DEFAULT 0,
+  long_text_completed INTEGER NOT NULL DEFAULT 0,
+  long_text_failed INTEGER NOT NULL DEFAULT 0,
+  article_total INTEGER NOT NULL DEFAULT 0,
+  article_completed INTEGER NOT NULL DEFAULT 0,
+  article_failed INTEGER NOT NULL DEFAULT 0,
+  pending_posts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id, uid),
+  FOREIGN KEY (job_id, uid) REFERENCES backup_target(job_id, uid) ON DELETE CASCADE
+) WITHOUT ROWID;
 

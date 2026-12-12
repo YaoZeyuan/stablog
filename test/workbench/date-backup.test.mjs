@@ -4,11 +4,23 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { inflateRawSync } from 'node:zlib'
 import Database from 'better-sqlite3'
 import { startWorkbench } from '../../dist/workbench/server.js'
 
 function fixture(name) {
   return JSON.parse(readFileSync(new URL(`../fixtures/weibo/${name}.redacted.json`, import.meta.url), 'utf8'))
+}
+
+function readZipPage(zip, name) {
+  const entry = zip.lastIndexOf(name) - 46
+  assert.ok(entry >= 0, `Missing ZIP page ${name}`)
+  assert.equal(zip.readUInt32LE(entry), 0x02014b50)
+  const method = zip.readUInt16LE(entry + 10)
+  const header = zip.readUInt32LE(entry + 42)
+  const start = header + 30 + zip.readUInt16LE(header + 26) + zip.readUInt16LE(header + 28)
+  const data = zip.subarray(start, start + zip.readUInt32LE(entry + 20))
+  return (method === 8 ? inflateRawSync(data) : data).toString('utf8')
 }
 
 test('daily workbench backups reconcile changed IDs, preview saved posts and serve a ZIP', async t => {
@@ -21,6 +33,19 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   const uid = profile.data.user.idstr
   const search = fixture('search-profile')
   const original = search.data.list[0]
+  const quoted = original.retweeted_status
+  const expand = ' ...<span class="expand">展开</span>'
+  original.isLongText = true
+  original.text = '转发摘要' + expand
+  quoted.isLongText = true
+  quoted.text = '原文摘要' + expand
+  const fullTexts = new Map([
+    [original.mblogid, '<p>转发者的完整评论</p>'],
+    [quoted.mblogid, '<p>被转发微博的完整正文</p>'],
+  ])
+  const requestedTexts = []
+  let pendingHtml
+  let articleAttempts = 0
   const queries = []
   let failPageTwo = false
   const badBody = '{"ok":1,"data":{"total":51,"list":"非数组，原始响应 9000000001"}}'
@@ -36,8 +61,23 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
           queries.push(url.searchParams)
           if (failPageTwo && url.searchParams.get('page') === '2') return new Response(badBody)
           return Response.json(search)
-        case '/ajax/statuses/longtext': return Response.json(fixture('longtext-plain'))
-        case '/article/m/aj/detail': return Response.json(fixture('article-current'))
+        case '/ajax/statuses/show': {
+          // Capture the actual preview while both summaries are committed and
+          // the first long-text response is still in flight.
+          if (!requestedTexts.length) pendingHtml = (await (await api(`/api/archives/${uid}/preview`)).json()).html
+          const bid = url.searchParams.get('id')
+          requestedTexts.push(bid)
+          assert.deepEqual(Object.fromEntries(url.searchParams), { id: original.mblogid, locale: 'zh-CN', isGetLongText: 'true' })
+          return Response.json({
+            ok: 1, idstr: original.idstr, mblogid: bid, text: fullTexts.get(bid), text_raw: '转发者的完整评论',
+            retweeted_status: {
+              idstr: quoted.idstr, mblogid: quoted.mblogid, text: fullTexts.get(quoted.mblogid), text_raw: '被转发微博的完整正文',
+            },
+          })
+        }
+        case '/article/m/aj/detail':
+          if (++articleAttempts === 1) return Response.json({ ok: 0, msg: '访问频繁' })
+          return Response.json(fixture('article-current'))
         default: assert.fail(`Unexpected API request to ${url.pathname}`)
       }
     },
@@ -70,6 +110,15 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
     for (let attempt = 0; attempt < 200; attempt++) {
       const { jobs } = await (await api('/api/state')).json()
       const job = jobs.find(candidate => candidate.id === id)
+      if (job.status === 'waiting_network' && articleAttempts === 1) {
+        assert.deepEqual(job.targets[0].longText, { total: 2, completed: 2, failed: 0 })
+        assert.deepEqual(job.targets[0].article, { total: 1, completed: 0, failed: 0 })
+        const preview = (await (await api('/api/archives/' + uid + '/preview')).json()).html
+        assert.match(preview, /被转发微博的完整正文/)
+        assert.doesNotMatch(preview, /全文待补全/)
+        await api('/api/jobs/' + id + '/resume', { method: 'POST' })
+        continue
+      }
       if (job.status === 'queued' || job.status === 'running') {
         await delay(50)
         continue
@@ -84,23 +133,43 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
 
   const first = await backupDay()
   assert.equal(first.targets[0].addedPosts, 1)
+  assert.deepEqual(requestedTexts, [original.mblogid])
+  assert.equal(articleAttempts, 2)
+  assert.deepEqual(first.targets[0].longText, { total: 2, completed: 2, failed: 0 })
+  assert.deepEqual(first.targets[0].article, { total: 1, completed: 1, failed: 0 })
+  assert.match(pendingHtml, /转发摘要/)
+  assert.match(pendingHtml, /原文摘要/)
+  assert.equal(pendingHtml.match(/全文待补全/g)?.length, 2)
+  assert.doesNotMatch(pendingHtml, /<span\b[^>]*class="expand"/)
   const stored = database.prepare('SELECT * FROM total_mblog WHERE id = ?').get(original.idstr)
   assert.equal(stored.author_uid, uid)
   assert.equal(stored.post_publish_at, Date.parse('2017-02-01T12:34:56+08:00') / 1000)
-  assert.equal(JSON.parse(stored.raw_json).retweeted_status.article.title, 'Fixture article')
+  const post = JSON.parse(stored.raw_json)
+  assert.equal(post.text, fullTexts.get(original.mblogid))
+  assert.equal(post.raw_text, '转发者的完整评论')
+  assert.equal(post.retweeted_status.text_raw, '被转发微博的完整正文')
+  assert.equal(post.retweeted_status.text, fullTexts.get(quoted.mblogid))
+  assert.equal(post.retweeted_status.article.title, 'Fixture article')
+  assert.equal(database.prepare('SELECT count(*) FROM pending_detail').pluck().get(), 0)
+  const preview = '/api/archives/' + uid + '/preview?ids=' + original.idstr
+  assert.match((await (await api(preview)).json()).html, /被转发微博的完整正文/)
+  assert.equal((await (await api(preview.replace(uid, '42'))).json()).html, '')
+  assert.equal((await api(preview + ',oops')).status, 400)
+  assert.equal((await api(preview + (',' + original.idstr).repeat(20))).status, 400)
 
   // Same total, different visible ID. A third run must also be idempotent.
   const id = '9012345678901234567'
   search.data.list = [{
-    ...original, id, idstr: id, mid: id, mblogid: 'EtFixture02', text: '新增的微博', retweeted_status: null,
+    ...original, id, idstr: id, mid: id, mblogid: 'EtFixture02', text: '新增的微博', isLongText: false, retweeted_status: null,
   }]
   assert.equal((await backupDay()).targets[0].addedPosts, 1)
   const last = await backupDay()
   assert.equal(last.targets[0].addedPosts, 0)
   const daily = (id, month) => api(`/api/jobs/${id}/daily/${uid}?month=${month}`)
-  assert.deepEqual(await (await daily(last.id, '2017-02')).json(), {
-    days: [{ date, expected: 1, observed: 1, localCount: 2, status: 'verified' }],
-  })
+  const reportDay = await (await daily(last.id, '2017-02')).json()
+  assert.deepEqual(reportDay.days, [{ date, expected: 1, observed: 1, localCount: 2, status: 'verified' }])
+  assert.equal(reportDay.ranges[0].pages, 1)
+  assert.equal(reportDay.ranges[0].observed, 1)
   assert.equal((await daily(last.id, '2017-13')).status, 400)
   assert.equal(queries.length, 3)
   for (const params of queries) {
@@ -112,7 +181,6 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   assert.deepEqual(database.prepare('SELECT id FROM total_mblog ORDER BY id').pluck().all(), [original.idstr, id])
   const { total, html } = await (await api(`/api/archives/${uid}/preview`)).json()
   assert.equal(total, 2)
-  assert.match(html, /fixture long text/)
   assert.match(html, /Fixture article body/)
   assert.match(html, /新增的微博/)
 
@@ -124,7 +192,12 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   assert.equal(download.headers.get('content-type'), 'application/zip')
   const zip = Buffer.from(await download.arrayBuffer())
   assert.equal(zip.readUInt32LE(0), 0x04034b50)
-  assert.ok(zip.includes(Buffer.from(`html/${date}.html`)))
+  const exported = readZipPage(zip, `html/${date}.html`)
+  for (const page of [html, exported]) {
+    assert.match(page, /转发者的完整评论/)
+    assert.match(page, /被转发微博的完整正文/)
+    assert.doesNotMatch(page, /全文待补全|转发摘要|原文摘要|<span\b[^>]*class="expand"/)
+  }
   assert.ok(zip.includes(Buffer.from('html/index.html')))
 
   // Interrupt a second page before developer mode is enabled. Troubleshooting
@@ -184,9 +257,9 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   const resumed = (await logs()).text.trim().split('\n').map(line => JSON.parse(line))
   const lastResponse = resumed.findLast(row => row.event === 'response')
   assert.equal(readFileSync(join(log.folder, lastResponse.responseFile), 'utf8'), JSON.stringify(search))
-  assert.deepEqual(await (await daily(interrupted, '2017-02')).json(), {
-    days: [{ date, expected: 51, observed: 51, localCount: 52, status: 'verified' }],
-  })
+  assert.deepEqual((await (await daily(interrupted, '2017-02')).json()).days, [
+    { date, expected: 51, observed: 51, localCount: 52, status: 'verified' },
+  ])
   await changeMode(false)
   assert.equal((await logs()).developer, false)
 })

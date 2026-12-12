@@ -38,7 +38,7 @@ test('desktop requests use the chosen interval and normalize profiles, IDs, pict
   const { total, posts } = await client.fetchWorkbenchPage(uid, page, options)
   assert.equal(calls[1].pathname, '/ajax/statuses/searchProfile')
   assert.deepEqual(Object.fromEntries(calls[1].searchParams), {
-    uid, starttime: String(page.startAt), endtime: String(page.endAt), page: '1',
+    uid, starttime: String(page.startAt), endtime: String(page.endAt), page: '1', count: '50',
     hasori: '1', hasret: '1', hastext: '1', haspic: '1', hasvideo: '1', hasmusic: '1',
   })
   assert.equal(total, 1)
@@ -66,7 +66,6 @@ test('invalid or inconsistent search results cannot become an empty date', async
   const search = fixture('search-profile')
   const invalid = [
     { ok: 0, data: { list: [], total: 0 } },
-    { ok: 1, data: { list: [], total: 1 } },
     { ok: 1, data: { list: [], total: '9007199254740992' } },
     { ok: 1, data: { ...search.data, total: 0 } },
     { ok: 1, data: { list: [{ ...search.data.list[0], created_at: 'Fri Feb 31 12:34:56 +0800 2017' }], total: 1 } },
@@ -78,6 +77,7 @@ test('invalid or inconsistent search results cannot become an empty date', async
   const empty = new FetchCustomer(async () => Response.json({ ok: 1, data: { list: [], total: '0' } }))
   assert.deepEqual(await empty.fetchWorkbenchPage(uid, page, options), { total: 0, posts: [] })
   const changed = new FetchCustomer(async () => Response.json({ ok: 1, data: { list: [], total: '49' } }))
+  assert.deepEqual(await changed.fetchWorkbenchPage(uid, page, options), { total: 49, posts: [] })
   assert.deepEqual(await changed.fetchWorkbenchPage(uid, { ...page, page: 2 }, options), { total: 49, posts: [] })
   const mismatch = new FetchCustomer(async () => Response.json(fixture('profile-info')))
   await assert.rejects(mismatch.fetchWorkbenchUser('321', options), { code: 'WEIBO_UNAVAILABLE' })
@@ -169,6 +169,123 @@ test('partial detail retries retain completed long text and only refetch the mis
   assert.equal(calls.length, 3)
   assert.equal(calls[2].pathname, '/article/aj/articleshow')
   assert.equal(calls[2].searchParams.get('cid'), '1001604080000000000001')
+})
+
+test('a failed long text does not block either article or the other side of a repost', async () => {
+  for (const failedBid of ['outer', 'inner']) {
+    const calls = []
+    const failures = []
+    let retrying = false
+    const client = new FetchCustomer(async url => {
+      const id = url.searchParams.get('id')
+      if (url.pathname.endsWith('/show')) {
+        calls.push('show')
+        const detail = (bid, idstr) => ({
+          mblogid: bid, idstr,
+          text: bid === failedBid ? '摘要 ...<span class="expand">展开</span>' : '<p>fixture long text</p>',
+        })
+        return Response.json({ ok: 1, ...detail('outer', '123'), retweeted_status: detail('inner', '456') })
+      }
+      calls.push(id)
+      if (id === failedBid && !retrying) return Response.json({ ok: 0 })
+      return Response.json(fixture(url.pathname.endsWith('/longtext') ? 'longtext-plain' : 'article-current'))
+    })
+    const post = {
+      id: '123', bid: 'outer', user: { id: uid }, isLongText: true, text: '转发摘要',
+      page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+      retweeted_status: {
+        id: '456', bid: 'inner', user: { id: '4567' }, isLongText: true, text: '原文摘要',
+        page_info: { type: 'article', object_id: '1022:2309404080000000000002' },
+      },
+    }
+    const first = await client.fetchDetail(uid, post, { ...options, onEvent: event => failures.push(event) })
+    assert.equal(first.complete, false)
+    const saved = JSON.parse(first.raw_json)
+    assert.equal(saved.article.title, 'Fixture article')
+    assert.equal(saved.retweeted_status.article.title, 'Fixture article')
+    assert.equal(saved.text, failedBid === 'outer' ? '转发摘要' : '<p>fixture long text</p>')
+    assert.equal(saved.retweeted_status.text, failedBid === 'inner' ? '原文摘要' : '<p>fixture long text</p>')
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].event, 'detail_failed')
+    assert.equal(failures[0].postId, post.id)
+    assert.equal(failures[0].detailPostId, failedBid === 'outer' ? '123' : '456')
+    assert.equal(failures[0].detailType, 'longtext')
+    assert.equal(failures[0].resourceId, failedBid)
+    assert.equal(failures[0].error.code, 'WEIBO_UNAVAILABLE')
+    assert.deepEqual(calls, ['show', ...(failedBid === 'outer' ? ['outer'] : []), '2309404080000000000001',
+      ...(failedBid === 'inner' ? ['inner'] : []), '2309404080000000000002'])
+    calls.length = 0
+    retrying = true
+    const repaired = await client.fetchDetail(uid, saved, options)
+    assert.equal(repaired.complete, true)
+    assert.deepEqual(calls, [failedBid])
+  }
+})
+
+test('article responses accept string success codes but reject other codes', async () => {
+  for (const code of ['100000', '100001']) {
+    const client = new FetchCustomer(async () => Response.json({ ...fixture('article-current'), code }))
+    const post = { id: '1', user: { id: uid }, text: '文章', page_info: { type: 'article', object_id: '1022:2309404080000000000001' } }
+    const row = await client.fetchDetail(uid, post, options)
+    assert.equal(row.complete, code === '100000')
+    assert.equal(row.is_article, Number(code === '100000'))
+  }
+})
+
+test('after an article failure a nested rate limit still interrupts the backup', async () => {
+  const calls = []
+  const events = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.pathname)
+    return Response.json(calls.length === 1 ? { ok: 0 } : { ok: 0, msg: '访问频繁' })
+  })
+  const post = {
+    id: '123', user: { id: uid }, text: '分享文章',
+    page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+    retweeted_status: { id: '456', bid: 'original', user: { id: '4567' }, isLongText: true, text: '原文摘要' },
+  }
+  await assert.rejects(client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) }),
+    { code: 'WEIBO_RATE_LIMITED' })
+  assert.deepEqual(calls, ['/article/m/aj/detail', '/ajax/statuses/longtext'])
+  assert.equal(events.length, 1)
+  assert.equal(events[0].detailType, 'article')
+  assert.equal(events[0].resourceId, '2309404080000000000001')
+})
+
+test('only the structured expand control requests a missing long text, including incorrect flags', async () => {
+  const text = '内容 ...<span class="expand">展开</span>'
+  const post = { id: '1', bid: 'One', user: { id: uid }, text, isLongText: false, longTextLoaded: true }
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json({ ok: 1, data: { longTextContent: calls.length === 1 ? text : '正文中写着展开' } })
+  })
+  assert.equal((await client.fetchDetail(uid, post, options)).complete, false)
+  assert.equal((await client.fetchDetail(uid, post, options)).complete, true)
+  assert.equal(post.text, '正文中写着展开')
+  await client.fetchDetail(uid, { ...post, text: '接下来展开', longTextLoaded: false }, options)
+  assert.deepEqual(calls, ['One', 'One'])
+})
+
+test('unrelated quoted ID in show falls back to the exact missing long text only', async () => {
+  const post = {
+    id: '100', bid: 'Outer', user: { id: uid }, text: '摘要', isLongText: true,
+    retweeted_status: { id: '101', bid: 'Inner', user: { id: '2' }, text: '原文摘要', isLongText: true },
+  }
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.pathname + ':' + url.searchParams.get('id'))
+    if (calls.length === 1) return Response.json({
+      ok: 1, idstr: post.id, mblogid: post.bid, text: '转发全文',
+      retweeted_status: { idstr: '102', mblogid: 'Inner', text: '别的微博' },
+    })
+    return Response.json(fixture('longtext-plain'))
+  })
+  const result = await client.fetchDetail(uid, post, options)
+  assert.equal(result.complete, true)
+  assert.equal(post.text, '转发全文')
+  assert.equal(post.retweeted_status.text, '<p>fixture long text</p>')
+  assert.deepEqual(calls, ['/ajax/statuses/show:Outer', '/ajax/statuses/longtext:Inner'])
 })
 
 test('login expiry, rate limits and cancellation interrupt detail requests', async () => {

@@ -25,9 +25,11 @@ export type TypeMblog = {
   created_timestamp_at: number
   user: TypeWeiboUserInfo | null
   text: string
+  text_raw?: string
   raw_text?: string
   state?: number
   isLongText?: boolean
+  edit_count?: number
   longTextLoaded?: boolean
   reposts_count?: number
   comments_count?: number

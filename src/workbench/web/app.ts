@@ -1,6 +1,7 @@
 type View = 'jobs' | 'archives' | 'logs'
 type Auth = { state: string; uid?: string; message?: string }
 type Artifact = { id: string; filename: string }
+type DetailCounts = { total: number; completed: number; failed: number }
 type Target = {
   uid: string
   screenName?: string
@@ -9,33 +10,61 @@ type Target = {
   rangeEnd?: string
   nextPage?: number
   endPage?: number
+  pagesCommitted: number
+  planning: boolean
+  plannedRanges: number
+  reportedPosts: number
+  receivedPosts: number
   verifiedRanges: number
   pendingRanges: number
   verifiedPosts: number
   addedPosts: number
   detailsCompleted: number
+  longText: DetailCounts
+  article: DetailCounts
 }
 type Job = {
   id: string
   createdAt: number
   status: string
   phase: 'fetch' | 'html'
-  config: { fetchStartDate: string; fetchEndDate: string; isSkipFetch: boolean; onlyRetry: boolean; verifyDaily: boolean }
+  config: ReturnType<typeof taskConfig>
   pendingErrors: number
   error?: string
   targets: Target[]
   artifacts: Artifact[]
 }
-type State = { auth: Auth; jobs: Job[] }
+type State = { auth: Auth; jobs: Job[]; requestIntervalMs: number }
 type ArchiveUser = { id?: string | number; idstr?: string; uid?: string; screen_name?: string }
 type ArchivePage = { html: string; total: number }
+type OpenArchive = {
+  uid: string
+  frame: HTMLIFrameElement
+  signal: AbortSignal
+  progress: string
+  updating: boolean
+  resize(): void
+}
 type DailyCount = {
   date: string
   localCount: number
   observed: number
   expected: number | null
-  status: 'verified' | 'mismatch' | 'pending' | 'grouped'
+  status: 'verified' | 'mismatch' | 'pending' | 'grouped' | 'limited' | 'grouped_limited'
   issue?: string
+}
+type RangeProgress = {
+  id: number
+  parentId: number | null
+  kind: 'year' | 'month' | 'segment' | 'day'
+  startDate: string
+  endDate: string
+  state: 'pending' | 'verified' | 'limited' | 'mismatch' | 'split' | 'merged'
+  pages: number
+  totalPages: number | null
+  expected: number | null
+  observed: number
+  issue: string
 }
 
 const authLabels: Record<string, string> = {
@@ -94,6 +123,8 @@ const dailyMonth = element<HTMLSelectElement>('daily-month')
 const dailyPrev = element<HTMLButtonElement>('daily-prev')
 const dailyNext = element<HTMLButtonElement>('daily-next')
 const dailyRows = element('daily-rows')
+const dailyRanges = element<HTMLDetailsElement>('daily-ranges')
+const rangeRows = element('range-rows')
 const dailyMessage = element('daily-message')
 let dailyTarget: { jobId: string; uid: string }
 let dailyRequest: AbortController | undefined
@@ -114,6 +145,7 @@ let previousAuthMessage = ''
 let authState = 'unknown'
 let archiveRequest: AbortController | undefined
 let archiveResizeObserver: ResizeObserver | undefined
+let openArchive: OpenArchive | undefined
 let statePending = false
 
 function showNotice(text: string, error = false) {
@@ -238,7 +270,59 @@ function fillDay(uid: string, date: string) {
   fetchStart.focus({ preventScroll: true })
 }
 
-const dailyLabels = { verified: '单日通过', mismatch: '待核对', pending: '待查询', grouped: '整段通过' }
+const dailyLabels = {
+  verified: '单日通过', mismatch: '待核对', pending: '待查询', grouped: '整段通过',
+  limited: '单日有差额', grouped_limited: '整段有差额',
+}
+const rangeLabels = {
+  pending: '未完成', verified: '通过', limited: '有差额', mismatch: '待核对', split: '细分中', merged: '分段完成',
+}
+const rangeKinds = { year: '年', month: '月', segment: '分段', day: '单日' }
+
+function isProbe(range: RangeProgress) {
+  return range.state === 'split' || range.state === 'merged'
+}
+
+function issueRow(issue: string, mismatch: boolean) {
+  const row = node('tr')
+  const message = node('td', issue, mismatch ? 'daily-issue' : 'daily-difference')
+  message.colSpan = 5
+  row.append(message)
+  return row
+}
+
+function rangeEntries(ranges: RangeProgress[]) {
+  const entries = document.createDocumentFragment()
+  const children = new Map<number | null, RangeProgress[]>()
+  const ids = new Set(ranges.map(range => range.id))
+  for (const range of ranges) {
+    const parent = ids.has(range.parentId) ? range.parentId : null
+    const group = children.get(parent) ?? []
+    group.push(range)
+    children.set(parent, group)
+  }
+  function appendChildren(parentId: number | null, depth: number) {
+    for (const range of children.get(parentId) ?? []) {
+      const row = node('tr')
+      row.dataset.status = range.state
+      row.dataset.depth = String(depth)
+      const probe = isProbe(range)
+      const span = node('th')
+      span.scope = 'row'
+      const kind = range.startDate === range.endDate ? '单日' : rangeKinds[range.kind]
+      span.append(node('strong', kind + (probe ? '探测' : '')),
+        node('span', dateRange(range.startDate, range.endDate)))
+      const pages = !probe && range.totalPages ? `${range.pages} / ${range.totalPages}` : String(range.pages)
+      row.append(span, node('td', pages), node('td', String(range.expected ?? '—')),
+        node('td', String(range.observed)), node('td', rangeLabels[range.state]))
+      entries.append(row)
+      if (range.issue && !probe && range.startDate !== range.endDate) entries.append(issueRow(range.issue, range.state === 'mismatch'))
+      appendChildren(range.id, depth + 1)
+    }
+  }
+  appendChildren(null, 0)
+  return entries
+}
 
 function dailyEntries(uid: string, days: DailyCount[]) {
   const entries = document.createDocumentFragment()
@@ -256,12 +340,8 @@ function dailyEntries(uid: string, days: DailyCount[]) {
     row.append(date, node('td', String(day.localCount)), node('td', String(day.observed)),
       node('td', String(day.expected ?? '—')), node('td', status))
     entries.append(row)
-    if (day.issue && day.issue !== days[index - 1]?.issue) {
-      const explanation = node('tr')
-      const message = node('td', day.issue, 'daily-issue')
-      message.colSpan = 5
-      explanation.append(message)
-      entries.append(explanation)
+    if (day.issue && day.status !== 'grouped_limited' && day.issue !== days[index - 1]?.issue) {
+      entries.append(issueRow(day.issue, day.status === 'mismatch'))
     }
   }
   return entries
@@ -277,10 +357,16 @@ async function loadDaily() {
   dailyMessage.hidden = false
   dailyMessage.textContent = '正在读取明细…'
   dailyRows.replaceChildren()
+  dailyRanges.hidden = true
+  rangeRows.replaceChildren()
   const path = `/api/jobs/${encodeURIComponent(jobId)}/daily/${encodeURIComponent(uid)}?month=${dailyMonth.value}`
   try {
-    const { days } = await read<{ days: DailyCount[] }>(path, current.signal)
+    const { days, ranges = [] } = await read<{ days: DailyCount[]; ranges: RangeProgress[] }>(path, current.signal)
     if (current.signal.aborted) return
+    dailyRanges.hidden = !ranges.length
+    const probes = ranges.filter(isProbe).length
+    element('range-count').textContent = `${ranges.length - probes} 段` + (probes ? ` · ${probes} 次探测` : '')
+    rangeRows.replaceChildren(rangeEntries(ranges))
     dailyRows.replaceChildren(dailyEntries(uid, days))
     dailyMessage.hidden = days.length > 0
     if (!days.length) dailyMessage.textContent = '本月没有抓取日期。'
@@ -303,6 +389,7 @@ function openDaily(job: Job, target: Target) {
   }
   dailyMonth.replaceChildren(...choices)
   dailyMonth.value = (target.rangeEnd || fetchEndDate).slice(0, 7)
+  dailyRanges.open = false
   dailyDialog.showModal()
   void loadDaily()
 }
@@ -315,49 +402,92 @@ dailyDialog.addEventListener('close', () => {
   if (!dailyDialog.open) dailyRequest?.abort()
 })
 
+function dailyButton(job: Job, target: Target) {
+  const button = node('button', '每日明细', 'text-action')
+  button.type = 'button'
+  button.setAttribute('aria-label', `${targetLabel(target)} 的每日明细`)
+  button.addEventListener('click', () => openDaily(job, target))
+  return button
+}
+
+function progressTable(target: Target, onlyRetry: boolean) {
+  const table = node('table', undefined, onlyRetry ? 'progress-table retry-only' : 'progress-table')
+  table.setAttribute('aria-label', `${targetLabel(target)} 的任务进度`)
+  const headings = node('tr')
+  const values = node('tr')
+  function column(label: string, value: string | number, hint: string) {
+    const heading = node('th', label)
+    heading.scope = 'col'
+    heading.title = hint
+    headings.append(heading)
+    const cell = node('td', String(value))
+    cell.dataset.label = label
+    cell.title = hint
+    values.append(cell)
+    return cell
+  }
+
+  if (!onlyRetry) {
+    const ready = target.pagesCommitted > 0
+    const finished = ready && (target.stage === 'complete' || target.stage === 'details')
+    const gap = target.reportedPosts - target.receivedPosts
+    const ranges = target.plannedRanges ? `${target.verifiedRanges} / ${target.plannedRanges}` : '—'
+    column('时段完成', ranges, '已完成时段 / 已规划时段，按细分后的范围统计')
+    column('列表页数', target.pagesCommitted, '成功读取的列表页数，含日期范围探测')
+    column('接口报告', ready ? target.reportedPosts : '—', '微博接口返回的各时段总数之和，不重复计算上级探测时段')
+    column('实际取得', ready ? target.receivedPosts : '—', '本次任务按微博 ID 去重，包含已有备份，已拆分的探测时段不计入')
+    const delta = column('差额', finished ? gap : '—', '列表抓取结束后，按接口报告数减去实际取得数计算')
+    if (finished && gap) delta.className = 'count-difference'
+    column('新增', target.addedPosts, '本次新写入本地档案的微博条数')
+  }
+  function detail(label: string, counts: DetailCounts) {
+    const value = counts?.total ? `${counts.completed} / ${counts.total}` : '—'
+    const cell = column(label, value, '已完成数（含复用） / 需要补全的总数')
+    if (counts?.failed) cell.append(node('small', `失败 ${counts.failed}`))
+  }
+  detail('长文完成', target.longText)
+  detail('文章完成', target.article)
+  const head = node('thead')
+  const body = node('tbody')
+  head.append(headings)
+  body.append(values)
+  table.append(head, body)
+  return table
+}
+
 function jobProgress(target: Target, job: Job) {
   const item = node('li')
-  const label = targetLabel(target)
-  const details = job.targets.length > 1 ? [label] : []
-  if (target.stage === 'pending') details.push('等待抓取')
-  if (target.verifiedPosts) details.push(`已核对 ${target.verifiedPosts} 条微博`)
-  else if (target.verifiedRanges && !job.config.onlyRetry) {
-    const empty = target.stage === 'complete' && !target.pendingRanges
-    details.push(empty ? '已核对，所选时段未查到微博' : `已核对 ${target.verifiedRanges} 个时段`)
+  const { onlyRetry } = job.config
+  if (job.targets.length > 1) {
+    const account = node('div', undefined, 'target-heading')
+    account.append(node('strong', targetLabel(target)))
+    if (!onlyRetry) account.append(dailyButton(job, target))
+    item.append(account)
   }
-  if (target.addedPosts || (target.stage === 'complete' && target.verifiedPosts)) {
-    details.push(`新增 ${target.addedPosts} 条`)
+  item.append(progressTable(target, onlyRetry))
+  if (target.stage === 'pending') item.append(node('p', '等待抓取'))
+  if (target.stage === 'fetch' && target.rangeStart && target.rangeEnd) {
+    const range = dateRange(target.rangeStart, target.rangeEnd)
+    const label = target.planning ? (job.status === 'running' ? '正在规划日期范围' : '日期范围规划') : '当前时段'
+    const page = !target.planning && target.endPage > 1 ? ` · 第 ${target.nextPage} / ${target.endPage} 页` : ''
+    item.append(node('p', `${label} ${range}${page}`))
+    if (page) {
+      const progress = node('progress')
+      progress.setAttribute('aria-label', `${targetLabel(target)} 的时段抓取进度`)
+      progress.max = target.endPage
+      progress.value = target.nextPage - 1
+      item.append(progress)
+    }
   }
-  if (target.pendingRanges) details.push(`${target.pendingRanges} 个时段待核对`)
-  if (target.detailsCompleted) details.push(`已补全 ${target.detailsCompleted} 条详情`)
-  if (target.stage === 'details' && job.status === 'running') details.push('正在补全长文和文章')
-  if (job.config.onlyRetry && target.stage === 'complete' && !target.detailsCompleted && !job.pendingErrors) {
-    details.push('所选时段没有待补全的详情')
-  }
-  const subset = target.rangeStart !== job.config.fetchStartDate || target.rangeEnd !== job.config.fetchEndDate
-  if (subset && target.rangeStart && target.rangeEnd && target.stage === 'fetch') {
-    details.push(`当前 ${dateRange(target.rangeStart, target.rangeEnd)}`)
-  }
-  const showPage = target.stage === 'fetch' && job.status !== 'needs_rescan' && target.endPage > 1
-  if (showPage) details.push(`第 ${target.nextPage} / ${target.endPage} 页`)
-  if (details.length) {
-    const summary = node('div', undefined, 'target-info')
-    for (const text of details) summary.append(node('span', text))
-    item.append(summary)
-  }
-  if (!job.config.onlyRetry) {
-    const button = node('button', '每日明细', 'secondary')
-    button.type = 'button'
-    button.setAttribute('aria-label', `${label} 的每日明细`)
-    button.addEventListener('click', () => openDaily(job, target))
-    item.append(button)
-  }
-  if (showPage) {
-    const progress = node('progress')
-    progress.setAttribute('aria-label', `${label} 的抓取位置`)
-    progress.max = target.endPage
-    progress.value = Math.min(target.endPage, target.nextPage - 1)
-    item.append(progress)
+  if (target.stage === 'details' && job.status === 'running') item.append(node('p', '正在补全长文和文章'))
+  if (target.pendingRanges) item.append(node('p', `${target.pendingRanges} 个时段待核对`, 'target-issue'))
+  if (target.stage === 'complete' && !target.pendingRanges) {
+    if (onlyRetry) {
+      if (target.detailsCompleted) item.append(node('p', `本次补全了 ${target.detailsCompleted} 条微博的详情`))
+      else if (!job.pendingErrors) item.append(node('p', '所选时段没有待补全的详情'))
+    } else if (target.reportedPosts > target.receivedPosts) {
+      item.append(node('p', `实际取得比接口报告少 ${target.reportedPosts - target.receivedPosts} 条，可能与微博的可见范围有关。`, 'count-difference'))
+    } else if (!target.receivedPosts) item.append(node('p', '所选时段未查到微博'))
   }
   return item
 }
@@ -393,14 +523,24 @@ function jobItem(job: Job) {
   if (!isSkipFetch) {
     const progressList = node('ul', undefined, 'job-targets')
     progressList.append(...job.targets.map(target => jobProgress(target, job)))
-    if (job.pendingErrors) progressList.append(node('li', `还有 ${job.pendingErrors} 条详情待补全`))
     item.append(progressList)
+    if (job.pendingErrors) {
+      const warning = job.status === 'complete' ? 'target-issue' : 'job-range'
+      item.append(node('p', `还有 ${job.pendingErrors} 条微博的详情待补全`, warning))
+    } else if (job.status === 'complete' && job.targets.some(target => target.longText?.failed || target.article?.failed)) {
+      item.append(node('p', '当时未取得的详情已在后续任务中补全。要更新电子书，可用本地档案重新导出。', 'job-range'))
+    }
   }
   if (job.status === 'complete' && !job.artifacts.length) {
     item.append(node('p', '本地档案中没有符合导出条件的微博，未生成 ZIP。', 'job-range'))
   }
   if (job.error) item.append(node('p', job.error, 'job-error'))
   const actions = node('div', undefined, 'job-actions')
+  if (!isSkipFetch && !onlyRetry && job.targets.length === 1) actions.append(dailyButton(job, first))
+  if (job.pendingErrors && !isSkipFetch && ['complete', 'needs_rescan'].includes(job.status)) {
+    actions.append(action('只补抓详情', () =>
+      createBackup({ ...job.config, onlyRetry: true, isSkipFetch: false, verifyDaily: false })))
+  }
   if (canPause.has(job.status)) {
     actions.append(action('暂停', async () => {
       await post(`/api/jobs/${encodeURIComponent(job.id)}/pause`)
@@ -462,6 +602,9 @@ async function refreshState() {
   try {
     const state = await read<State>('/api/state')
     updateAuth(state.auth)
+    element('daily-cost').textContent = state.requestIntervalMs > 0
+      ? `每天单独查询，请求间隔至少 ${state.requestIntervalMs / 1000} 秒。`
+      : '每天单独查询。'
     const jobs = JSON.stringify(state.jobs)
     if (jobs !== lastJobs) {
       lastJobs = jobs
@@ -469,6 +612,7 @@ async function refreshState() {
       updateLogJobs(state.jobs)
       displayJobs()
     }
+    if (openArchive) void updateArchiveDetails(openArchive)
   } finally {
     statePending = false
   }
@@ -541,6 +685,7 @@ function startArchiveRequest() {
 }
 
 function clearArchivePreview() {
+  openArchive = undefined
   archiveResizeObserver?.disconnect()
   archiveResizeObserver = undefined
   archiveList.replaceChildren()
@@ -553,7 +698,69 @@ function showArchiveStatus(message: string) {
   archiveList.append(status)
 }
 
-function showArchivePreview(html: string) {
+function detailProgress(uid: string) {
+  const progress: string[] = []
+  for (const job of currentJobs) {
+    if (job.config.isSkipFetch) continue
+    const target = job.targets.find(item => item.uid === uid)
+    if (!target || !['details', 'complete'].includes(target.stage)) continue
+    const stage = target.stage === 'details' ? job.status : 'complete'
+    progress.push(`${job.id}:${stage}:${target.detailsCompleted}:${target.longText?.completed ?? 0}`)
+  }
+  return progress.join(',')
+}
+
+const cardSelector = '.container > .mblog-container[data-post-id]'
+const pendingSelector = '.weibo-longtext-pending'
+
+async function updateArchiveDetails(page: OpenArchive) {
+  if (page.updating || page.signal.aborted) return
+  const progress = detailProgress(page.uid)
+  if (progress === page.progress) return
+  const preview = page.frame.contentDocument
+  if (!preview) return
+  const pending = new Map<string, HTMLElement>()
+  for (const card of preview.querySelectorAll<HTMLElement>(cardSelector)) {
+    if (card.querySelector(pendingSelector)) pending.set(card.dataset.postId, card)
+  }
+  if (!pending.size) {
+    openArchive = undefined
+    return
+  }
+
+  page.updating = true
+  try {
+    // New posts can move page boundaries while this page is being read.
+    const ids = [...pending.keys()].join(',')
+    const path = `/api/archives/${encodeURIComponent(page.uid)}/preview?ids=${encodeURIComponent(ids)}`
+    const { html } = await read<ArchivePage>(path, page.signal)
+    if (page.signal.aborted || !page.frame.isConnected || page.frame.contentDocument !== preview) return
+    const template = preview.createElement('template')
+    template.innerHTML = html
+    const frameTop = page.frame.getBoundingClientRect().top
+    let shift = 0
+    for (const card of template.content.querySelectorAll<HTMLElement>(cardSelector)) {
+      const original = pending.get(card.dataset.postId)
+      if (!original || card.querySelectorAll(pendingSelector).length >= original.querySelectorAll(pendingSelector).length) continue
+      const { bottom, height } = original.getBoundingClientRect()
+      original.replaceWith(card)
+      // Compensate for taller cards above the reader's viewport.
+      if (frameTop + bottom <= shift) shift += card.getBoundingClientRect().height - height
+    }
+    if (shift) {
+      page.resize()
+      window.scrollBy(0, shift)
+    }
+    page.progress = progress
+  } catch (error) {
+    // Keep the last applied progress so the next state poll can retry.
+    if (!page.signal.aborted) console.warn('本地档案更新失败，稍后自动重试', error)
+  } finally {
+    page.updating = false
+  }
+}
+
+function showArchivePreview(html: string, uid: string, signal: AbortSignal, progress: string) {
   clearArchivePreview()
   const frame = node('iframe', undefined, 'archive-preview')
   frame.title = '微博档案预览'
@@ -561,7 +768,7 @@ function showArchivePreview(html: string) {
   frame.referrerPolicy = 'no-referrer'
   frame.addEventListener('load', () => {
     const body = frame.contentDocument?.body
-    if (!frame.isConnected || !body) return
+    if (signal.aborted || !frame.isConnected || !body) return
     const resize = () => {
       const { top, bottom } = body.getBoundingClientRect()
       const bottomMargin = Number.parseFloat(getComputedStyle(body).marginBottom) || 0
@@ -571,6 +778,10 @@ function showArchivePreview(html: string) {
     archiveResizeObserver = new ResizeObserver(resize)
     archiveResizeObserver.observe(body)
     resize()
+    if (body.querySelector(pendingSelector)) {
+      openArchive = { frame, uid, signal, progress, resize, updating: false }
+      void updateArchiveDetails(openArchive)
+    }
   }, { once: true })
   frame.srcdoc = html
   archiveList.append(frame)
@@ -634,6 +845,7 @@ async function loadPosts(current = startArchiveRequest()) {
   updateArchivePaging(true)
   try {
     while (!current.signal.aborted) {
+      const progress = detailProgress(user)
       const { html, total } = await read<ArchivePage>(
         `/api/archives/${encodeURIComponent(user)}/preview?offset=${offset}&limit=${pageSize}`, current.signal)
       if (current.signal.aborted) return
@@ -643,7 +855,7 @@ async function loadPosts(current = startArchiveRequest()) {
         offset = lastOffset
         continue
       }
-      if (html) showArchivePreview(html)
+      if (html) showArchivePreview(html, user, current.signal, progress)
       else showArchiveStatus('这个账号尚无微博备份。')
       if (!total) offset = 0
       updateArchivePaging()
@@ -972,15 +1184,16 @@ function setExportDates(from: string, to: string) {
 copyFetchRange.addEventListener('click', () => setExportDates(fetchStart.value, fetchEnd.value))
 element('clear-export-range').addEventListener('click', () => setExportDates('', ''))
 
+async function createBackup(config: Job['config']) {
+  await post('/api/jobs', config)
+  jobFilter.value = 'all'
+  showNotice(config.onlyRetry ? '已创建详情补抓任务' : '备份任务已创建')
+  await refreshState()
+  if (window.matchMedia('(max-width: 759px)').matches) showJobs()
+}
 form.addEventListener('submit', event => {
   event.preventDefault()
-  void run(createJob, async () => {
-    await post('/api/jobs', taskConfig())
-    jobFilter.value = 'all'
-    showNotice('备份任务已创建')
-    await refreshState()
-    if (window.matchMedia('(max-width: 759px)').matches) showJobs()
-  })
+  void run(createJob, () => createBackup(taskConfig()))
 })
 function updateFormOptions() {
   element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked

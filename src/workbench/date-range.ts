@@ -1,7 +1,6 @@
 import dayjs from 'dayjs'
 import { weiboDay, weiboDayStart } from '../library/weibo-date.js'
 
-export const SEARCH_PROFILE_PAGE_SIZE = 50
 const earliestDate = '2009-09-01'
 const dateFormat = 'YYYY-MM-DD'
 

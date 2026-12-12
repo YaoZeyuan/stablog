@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import databaseModule from '../../dist/library/knex.js'
+import { detailProgress, recordDetails, registerDetails } from '../../dist/workbench/detail-progress.js'
+
+const { createDatabase } = databaseModule
+const schema = await readFile(new URL('../../dist/command/init.sql', import.meta.url), 'utf8')
+const uid = '123'
+const empty = { total: 0, completed: 0, failed: 0 }
+const article = { title: '长文章', content: '文章内容' }
+const original = { id: '801', user: { id: '456' }, isLongText: true, text: '原文摘要', page_info: { type: 'article' } }
+const repost = {
+  id: '9007199254740993', user: { id: uid }, text: '转发摘要 ...<span class="expand">展开</span>',
+  page_info: { type: 'article' }, article, retweeted_status: original,
+}
+
+async function setup(db) {
+  await db.transaction(async trx => {
+    for (const sql of schema.split(';').filter(part => part.trim())) await trx.raw(sql)
+    for (const id of ['first', 'retry']) {
+      await trx('backup_job').insert({
+        id, status: 'running', phase: 'fetch', config: JSON.stringify({ onlyRetry: id === 'retry' }),
+        created_at: 1, updated_at: 1,
+      })
+      await trx('backup_target').insert([uid, '456'].map((target, sequence) => ({
+        job_id: id, uid: target, sequence, stage: 'details',
+      })))
+    }
+  })
+}
+
+test('转发和原文分别计数，暂停和重试保留原任务的部分失败结果', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'stablog-detail-'))
+  const path = join(dir, 'test.sqlite')
+  let db = createDatabase(path)
+  t.after(async () => {
+    await db.destroy()
+    await rm(dir, { recursive: true, force: true })
+  })
+  await setup(db)
+  await db.transaction(trx => registerDetails(trx, 'first', uid, [repost, repost]))
+  const progress = async job => (await detailProgress(db, job)).get(uid)
+  const registered = {
+    longText: { total: 2, completed: 0, failed: 0 },
+    article: { total: 2, completed: 1, failed: 0 },
+    pendingPosts: 1,
+  }
+  assert.deepEqual(await progress('first'), registered)
+  await db.destroy()
+  db = createDatabase(path)
+  await registerDetails(db, 'first', uid, [repost])
+  assert.deepEqual(await progress('first'), registered)
+
+  const partial = { ...repost, longTextLoaded: true, text: '转发完整内容' }
+  await recordDetails(db, 'first', uid, partial)
+  await recordDetails(db, 'first', uid, partial)
+  await registerDetails(db, 'first', uid, [repost])
+  const failed = {
+    longText: { total: 2, completed: 1, failed: 1 },
+    article: { total: 2, completed: 1, failed: 1 },
+    pendingPosts: 1,
+  }
+  assert.deepEqual(await progress('first'), failed)
+
+  await registerDetails(db, 'retry', uid, [partial])
+  assert.deepEqual(await progress('retry'), {
+    longText: { total: 2, completed: 1, failed: 0 },
+    article: { total: 2, completed: 1, failed: 0 },
+    pendingPosts: 1,
+  })
+  const complete = { ...partial, retweeted_status: { ...original, longTextLoaded: true, text: '原文全文', article } }
+  await recordDetails(db, 'retry', uid, complete)
+  assert.deepEqual(await progress('retry'), {
+    longText: { total: 2, completed: 2, failed: 0 },
+    article: { total: 2, completed: 2, failed: 0 },
+    pendingPosts: 0,
+  })
+  assert.deepEqual(await progress('first'), failed)
+})
+
+test('大批量登记可回滚，复用的长文计入完成数且账号相互独立', async t => {
+  const db = createDatabase(':memory:')
+  t.after(() => db.destroy())
+  await setup(db)
+  const posts = Array.from({ length: 550 }, (_, index) => ({
+    ...repost, id: String(index + 1), article: undefined,
+    retweeted_status: { ...original, longTextLoaded: true, text: '已复用的原文', article },
+  }))
+  await assert.rejects(db.transaction(async trx => {
+    await registerDetails(trx, 'first', uid, posts)
+    throw new Error('模拟分页提交失败')
+  }), /模拟分页提交失败/)
+  const noDetails = { longText: empty, article: empty, pendingPosts: 0 }
+  assert.deepEqual((await detailProgress(db, 'first')).get(uid), noDetails)
+  await registerDetails(db, 'first', uid, posts)
+  await registerDetails(db, 'first', uid, posts)
+  await registerDetails(db, 'first', '456', [{ id: '2', user: { id: '456' }, text: '普通微博', retweeted_status: { user: null } }])
+  const byUid = await detailProgress(db, 'first')
+  assert.deepEqual(byUid.get('456'), noDetails)
+  assert.deepEqual(byUid.get(uid), {
+    longText: { total: 1100, completed: 550, failed: 0 },
+    article: { total: 1100, completed: 550, failed: 0 },
+    pendingPosts: 550,
+  })
+  await recordDetails(db, 'first', uid, posts[0])
+  await recordDetails(db, 'first', uid, { ...posts[0], longTextLoaded: true, text: '转发完整内容', article })
+  assert.deepEqual((await detailProgress(db, 'first')).get(uid), {
+    longText: { total: 1100, completed: 551, failed: 0 },
+    article: { total: 1100, completed: 551, failed: 0 },
+    pendingPosts: 549,
+  })
+})

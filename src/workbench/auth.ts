@@ -37,6 +37,7 @@ const credentialUrls = [
   desktopHome.href,
   new URL('/ajax/profile/info', desktopHome).href,
   new URL('/ajax/statuses/searchProfile', desktopHome).href,
+  new URL('/ajax/statuses/show', desktopHome).href,
   new URL('/ajax/statuses/longtext', desktopHome).href,
   new URL('/ajax/statuses/mymblog', desktopHome).href,
   'https://www.weibo.com/',

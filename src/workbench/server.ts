@@ -12,7 +12,7 @@ import { createDiagnostics } from './diagnostics.js'
 import { requestDiagnosis } from './diagnosis-ipc.js'
 import { dailyReport } from './range-scan.js'
 import { renderHtml } from './html.js'
-import { createJobs } from './jobs.js'
+import { createJobs, DEFAULT_REQUEST_INTERVAL_MS } from './jobs.js'
 import { resolveWeiboTargets } from './weibo-targets.js'
 
 const require = createRequire(import.meta.url)
@@ -91,7 +91,8 @@ function dataLease(dataDir: string) {
   }
 }
 
-export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth, requestIntervalMs?: number) {
+export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth,
+  requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS) {
   if (!isAbsolute(dataDir) || !/^[a-f0-9]{64}$/.test(session)) throw new Error('启动参数无效')
   process.env.STABLOG_DSH_DATA_DIR = dataDir
   await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -148,7 +149,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         if (method === 'GET' && path === '/api/state') {
           if (auth.status().state === 'authenticated') await recover()
-          return json(response, { auth: auth.status(), jobs: await jobs.list() })
+          return json(response, { auth: auth.status(), jobs: await jobs.list(), requestIntervalMs })
         }
         if (method === 'POST' && path === '/api/login') return json(response, await auth.startLogin())
         if (method === 'POST' && path === '/api/login/check') {
@@ -196,11 +197,19 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           if (diagnosis[2] === 'report') return json(response, report)
           return json(response, { text: await diagnostics.analyze(id, report.prompt, requestDiagnosis) })
         }
-        const archive = /^\/api\/archives\/(\d{1,24})(\/preview)?$/.exec(path)
+        const archive = /^\/api\/archives\/(\d{1,25})(\/preview)?$/.exec(path)
         if (archive && method === 'GET') {
+          const filter = knex('total_mblog').where('author_uid', archive[1])
+          if (archive[2] && url.searchParams.has('ids')) {
+            const ids = url.searchParams.get('ids').split(',')
+            if (ids.length > 20 || ids.some(id => !/^\d{1,25}$/.test(id))) {
+              throw new HttpError(400, '请提供 1 至 20 个微博 ID')
+            }
+            const records = await filter.whereIn('id', ids).pluck('raw_json')
+            return json(response, { html: preview.render(records.map(value => JSON.parse(value))), total: records.length })
+          }
           const limit = integer(url.searchParams.get('limit'), 30, 1, 100)
           const offset = integer(url.searchParams.get('offset'), 0, 0, 10000000)
-          const filter = knex('total_mblog').where('author_uid', archive[1])
           const total = await filter.clone().count({ total: '*' }).first()
           const rows = await filter.clone().select('raw_json').orderBy('post_publish_at', 'desc').orderBy('id', 'desc').limit(limit).offset(offset)
           const posts = rows.map(row => JSON.parse(row.raw_json))
