@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "4.0.0",
-  "publishedAt": "2026-12-05",
+  "version": "4.1.1",
+  "publishedAt": "2026-12-12",
   "changes": [
     "支持在 DSH 工作台粘贴微博主页链接创建备份任务。",
     "本地档案可按电子书样式预览微博，支持跳转到指定页。",
