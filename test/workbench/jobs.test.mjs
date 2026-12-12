@@ -32,6 +32,35 @@ function problem(code) {
   return Object.assign(new Error('微博请求不可用'), { code })
 }
 
+// 由测试明确放行每个阶段，超时仅用于在调度异常时结束等待。
+function gate(label) {
+  const started = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  async function wait(promise, signal) {
+    const timer = new AbortController()
+    const timeout = delay(5000, undefined, {
+      signal: signal ? AbortSignal.any([timer.signal, signal]) : timer.signal,
+    }).then(() => assert.fail('等待超时 ' + label))
+    try { return await Promise.race([promise, timeout]) }
+    finally { timer.abort() }
+  }
+  return {
+    entered: () => wait(started.promise),
+    async block(signal, value = signal) {
+      started.resolve(value)
+      await wait(released.promise, signal)
+    },
+    release: released.resolve,
+  }
+}
+
+function imageProgress(downloaded) {
+  return {
+    stage: 'images', total: 30, downloaded, cached: 0, failed: 0,
+    volumes: 1, completedVolumes: 0, reusedVolumes: 0, pages: 7,
+  }
+}
+
 async function state(jobs, expected, id) {
   for (let attempt = 0; attempt < 200; attempt++) {
     const result = (await jobs.list()).find(job => !id || job.id === id)
@@ -73,7 +102,7 @@ async function fixture(t) {
         createFetcher: () => ({
           fetchWorkbenchUser: async uid => ({ user: { account_uid: uid, raw_json: '{}' } }),
           fetchWorkbenchPage: async (uid, query, options) => fetchPage(query, options, uid),
-          fetchDetail: async (_uid, post) => fetchDetail(post),
+          fetchDetail: async (_uid, post, options) => fetchDetail(post, options),
         }),
         renderHtml: async options => {
           const published = await beforeHtml?.(options.signal, options.onProgress, options)
@@ -621,14 +650,11 @@ test('任务卡补抓只处理原任务仍缺失的微博，补齐后保留原�
   await assert.rejects(jobs.retryDetails('missing'), { status: 404 })
 })
 
-test('生成 HTML 时可排队补抓，沿用原登录账号，同源任务不能重复排队或同时恢复', async t => {
+test('生成 HTML 时可同时补抓，沿用原登录账号，同源任务不能重复排队或同时恢复', async t => {
   const f = await fixture(t)
   const jobs = await f.open()
-  const rendering = Promise.withResolvers()
-  f.html(async signal => {
-    rendering.resolve()
-    await delay(5000, undefined, { signal })
-  })
+  const rendering = gate('原任务生成 HTML')
+  f.html(signal => rendering.block(signal))
   f.pages(() => response([{ ...post('1'), isLongText: true }]))
   f.details(() => { throw problem('WEIBO_UNAVAILABLE') })
   const { id } = await jobs.create(config)
@@ -636,37 +662,173 @@ test('生成 HTML 时可排队补抓，沿用原登录账号，同源任务不�
   await assert.rejects(jobs.retryDetails(id), { code: 'FETCH_NOT_FINISHED' })
   f.details(p => ({ ...row(p), complete: false }))
   await jobs.resume(id)
-  await rendering.promise
+  const exportSignal = await rendering.entered()
   f.html(undefined)
   f.identity({ state: 'authenticated', uid: '999' })
-  const [one, duplicate] = await Promise.allSettled([jobs.retryDetails(id), jobs.retryDetails(id)])
-  assert.equal(one.status, 'fulfilled')
-  assert.equal(duplicate.reason?.code, 'DETAIL_RETRY_ACTIVE')
-  const retry = one.value
+  const retry = await jobs.retryDetails(id)
   assert.equal(retry.loginUid, '888')
-  assert.equal((await state(jobs, 'queued', retry.id)).targets[0].stage, 'details')
-  await jobs.pause(id)
-  assert.equal((await state(jobs, 'paused', id)).phase, 'html')
-  await state(jobs, 'waiting_login', retry.id)
+  assert.equal((await state(jobs, 'waiting_login', retry.id)).targets[0].stage, 'details')
   f.identity({ state: 'authenticated', uid: '888' })
-  const fetching = Promise.withResolvers()
-  const finish = Promise.withResolvers()
-  f.details(async p => {
-    fetching.resolve()
-    await finish.promise
+  const fetching = gate('补抓长文')
+  f.details(async (p, { signal }) => {
+    await fetching.block(signal)
     return row({ ...p, text: '完整长文', longTextLoaded: true })
   })
-  const next = await jobs.retryDetails(id)
-  try {
-    await fetching.promise
-    await assert.rejects(jobs.retryDetails(id), { code: 'DETAIL_RETRY_ACTIVE' })
-    await assert.rejects(jobs.resume(retry.id), { code: 'DETAIL_RETRY_ACTIVE' })
-  } finally {
-    finish.resolve()
-  }
+  const attempts = await Promise.allSettled([jobs.retryDetails(id), jobs.retryDetails(id)])
+  const next = attempts.find(item => item.status === 'fulfilled')?.value
+  assert.ok(next)
+  assert.equal(attempts.find(item => item.status === 'rejected')?.reason.code, 'DETAIL_RETRY_ACTIVE')
+  const fetchSignal = await fetching.entered()
+  assert.equal((await state(jobs, 'running', id)).phase, 'html')
+  const waiting = await jobs.create({ ...config, configList: [{ uid: '456' }] })
+  await assert.rejects(jobs.retryDetails(id), { code: 'DETAIL_RETRY_ACTIVE' })
+  await assert.rejects(jobs.resume(retry.id), { code: 'DETAIL_RETRY_ACTIVE' })
+  await jobs.pause(id)
+  assert.equal((await state(jobs, 'paused', id)).phase, 'html')
+  assert.equal(exportSignal.aborted, true)
+  assert.equal(fetchSignal.aborted, false)
+  assert.partialDeepStrictEqual(await jobs.inspect(waiting.id), { status: 'queued', phase: 'fetch' })
+  await jobs.pause(waiting.id)
+  fetching.release()
   assert.equal((await state(jobs, 'complete', next.id)).pendingErrors, 0)
   assert.equal((await state(jobs, 'paused', id)).pendingErrors, 0)
   await state(jobs, 'waiting_login', retry.id)
+})
+
+test('多账号与详情共用一个抓取名额，抓取和导出可同时运行，两条队列可分别暂停和继续', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const longText = gate('A 的第一个账号补长文')
+  const article = gate('A 的第二个账号补文章')
+  const fetchB = gate('B 抓取')
+  const fetchC = gate('C 抓取')
+  const exportA = gate('A 导出')
+  const exportB = gate('B 导出')
+  const requests = []
+  const exports = []
+  f.pages(async (_query, { signal }, uid) => {
+    requests.push(uid)
+    if (uid === '123') return response([post('1'), { ...post('2'), isLongText: true }])
+    if (uid === '456') return response([{ ...post('3'), user: { id: uid }, page_info: { type: 'article' } }])
+    await (uid === '777' ? fetchB : fetchC).block(signal)
+    return response([])
+  })
+  f.details(async (p, { signal }) => {
+    if (p.isLongText) {
+      await longText.block(signal)
+      return row({ ...p, text: '完整长文', longTextLoaded: true })
+    }
+    await article.block(signal)
+    return { ...row({ ...p, article: { title: '标题', content: '正文' } }), is_article: 1 }
+  })
+  f.html(async (signal, report, { jobId, config }) => {
+    exports.push(jobId)
+    const uid = config.configList[0].uid
+    if (uid === '999') return
+    report(imageProgress(uid === '123' ? 5 : 12))
+    await (uid === '123' ? exportA : exportB).block(signal, report)
+  })
+  const a = await jobs.create({ ...config, configList: [{ uid: '123' }, { uid: '456' }] })
+  await longText.entered()
+  const b = await jobs.create({ ...config, configList: [{ uid: '777' }] })
+  assert.equal((await jobs.inspect(b.id)).status, 'queued')
+  longText.release()
+  await article.entered()
+  assert.deepEqual(requests, ['123', '456'])
+  assert.deepEqual(exports, [])
+  assert.equal((await jobs.inspect(b.id)).status, 'queued')
+  article.release()
+
+  const [reportA] = await Promise.all([exportA.entered(), fetchB.entered()])
+  const c = await jobs.create({ ...config, configList: [{ uid: '999' }] })
+  assert.partialDeepStrictEqual(await jobs.inspect(a.id), { status: 'running', phase: 'html', exportProgress: imageProgress(5) })
+  assert.partialDeepStrictEqual(await jobs.inspect(b.id), { status: 'running', phase: 'fetch' })
+  assert.partialDeepStrictEqual(await jobs.inspect(c.id), { status: 'queued', phase: 'fetch' })
+  assert.equal((await jobs.inspect(b.id)).exportProgress, undefined)
+  await jobs.pause(c.id)
+  assert.partialDeepStrictEqual(await jobs.inspect(c.id), { status: 'paused', phase: 'fetch' })
+  await jobs.resume(c.id)
+  assert.deepEqual(requests, ['123', '456', '777'])
+  fetchB.release()
+  await fetchC.entered()
+  assert.partialDeepStrictEqual(await jobs.inspect(b.id), { status: 'queued', phase: 'html' })
+  assert.deepEqual(exports, [a.id])
+  await jobs.pause(b.id)
+  exportA.release()
+  await state(jobs, 'complete', a.id)
+  assert.partialDeepStrictEqual(await jobs.inspect(b.id), { status: 'paused', phase: 'html' })
+  await jobs.resume(b.id)
+  await exportB.entered()
+  reportA(imageProgress(29))
+  assert.deepEqual((await jobs.inspect(a.id)).exportProgress, imageProgress(5))
+  assert.deepEqual((await jobs.inspect(b.id)).exportProgress, imageProgress(12))
+  assert.equal((await jobs.inspect(c.id)).exportProgress, undefined)
+  fetchC.release()
+  assert.equal((await state(jobs, 'queued', c.id)).phase, 'html')
+  assert.deepEqual(exports, [a.id, b.id])
+  exportB.release()
+  await state(jobs, 'complete', c.id)
+  assert.deepEqual(exports, [a.id, b.id, c.id])
+  assert.deepEqual(requests, ['123', '456', '777', '999'])
+})
+
+test('任务列表在最近 100 项之外保留两条队列里仍在执行和等待的任务', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const fetching = gate('抓取未结束')
+  const exporting = gate('导出未结束')
+  f.pages(async (_query, { signal }) => { await fetching.block(signal); return response([]) })
+  f.html(signal => exporting.block(signal))
+  const online = await jobs.create(config)
+  const offline = await jobs.create({ ...config, isSkipFetch: true })
+  await Promise.all([fetching.entered(), exporting.entered()])
+  const waiting = await jobs.create(config)
+  const now = Date.now()
+  await f.db()('backup_job').insert(Array.from({ length: 101 }, (_, i) => ({
+    id: 'history-' + i, status: 'complete', phase: 'html', config: JSON.stringify(config),
+    created_at: now + i + 1, updated_at: now + i + 1,
+  })))
+  const list = await jobs.list()
+  assert.equal(list.length, 103)
+  assert.deepEqual(list.filter(job => job.status === 'running').map(job => job.id).sort(), [online.id, offline.id].sort())
+  assert.equal(list.find(job => job.status === 'queued')?.id, waiting.id)
+})
+
+test('本地导出无需等待抓取，暂停抓取不打断导出，导出失败不打断恢复后的抓取', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  let fetching = gate('首次抓取')
+  const offline = gate('本地档案导出')
+  f.pages(async (_query, { signal }) => {
+    await fetching.block(signal)
+    return response([post('1')])
+  })
+  f.html(async (signal, report, { config }) => {
+    if (!config.isSkipFetch) return
+    report(imageProgress(4))
+    await offline.block(signal)
+    throw new Error('本地导出失败')
+  })
+  const onlineJob = await jobs.create(config)
+  const firstSignal = await fetching.entered()
+  const offlineJob = await jobs.create({ ...config, isSkipFetch: true })
+  const exportSignal = await offline.entered()
+  await jobs.pause(onlineJob.id)
+  assert.equal((await state(jobs, 'paused', onlineJob.id)).phase, 'fetch')
+  assert.equal(firstSignal.aborted, true)
+  assert.equal(exportSignal.aborted, false)
+  assert.equal((await jobs.inspect(offlineJob.id)).status, 'running')
+  fetching = gate('手动恢复抓取')
+  await jobs.resume(onlineJob.id)
+  const resumedSignal = await fetching.entered()
+  offline.release()
+  assert.deepEqual((await state(jobs, 'failed', offlineJob.id)).exportProgress, imageProgress(4))
+  assert.equal(resumedSignal.aborted, false)
+  assert.partialDeepStrictEqual(await jobs.inspect(onlineJob.id), { status: 'running', phase: 'fetch' })
+  fetching.release()
+  const completed = await state(jobs, 'complete', onlineJob.id)
+  assert.equal(completed.targets[0].verifiedPosts, 1)
+  assert.equal(completed.exportProgress, undefined)
 })
 
 test('仅布尔 true 启用 PDF，导出失败后 ZIP 仍可下载，重启继续时保留两个独立文件', async t => {
@@ -710,13 +872,10 @@ test('生成 HTML 时实时显示图片进度，合并写入，暂停与重启�
   t.mock.timers.enable({ apis: ['setInterval'] })
   const f = await fixture(t)
   let jobs = await f.open()
-  const rendering = Promise.withResolvers()
-  f.html(async (signal, report) => {
-    rendering.resolve(report)
-    await delay(5000, undefined, { signal })
-  })
+  const rendering = gate('图片进度')
+  f.html((signal, report) => rendering.block(signal, report))
   const { id } = await jobs.create({ ...config, isSkipFetch: true })
-  const report = await rendering.promise
+  const report = await rendering.entered()
   const stored = async () => (await f.db()('backup_job').where({ id }).first('export_progress')).export_progress
   const progress = {
     stage: 'images', total: 300, downloaded: 0, cached: 12, failed: 1,
@@ -794,21 +953,31 @@ test('无效日期拒绝入队，空日期正常完成，失败响应可从原�
   assert.equal(empty.targets[0].verifiedPosts, 0)
 })
 
-test('重启后运行中、排队和已中断的任务都暂停，新建或继续只运行所选任务', async t => {
+test('关闭服务同时中断抓取和导出，重启后两条队列均等待手动继续', async t => {
   const f = await fixture(t)
-  const started = Promise.withResolvers()
+  const fetching = gate('抓取第二页')
+  const exporting = gate('离线导出')
   f.pages(async ({ page }, { signal }) => {
     if (page === 1) return response(firstPage, 51)
-    started.resolve()
-    await delay(5000, undefined, { signal })
-    throw new Error('没有在退出时停止请求')
+    await fetching.block(signal)
+    return response([post('51')], 51)
+  })
+  f.html(async (signal, report) => {
+    report(imageProgress(16))
+    await exporting.block(signal)
   })
   let jobs = await f.open()
   const running = await jobs.create(config)
-  await started.promise
+  const fetchSignal = await fetching.entered()
+  const offline = await jobs.create({ ...config, isSkipFetch: true })
+  const exportSignal = await exporting.entered()
   const queued = await jobs.create({ ...config, isSkipFetch: true })
   const interrupted = await jobs.create(config)
+  assert.partialDeepStrictEqual(await jobs.inspect(queued.id), { status: 'queued', phase: 'html' })
+  assert.partialDeepStrictEqual(await jobs.inspect(interrupted.id), { status: 'queued', phase: 'fetch' })
   await jobs.shutdown()
+  assert.equal(fetchSignal.aborted, true)
+  assert.equal(exportSignal.aborted, true)
   // 模拟异常退出留下的两种状态，以及旧服务正常退出留下的中断记录。
   const previous = { running, queued, interrupted }
   for (const [status, job] of Object.entries(previous)) {
@@ -819,6 +988,7 @@ test('重启后运行中、排队和已中断的任务都暂停，新建或继�
     pages.push(page)
     return response([post('51')], 51)
   })
+  f.html(undefined)
   jobs = await f.open()
   const assertPaused = async jobsToCheck => {
     const list = await jobs.list()
@@ -826,10 +996,11 @@ test('重启后运行中、排队和已中断的任务都暂停，新建或继�
       assert.partialDeepStrictEqual(list.find(job => job.id === id), { status: 'paused', artifacts: [] })
     }
   }
-  await assertPaused(Object.values(previous))
+  await assertPaused([...Object.values(previous), offline])
+  assert.deepEqual((await jobs.inspect(offline.id)).exportProgress, imageProgress(16))
   const fresh = await jobs.create({ ...config, isSkipFetch: true })
   await state(jobs, 'complete', fresh.id)
-  await assertPaused(Object.values(previous))
+  await assertPaused([...Object.values(previous), offline])
   assert.deepEqual(pages, [])
   assert.equal((await state(jobs, 'paused', running.id)).targets[0].nextPage, 2)
   assert.equal((await f.db()('backup_seen')).length, 50)
@@ -837,6 +1008,9 @@ test('重启后运行中、排队和已中断的任务都暂停，新建或继�
   await jobs.resume(running.id)
   assert.equal((await state(jobs, 'complete', running.id)).targets[0].verifiedPosts, 51)
   assert.deepEqual(pages, [2])
+  await assertPaused([queued, interrupted, offline])
+  await jobs.resume(offline.id)
+  assert.equal((await state(jobs, 'complete', offline.id)).artifacts.length, 1)
   await assertPaused([queued, interrupted])
   await jobs.resume(queued.id)
   assert.equal((await state(jobs, 'complete', queued.id)).artifacts.length, 1)

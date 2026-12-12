@@ -86,18 +86,15 @@ export default class Mblog extends Base {
    * 从数据库中获取微博记录列表
    * @param id
    */
-  static async asyncGetMblogList(uid: string, startAt: number, endAt: number, retweet_status_in = [0, 1], article_status_in = [0, 1]): Promise<Array<TypeWeibo.TypeMblog>> {
-    let recordList = <Array<TypeMblogRecord>>await this.db
-      .select(this.TABLE_COLUMN)
-      .from(this.TABLE_NAME)
+  static async asyncGetMblogList(uid: string, startAt: number, endAt: number,
+    retweet_status_in = [0, 1], article_status_in = [0, 1], db = this.rawClient): Promise<Array<TypeWeibo.TypeMblog>> {
+    const recordList = await db<TypeMblogRecord>(this.TABLE_NAME)
+      .select('raw_json')
       .where('account_uid', '=', uid)
       .andWhere('post_publish_at', '>=', startAt)
       .andWhere('post_publish_at', '<=', endAt)
       .whereIn('is_retweet', retweet_status_in)
       .whereIn('is_article', article_status_in)
-      .catch(() => {
-        return []
-      })
 
     let mblogRecordList = []
     for (let record of recordList) {

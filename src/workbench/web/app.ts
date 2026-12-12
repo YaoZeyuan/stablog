@@ -108,8 +108,6 @@ const authLabels: Record<string, string> = {
   unavailable: '暂时无法校验登录',
 }
 const statusLabels: Record<string, string> = {
-  queued: '排队中',
-  running: '运行中',
   paused: '已暂停',
   interrupted: '已中断',
   waiting_login: '等待登录',
@@ -877,7 +875,7 @@ function jobProgress(target: Target, job: Job) {
   item.append(progressTable(target, onlyRetry))
   if (target.reportedIncomplete) item.append(node('p', '部分日期沿用历史记录，微博未单独提供这些日期的总数。'))
   else if (target.reusedRanges) item.append(node('p', `${target.reusedRanges} 个时段沿用历史结果，无需重新抓取。`))
-  if (target.stage === 'pending') item.append(node('p', '等待抓取'))
+  if (target.stage === 'pending' && (job.status !== 'queued' || job.targets.length > 1)) item.append(node('p', '等待抓取'))
   if (target.stage === 'fetch' && target.rangeStart && target.rangeEnd) {
     const range = dateRange(target.rangeStart, target.rangeEnd)
     const label = target.planning ? (job.status === 'running' ? '正在规划日期范围' : '日期范围规划') : '当前时段'
@@ -893,7 +891,7 @@ function jobProgress(target: Target, job: Job) {
   }
   if (target.stage === 'details' && job.status === 'running') item.append(node('p', '正在补全长文和文章'))
   if (target.pendingRanges) {
-    const hint = job.phase === 'html' && job.status === 'running' ? '，导出完成后可重扫' : ''
+    const hint = job.phase === 'html' && canPause.has(job.status) ? '，本任务导出完成后可重扫' : ''
     item.append(node('p', `${target.pendingRanges} 个时段待核对${hint}`, 'target-issue'))
   }
   if (target.stage === 'complete' && !target.pendingRanges) {
@@ -914,11 +912,29 @@ function jobGroup(job: Job) {
   return job.status === 'complete' ? 'complete' : 'active'
 }
 
+function jobStatus(job: Job) {
+  if (job.status === 'queued') return job.phase === 'html' ? '等待导出' : '等待抓取'
+  if (job.status === 'running') {
+    if (job.phase !== 'html') return '正在抓取'
+    switch (job.exportProgress?.stage) {
+      case 'preparing': return '正在整理 HTML'
+      case 'images': return '正在处理图片'
+      case 'packing': return '正在打包 ZIP'
+      case 'pdf': return '正在生成 PDF'
+      case 'complete': return '正在收尾'
+      default: return '正在导出'
+    }
+  }
+  if (job.status === 'complete' && jobGroup(job) === 'issue') return '详情待补全'
+  return statusLabels[job.status] ?? job.status
+}
+
 function detailRetryButton(job: Job) {
   const path = `/api/jobs/${encodeURIComponent(job.id)}/retry-details`
   const active = currentJobs.find(other => other.config.retryDetailOf === job.id && canPause.has(other.status))
   const pending = active || pendingRetries.has(path)
-  const label = active?.status === 'running' ? '正在重试详情' : pending ? '详情重试已排队' : `重试失败详情（${job.pendingErrors} 条）`
+  const label = active?.phase === 'html' ? (active.status === 'queued' ? '重试任务等待导出' : '重试任务导出中')
+    : active?.status === 'running' ? '正在重试详情' : pending ? '详情重试已排队' : `重试失败详情（${job.pendingErrors} 条）`
   const button = action(label, async () => {
     if (pendingRetries.has(path)) return
     pendingRetries.add(path)
@@ -932,12 +948,12 @@ function detailRetryButton(job: Job) {
     }
   })
   button.disabled = !!pending
-  button.title = '只重试这项任务尚未补全的长文和文章，不重新抓取列表。当前任务结束后按队列顺序执行。'
+  button.title = '只补抓尚未取得的长文和文章。抓取任务依次执行，无需等待当前任务导出完成。'
   return button
 }
 
 function appendExportProgress(item: HTMLElement, job: Job) {
-  if (job.phase !== 'html' || !job.exportProgress) return
+  if (job.phase !== 'html' || job.status === 'queued' || !job.exportProgress) return
   const { stage, total, downloaded, cached, failed, pages, volumes, completedVolumes, reusedVolumes } = job.exportProgress
   const { pdfTotal = 0, pdfProcessed = 0, reusedPdfs = 0 } = job.exportProgress
   const withPdf = job.config.exportPdf
@@ -1008,10 +1024,7 @@ function jobItem(job: Job) {
   const item = node('article', undefined, 'job')
   item.dataset.group = jobGroup(job)
   const title = node('div', undefined, 'job-title')
-  const phase = job.phase !== 'html' ? '正在抓取' : job.exportProgress?.stage === 'pdf' ? '正在生成 PDF' : '正在生成 HTML'
   const needsAttention = item.dataset.group === 'issue'
-  const status = job.status === 'running' ? phase : needsAttention && job.status === 'complete'
-    ? '详情待补全' : statusLabels[job.status] ?? job.status
   const first = job.targets[0]
   const avatar = node('span', Array.from(first?.screenName || '微')[0], 'job-avatar')
   avatar.setAttribute('aria-hidden', 'true')
@@ -1024,7 +1037,7 @@ function jobItem(job: Job) {
   const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
   const description = isSkipFetch ? '使用本地档案生成 HTML' : `${mode} · ${dateRange(fetchStartDate, fetchEndDate)}`
   account.append(node('p', description + (job.config.exportPdf ? ' · 同时导出 PDF' : ''), 'job-range'))
-  title.append(avatar, account, node('span', status, 'job-status'))
+  title.append(avatar, account, node('span', jobStatus(job), 'job-status'))
   item.append(title)
   if (!isSkipFetch) {
     const progressList = node('ul', undefined, 'job-targets')
@@ -1098,6 +1111,18 @@ function displayJobs() {
   element('jump-jobs').hidden = !total
   element('empty-jobs').hidden = !!total
   element('job-count').textContent = !total ? '' : all ? String(total) : `${jobs.length} / ${total}`
+  const active = jobs.filter(job => canPause.has(job.status))
+  const summary = element('job-queue')
+  summary.hidden = active.length < 2
+  if (!summary.hidden) {
+    const counts = new Map<string, number>()
+    for (const job of active) {
+      const label = job.status === 'queued' ? jobStatus(job) : job.phase === 'html' ? '导出中' : '抓取中'
+      counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    summary.textContent = ['抓取中', '等待抓取', '导出中', '等待导出']
+      .filter(label => counts.has(label)).map(label => `${label} ${counts.get(label)} 项`).join(' · ')
+  }
   const list = element('job-list')
   list.replaceChildren(...jobs.map(jobItem))
   if (total && !jobs.length) list.append(node('p', '当前状态下没有任务', 'empty'))
@@ -1816,7 +1841,7 @@ function updateLogJobs(jobs: Job[]) {
   const selected = logScope.value
   const options = jobs.map(job => {
     const time = new Date(job.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
-    const option = node('option', `${time} · ${job.targets.map(targetLabel).join('、')}`)
+    const option = node('option', `${jobStatus(job)} · ${time} · ${job.targets.map(targetLabel).join('、')}`)
     option.value = job.id
     return option
   })

@@ -34,22 +34,10 @@ export default class MblogUser extends Base {
   /**
    * 获取备份目标博主的资料
    */
-  static async asyncGetUserInfo(accountUid: string): Promise<TypeWeibo.TypeWeiboUserInfo> {
-    let recordList = <Array<TypeMblogUserRecord>>await this.db
-      .select(this.TABLE_COLUMN)
-      .from(this.TABLE_NAME)
+  static async asyncGetUserInfo(accountUid: string, db = this.rawClient): Promise<TypeWeibo.TypeWeiboUserInfo | undefined> {
+    const record = await db<TypeMblogUserRecord>(this.TABLE_NAME)
       .where('account_uid', '=', accountUid)
-      .catch(() => {
-        return []
-      })
-    if (recordList.length === 0) {
-      // @ts-ignore
-      return {}
-    }
-    // 只可能取到一条记录
-    let record = recordList[0]
-
-    let userInfo = JSON.parse(record.raw_json)
-    return userInfo
+      .first('raw_json')
+    return record ? JSON.parse(record.raw_json) : undefined
   }
 }

@@ -44,6 +44,7 @@ type LogEvent = {
   } | string
   responseWriteError?: string
   status?: string
+  phase?: 'fetch' | 'html'
   state?: string
   level?: string
   message?: string
@@ -71,7 +72,7 @@ const labels: Record<string, string> = {
   detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文',
   longtext_unavailable: '全文不可见，保留列表正文', request: '发出请求', response: '收到响应',
   response_capture_failed: '响应存档失败', request_failed: '请求失败', api_failed: '接口异常',
-  html_started: '开始导出', html_log: '导出日志', volume_saved: '分卷已保存',
+  html_queued: '等待导出', html_started: '开始导出', html_log: '导出日志', volume_saved: '分卷已保存',
 }
 
 function severity(entry: LogEvent, status: number): Level {
@@ -154,6 +155,8 @@ function summarize(entry: LogEvent) {
   if (name === 'login_checked' && entry.state === 'authenticated') description.push('登录有效')
   if (name === 'login_checked' && entry.state === 'login_required') description.push('需要登录')
   if (name === 'job_status' && entry.status === 'paused') description.push('已暂停')
+  if (name === 'job_started' && entry.phase) metric.push(entry.phase === 'html' ? '导出阶段' : '抓取阶段')
+  if (name === 'html_queued') description.push('抓取已结束，已加入导出队列')
   if (entry.volumes !== undefined) metric.push(`${entry.volumes} 卷`)
   if (name === 'response' && entry.result?.listCount !== undefined) {
     const total = entry.result.total === undefined ? '' : `，共 ${entry.result.total} 条`

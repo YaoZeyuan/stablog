@@ -31,6 +31,8 @@ type BackupTargetWithUser = ScanTarget & {
 }
 type AuthSnapshot = { state: string; uid?: string }
 type ActiveJob = { id: string; controller: AbortController; exportProgress?: HtmlProgress }
+type JobPhase = BackupJobRow['phase']
+type Worker = { active?: ActiveJob; work?: Promise<void>; wake: boolean }
 type RetryRange = { jobId: string; uid: string; rangeId: number }
 type RetryDetails = { jobId: string }
 type JobOptions = {
@@ -149,10 +151,8 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
   await knex(JOBS).whereIn('status', ['running', 'queued', 'interrupted'])
     .update({ status: 'paused', updated_at: Date.now() })
 
-  let work: Promise<void> | undefined
-  let active: ActiveJob | undefined
-  const pauseRequests = new Set<string>()
-  let wake = false
+  // SQLite 保存两个队列的待办项。每个阶段只运行一个任务，互不占用对方的名额。
+  const workers: Record<JobPhase, Worker> = { fetch: { wake: false }, html: { wake: false } }
   let shutdown = false
   let nextRequestAt = 0
 
@@ -178,8 +178,9 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
 
   async function snapshot(job: BackupJobRow, database = knex) {
     const config = savedConfig(job.config)
-    const exportProgress: HtmlProgress | undefined = active?.id === job.id
-      ? active.exportProgress : job.export_progress ? JSON.parse(job.export_progress) : undefined
+    const exporting = workers.html.active
+    const exportProgress: HtmlProgress | undefined = exporting?.id === job.id && job.status === 'running'
+      ? exporting.exportProgress : job.export_progress ? JSON.parse(job.export_progress) : undefined
     const [targets, artifacts, progress] = await Promise.all([
       database<BackupTargetWithUser>(TARGETS)
         .select(`${TARGETS}.*`, database.raw(`
@@ -250,7 +251,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
   async function detailRetryPlan(database: Knex, jobId: string) {
     const original = await getJob(jobId, database)
     const config = savedConfig(original.config)
-    // 进入 HTML 阶段后抓取已结束，补抓可立即入队，由同一个 worker 串行执行。
+    // 补抓只需等待正在执行的抓取任务，不必等原任务导出完毕。
     if (original.phase !== 'html') throw new JobError('FETCH_NOT_FINISHED', '请等当前任务抓取结束后再补抓详情')
     await checkDetailRetry(database, jobId)
     if (config.isSkipFetch || !await pendingDetails(database, config, jobId).first('pending_detail.post_id')) {
@@ -289,7 +290,7 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     })
     const result = await snapshot(job)
     onEvent?.(job.id, { event: 'job_created', config, loginUid: job.login_uid, ...('jobId' in request && { retryOf: request }) })
-    kick()
+    kick(job.phase)
     return result
   }
 
@@ -340,11 +341,12 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
 
   async function run(job: BackupJobRow, task: ActiveJob) {
     const { signal } = task.controller
-    let phase = job.phase
+    const { phase } = job
     try {
+      signal.throwIfAborted()
       const config = savedConfig(job.config)
       onEvent?.(job.id, { event: 'job_started', phase, config, loginUid: job.login_uid })
-      if (job.phase === 'fetch' && !config.isSkipFetch) {
+      if (phase === 'fetch') {
         const verified = await auth.check()
         onEvent?.(job.id, { event: 'login_checked', ...verified })
         signal.throwIfAborted()
@@ -367,10 +369,15 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
           await scanTarget(knex, target, config, fetcher, options)
           onEvent?.(job.id, { event: 'target_complete', uid: target.account_uid })
         }
+        // 和 pause 通过同一个数据库事务队列串行交接，防止暂停请求落在两个阶段之间。
+        await knex.transaction(async database => {
+          signal.throwIfAborted()
+          await setJob(job.id, { phase: 'html', status: 'queued', export_progress: null }, database)
+        })
+        onEvent?.(job.id, { event: 'html_queued' })
+        kick('html')
+        return
       }
-      signal.throwIfAborted()
-      phase = 'html'
-      await setJob(job.id, { phase, export_progress: null })
       onEvent?.(job.id, { event: 'html_started' })
       const artifacts = await renderExport(task, config)
       signal.throwIfAborted()
@@ -397,11 +404,11 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
         message = ''
       } else if (error instanceof PdfBrowserError) {
         message = error.message
-      } else if (error?.code === 'LOGIN_REQUIRED') {
+      } else if (phase === 'fetch' && error?.code === 'LOGIN_REQUIRED') {
         if (!(error instanceof JobError) && job.login_uid) auth.requireLogin(job.login_uid)
         status = 'waiting_login'
         message = error instanceof JobError ? error.message : '微博登录已失效，请用原账号登录后点击「继续」'
-      } else if (NETWORK_ERRORS.has(error?.code)) {
+      } else if (phase === 'fetch' && NETWORK_ERRORS.has(error?.code)) {
         const verified = error.code === 'WEIBO_RATE_LIMITED' ? undefined : await auth.check().catch(() => undefined)
         status = verified?.state === 'login_required' ? 'waiting_login' : 'waiting_network'
         message = status === 'waiting_login' ? '微博登录已失效，请用原账号登录后点击「继续」' : fetchProblem(error)
@@ -411,31 +418,36 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     }
   }
 
-  function kick() {
-    wake = true
-    if (work || shutdown) return
-    work = (async () => {
+  function kick(phase: JobPhase) {
+    const worker = workers[phase]
+    worker.wake = true
+    if (worker.work || shutdown) return
+    worker.work = (async () => {
       while (!shutdown) {
-        wake = false
-        const job = await knex(JOBS).where({ status: 'queued' }).orderBy('created_at').first()
-        if (!job) break
-        if (!await knex(JOBS).where({ id: job.id, status: 'queued' }).update({ status: 'running', updated_at: Date.now() })) continue
-        const controller = new AbortController()
-        active = { id: job.id, controller }
-        if (shutdown || pauseRequests.delete(job.id)) controller.abort()
-        try { await run(job, active) }
-        catch (error) {
-          onEvent?.(job.id, { event: 'worker_failed', error })
+        worker.wake = false
+        const queued = { status: 'queued', phase }
+        const job: BackupJobRow | undefined = await knex(JOBS).where(queued).orderBy('created_at').orderBy('rowid').first()
+        if (!job || shutdown) break
+        // 先登记停止信号，再将任务改为运行中。排队时已被暂停的任务不能被领取。
+        const task = { id: job.id, controller: new AbortController() }
+        worker.active = task
+        try {
+          const claimed = await knex(JOBS).where({ ...queued, id: job.id })
+            .update({ status: 'running', updated_at: Date.now(), export_progress: null })
+          if (claimed) await run(job, task)
+        } catch (error) {
+          onEvent?.(job.id, { event: 'worker_failed', phase, error })
           throw error
+        } finally {
+          worker.active = undefined
         }
-        finally { active = undefined }
       }
     })().catch(error => {
-      onEvent?.('service', { event: 'queue_failed', error })
+      onEvent?.('service', { event: 'queue_failed', phase, error })
       console.error('稳部落任务数据库操作失败', error)
     }).finally(() => {
-      work = undefined
-      if (wake && !shutdown) kick()
+      worker.work = undefined
+      if (worker.wake && !shutdown) kick(phase)
     })
   }
 
@@ -449,7 +461,10 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       })
     },
     async list() {
-      const jobs = await knex(JOBS).orderBy('created_at', 'desc').limit(100)
+      // 导出可能持续很久，不能让新建任务把仍在运行或等待的任务挤出可操作列表。
+      const recent = knex(JOBS).select('id').orderBy('created_at', 'desc').orderBy('rowid', 'desc').limit(100)
+      const jobs = await knex(JOBS).whereIn('id', recent).orWhereIn('status', ['queued', 'running'])
+        .orderBy('created_at', 'desc').orderBy('rowid', 'desc')
       return Promise.all(jobs.map(job => snapshot(job)))
     },
     create(input: Partial<BackupTaskConfig>) {
@@ -478,21 +493,20 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
           await database(JOBS).where({ id, status: job.status }).update({ status: 'queued', error: '', updated_at: Date.now() })
         })
       }
-      kick()
+      kick(job.status === 'needs_rescan' ? 'fetch' : job.phase)
       return snapshot(await getJob(id))
     },
     async pause(id: string) {
-      const job = await getJob(id)
-      onEvent?.(id, { event: 'pause_requested', status: job.status })
-      if (active?.id === id) active.controller.abort()
-      else if (job.status === 'running') pauseRequests.add(id)
-      if (['queued', 'interrupted', 'waiting_login', 'waiting_network'].includes(job.status)) {
-        const changed = await knex(JOBS).where({ id, status: job.status }).update({ status: 'paused', updated_at: Date.now() })
-        if (!changed && job.status === 'queued') {
-          if (active?.id === id) active.controller.abort()
-          else if ((await getJob(id)).status === 'running') pauseRequests.add(id)
+      await knex.transaction(async database => {
+        const job = await getJob(id, database)
+        onEvent?.(id, { event: 'pause_requested', phase: job.phase, status: job.status })
+        if (job.status === 'running') {
+          const task = workers[job.phase].active
+          if (task?.id === id) task.controller.abort()
+        } else if (['queued', 'interrupted', 'waiting_login', 'waiting_network'].includes(job.status)) {
+          await setJob(id, { status: 'paused' }, database)
         }
-      }
+      })
       return snapshot(await getJob(id))
     },
     async getArtifact(jobId: string, id: string) {
@@ -502,8 +516,8 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     },
     async shutdown() {
       shutdown = true
-      active?.controller.abort()
-      await work
+      for (const worker of Object.values(workers)) worker.active?.controller.abort()
+      await Promise.all(Object.values(workers).map(worker => worker.work))
     },
   }
 }

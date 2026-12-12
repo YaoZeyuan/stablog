@@ -55,6 +55,22 @@ test('运行日志标出首批已覆盖的日期', () => {
   assert.match(summary(list.children[0]), /首批已覆盖 2024-11-01 至 2024-12-31/)
 })
 
+test('日志能区分抓取阶段、抓取结束等待导出以及实际开始导出', () => {
+  const list = container()
+  renderLogEvents(list, events(
+    { time, event: 'job_started', phase: 'fetch' },
+    { time, event: 'html_queued' },
+    { time, event: 'job_started', phase: 'html' },
+    { time, event: 'html_started' },
+  ), false)
+  const [started, exporting, queued, fetching] = list.children
+  assert.match(summary(fetching), /抓取阶段/)
+  assert.equal(queued.dataset.level, 'info')
+  assert.match(summary(queued), /等待导出.*抓取已结束/)
+  assert.match(summary(exporting), /导出阶段/)
+  assert.match(summary(started), /开始导出/)
+})
+
 const first = '11111111-1111-4111-8111-111111111111'
 const second = '22222222-2222-4222-8222-222222222222'
 const filename = '33333333-3333-4333-8333-333333333333.txt'

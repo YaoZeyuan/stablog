@@ -315,4 +315,28 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.equal(volumes.length, 2)
     assert.ok(volumes[1].filename.endsWith('(2025-01-01~2025-01-01).zip'))
   })
+
+  await t.test('导出下载图片期间允许同一账号继续入库，当前卷仍使用已读取的微博', async t => {
+    const account = { id: '77', screen_name: '并行备份', avatar_hd: 'https://wx1.sinaimg.cn/large/concurrent.png' }
+    const add = (id, text) => knex('total_mblog').insert({
+      id, account_uid: account.id, post_publish_at: timestamp,
+      raw_json: JSON.stringify({ id, mid: id, user: account, created_timestamp_at: timestamp, text }),
+    })
+    await knex('total_user').insert({ account_uid: account.id, raw_json: JSON.stringify(account) })
+    await add('7701', '首条微博')
+    const fetch = t.mock.method(globalThis, 'fetch', async () => {
+      await add('7702', '下载图片时抓到的新微博')
+      return new Response(image, { headers: { 'content-type': 'image/png' } })
+    })
+    const config = { ...options.config, configList: [{ uid: account.id }] }
+    async function exportedPage(jobId) {
+      const [volume] = await renderHtml({ config, jobId })
+      return readZipEntries(await readFile(volume.archivePath)).get('html/2025-01-01.html').toString('utf8')
+    }
+    const first = await exportedPage('before-insert')
+    assert.match(first, /首条微博/)
+    assert.doesNotMatch(first, /新微博/)
+    assert.match(await exportedPage('after-insert'), /下载图片时抓到的新微博/)
+    assert.equal(fetch.mock.callCount(), 1)
+  })
 })

@@ -233,6 +233,42 @@ test('task filter keeps recoverable failures and unfinished details under 需处
   assert.equal(group('complete'), 'complete')
 })
 
+test('任务卡和日志选择器分别显示抓取、导出和各自排队的任务', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const make = (id, phase, status, stage) => ({
+    id, phase, status, config: { ...browser.taskConfig(), isSkipFetch: phase === 'html' },
+    targets: [{ uid: '42', stage: phase === 'fetch' ? 'pending' : 'complete' }], artifacts: [],
+    exportProgress: stage && { stage, total: 3, downloaded: 1, cached: 1, failed: 0, volumes: 1, completedVolumes: 0 },
+  })
+  const jobs = [
+    make('fetch-1', 'fetch', 'running'), make('fetch-2', 'fetch', 'queued'),
+    make('zip-1', 'html', 'running', 'packing'), make('pdf-2', 'html', 'running', 'pdf'),
+    make('image-3', 'html', 'queued', 'images'), make('paused', 'html', 'paused', 'packing'),
+  ]
+  browser.jobs = jobs
+  new Script('currentJobs = jobs').runInContext(browser)
+  const list = field('job-list')
+  const summary = field('job-queue')
+  const options = field('log-jobs')
+  list.replaceChildren = options.replaceChildren = function (...items) { this.children = items }
+  field('job-filter').value = 'all'
+  browser.displayJobs()
+  assert.equal(summary.hidden, false)
+  assert.equal(summary.textContent, '抓取中 1 项 · 等待抓取 1 项 · 导出中 2 项 · 等待导出 1 项')
+  const labels = ['正在抓取', '等待抓取', '正在打包 ZIP', '正在生成 PDF', '等待导出', '已暂停']
+  assert.deepEqual(list.children.map(card => card.children[0].children.at(-1).textContent), labels)
+  assert.equal(list.children[4].children.some(node => node.className === 'export-progress'), false)
+  browser.updateLogJobs(jobs)
+  assert.deepEqual(options.children.map(option => option.textContent.split(' · ')[0]), labels)
+  assert.equal(browser.jobStatus(make('images', 'html', 'running', 'images')), '正在处理图片')
+  assert.equal(browser.jobStatus(make('pages', 'html', 'running', 'preparing')), '正在整理 HTML')
+  field('job-filter').value = 'paused'
+  browser.displayJobs()
+  assert.equal(summary.hidden, true)
+  assert.equal(list.children.length, 1)
+})
+
 test('本地档案默认从旧到新，切换排序回到首页，翻页和换账号保留当前顺序', async () => {
   const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
   const radios = markup.match(/<input\b[^>]*name="archiveOrder"[^>]*>/g)
@@ -696,6 +732,8 @@ test('task tables show list differences only after retrieval, keeping incomplete
   assert.ok(!retry({ ...job, status: 'running', phase: 'fetch' }))
   const generating = { ...job, status: 'running' }
   const button = retry(generating)
+  assert.match(button.title, /抓取任务依次执行，无需等待/)
+  assert.ok(retry({ ...job, status: 'queued' }))
   button.click()
   button.click()
   await new Promise(resolve => setImmediate(resolve))
@@ -704,6 +742,10 @@ test('task tables show list differences only after retrieval, keeping incomplete
   assert.ok(actions(generating).find(button => button.textContent === '详情重试已排队').disabled)
   new Script("currentJobs[0].status = 'running'").runInContext(browser)
   assert.ok(actions(job).find(button => button.textContent === '正在重试详情').disabled)
+  new Script("currentJobs[0].phase = 'html'").runInContext(browser)
+  assert.ok(actions(job).find(button => button.textContent === '重试任务导出中').disabled)
+  new Script("currentJobs[0].status = 'queued'").runInContext(browser)
+  assert.ok(actions(job).find(button => button.textContent === '重试任务等待导出').disabled)
   new Script('currentJobs = []').runInContext(browser)
   assert.ok(actions({ ...job, status: 'failed' }).some(button => button.textContent === '重试任务'))
   assert.equal(config.onlyRetry, false)

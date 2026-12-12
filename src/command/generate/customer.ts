@@ -48,19 +48,24 @@ export class GenerateCustomer extends Base {
 
     for (const { uid } of config.configList) {
       this.signal?.throwIfAborted()
-      const userInfo = await MMblogUser.asyncGetUserInfo(uid)
+      // 同一账号的资料和微博使用同一个读快照。渲染、下载和打包期间释放连接供抓取写入。
+      const { userInfo, posts } = await MMblog.rawClient.transaction(async db => {
+        const userInfo = await MMblogUser.asyncGetUserInfo(uid, db)
+        const posts = userInfo?.screen_name ? await MMblog.asyncGetMblogList(
+          uid,
+          config.outputStartAtMs / 1000,
+          (config.outputEndAtMs ?? Date.now()) / 1000,
+          config.isOnlyOriginal ? [0] : [0, 1],
+          config.isOnlyArticle ? [1] : [0, 1],
+          db,
+        ) : []
+        return { userInfo, posts }
+      })
       if (!userInfo?.screen_name) {
         this.log(`未找到微博用户 ${uid} 的备份数据`)
         continue
       }
 
-      const posts = await MMblog.asyncGetMblogList(
-        uid,
-        config.outputStartAtMs / 1000,
-        (config.outputEndAtMs ?? Date.now()) / 1000,
-        config.isOnlyOriginal ? [0] : [0, 1],
-        config.isOnlyArticle ? [1] : [0, 1]
-      )
       const volumes = this.groupVolumes(posts, config)
       this.log(`开始输出 ${userInfo.screen_name} 的 ${posts.length} 条微博，共 ${volumes.length} 卷`)
 
