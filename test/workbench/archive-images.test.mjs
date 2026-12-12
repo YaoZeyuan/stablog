@@ -191,10 +191,17 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const stylesheetTags = Array.from(html.matchAll(/<link\b[^>]*>/gi), match => match[0])
     .filter(tag => attribute(tag, 'rel') === 'stylesheet')
   const stylesheets = stylesheetTags.map(tag => resolveAsset(attribute(tag, 'href')))
-  assert.deepEqual(stylesheets.toSorted(), ['css/bootstrap.css', 'css/customer.css', 'css/markdown.css', 'css/normalize.css'])
-  for (const name of [...stylesheets, 'html/index.html', 'font/iconfont.ttf', 'image/sprite.svg']) {
+  assert.deepEqual(stylesheets.toSorted(), ['css/archive-preview.css', 'css/customer.css', 'css/markdown.css', 'css/normalize.css'])
+  for (const name of [...stylesheets, 'html/index.html', 'css/catalog.css']) {
     assert.ok(files.has(name), `ZIP entry is missing for ${name}`)
   }
+  const catalog = files.get('html/index.html').toString('utf8')
+  const day = page.slice(5, -5)
+  assert.match(catalog, /href="\.\.\/css\/catalog\.css"/)
+  assert.ok(catalog.includes(`id="day-${day}" href="./${day}.html"`))
+  assert.doesNotMatch(catalog, /<script\b|\sonclick=/i)
+  assert.ok(html.includes(`href="./index.html#day-${day}"`))
+  assert.ok(html.includes('name="viewport"'))
 
   await t.test('resuming skips completed ZIPs and a new export reuses cached images', async () => {
     const requestCount = requests.length

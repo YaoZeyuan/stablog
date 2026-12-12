@@ -69,6 +69,9 @@ importers:
 
   website:
     devDependencies:
+      fflate:
+        specifier: 0.8.2
+        version: 0.8.2
       vitepress:
         specifier: 1.6.4
         version: 1.6.4(@algolia/client-search@5.65.1)(@types/node@22.20.1)(axios@1.22.0(debug@4.3.4))(postcss@8.5.34)(react-dom@16.14.0(react@16.14.0))(react@16.14.0)(search-insights@2.17.3)(typescript@5.6.3)
@@ -816,6 +819,9 @@ packages:
 
   estree-walker@2.0.2:
     resolution: {integrity: sha512-Rfkk/Mp/DL7JVje3u18FxFujQlTNR2q6QfMSMB7AvCBx91NGj/ba3kCfza0f6dVDbw7YlRf/nDrn7pQrCCyQ/w==}
+
+  fflate@0.8.2:
+    resolution: {integrity: sha512-cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==}
 
   focus-trap@7.8.0:
     resolution: {integrity: sha512-/yNdlIkpWbM0ptxno3ONTuf+2g318kh2ez3KSeZN5dZ8YC6AAmgeWz+GasYYiBJPFaYcSAPeu4GfhUaChzIJXA==}
@@ -2067,6 +2073,8 @@ snapshots:
   esm@3.2.25: {}
 
   estree-walker@2.0.2: {}
+
+  fflate@0.8.2: {}
 
   focus-trap@7.8.0:
     dependencies:

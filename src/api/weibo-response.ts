@@ -46,6 +46,12 @@ const picture = z.looseObject({
   mw2000: image.optional(),
 })
 
+// 老文章卡片也会携带 duration: ""。时长仅用于展示，不能因为它缺失或无效而拒绝整页微博。
+const mediaDuration = z.union([
+  z.number(),
+  z.string().trim().regex(/^\d+(?:\.\d+)?$/).transform(Number),
+]).pipe(z.number().nonnegative()).optional().catch(undefined)
+
 const pageInfo = z.looseObject({
   type: z.union([z.string(), z.number()]).optional(),
   object_type: z.string().optional(),
@@ -54,7 +60,7 @@ const pageInfo = z.looseObject({
   object_id: z.string().optional(),
   page_pic: z.union([z.string(), image]).optional(),
   play_count: z.union([z.string(), z.number()]).optional(),
-  media_info: z.looseObject({ duration: z.number().nonnegative().optional() }).optional(),
+  media_info: z.looseObject({ duration: mediaDuration }).optional(),
 }).transform(value => {
   const kind = value.object_type || value.source_type
   return {

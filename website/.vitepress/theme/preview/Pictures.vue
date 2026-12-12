@@ -15,8 +15,11 @@ function step(delta: number) {
   index.value = (index.value + delta + props.photos.length) % props.photos.length
 }
 
-// 按自然宽高比等高排版。奇数张先放一幅横图，余下每两张一行。
+const isTall = (photo: Photo) => photo.height > 2 * photo.width
+
+// 同组有长图时全部通栏，避免图片中的文字被缩小。
 const rows = computed(() => {
+  if (props.photos.some(isTall)) return props.photos.map(photo => [photo])
   const groups: Photo[][] = []
   let i = 0
   if (props.photos.length % 2) groups.push([props.photos[i++]])
@@ -29,7 +32,7 @@ const rows = computed(() => {
   <figure v-if="pdf" class="print-photos">
     <figcaption v-if="inline">{{ inline }} 的配图</figcaption>
     <div v-for="(row, n) in rows" :key="n">
-      <img v-for="image in row" :key="image.src" v-bind="image" :style="{ flexGrow: image.width / image.height }">
+      <img v-for="image in row" :key="image.src" v-bind="image" :style="{ flexGrow: row.length === 1 ? 1 : image.width / image.height }">
     </div>
   </figure>
   <template v-else>
@@ -38,7 +41,8 @@ const rows = computed(() => {
     </button>
     <div v-else class="post-pictures" :data-size="photos.length">
       <button v-for="(image, i) in photos" :key="image.src" type="button" :aria-label="'放大图片，' + image.alt" @click="show(i)">
-        <img v-bind="image">
+        <img v-bind="image" :class="{ tall: isTall(image) }">
+        <span v-if="isTall(image) && photos.length > 1" class="tall-tag">长图</span>
       </button>
     </div>
     <dialog ref="dialog" class="photo-viewer" aria-label="查看原图" @click.self="dialog?.close()"
@@ -57,9 +61,11 @@ const rows = computed(() => {
 <style scoped>
 .post-pictures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 8px }
 .post-pictures[data-size="1"] { display: block; max-width: 100% }
-.post-pictures button { display: block; width: 100%; overflow: hidden; border-radius: 8px; cursor: zoom-in; background: #eef1f2 }
+.post-pictures button { display: block; position: relative; width: 100%; overflow: hidden; border-radius: 8px; cursor: zoom-in; background: #eef1f2 }
 .post-pictures img { display: block; width: 100%; height: auto; transition: filter .15s }
 .post-pictures:not([data-size="1"]) img { aspect-ratio: 1; object-fit: cover }
+.post-pictures img.tall { object-position: top }
+.tall-tag { position: absolute; bottom: 5px; right: 5px; background: #111a; color: white; font: 12px/18px sans-serif; padding: 0 5px; border-radius: 4px }
 .post-pictures img:hover { filter: brightness(.92) }
 .inline-photo { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; color: #eb7340; vertical-align: top; font: inherit }
 .inline-photo svg { width: 15px }

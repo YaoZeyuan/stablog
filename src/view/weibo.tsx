@@ -32,9 +32,9 @@ export default class Weibo extends Base {
     if (renderGuideLineConfig.renderGuideLine) {
       const { beforeRecord, nextRecord } = renderGuideLineConfig
       const guideEle = this.generateFooterGuideAction({
-        backUrl: beforeRecord ? `./${beforeRecord.title}.html` : '#',
-        indexUrl: './index.html',
-        nextUrl: nextRecord ? `./${nextRecord.title}.html` : '#',
+        date: title,
+        previous: beforeRecord?.title,
+        next: nextRecord?.title,
       })
       mblogElementList.push(guideEle)
     }

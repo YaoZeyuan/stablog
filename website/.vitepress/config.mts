@@ -1,10 +1,49 @@
 import { defineConfig } from 'vitepress'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { unzipSync } from 'fflate'
+
+// 在线试读与下载使用同一个静态样书。站点构建无需启动插件或浏览器。
+const bookPath = '/showcase/book/'
+const types = {
+  html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', png: 'image/png', svg: 'image/svg+xml', webp: 'image/webp',
+}
+function sampleBook() {
+  const bytes = readFileSync(new URL('../public/showcase/sample-book.zip', import.meta.url))
+  const files = unzipSync(bytes, { filter: ({ name }) =>
+    /^(?:(?:html|image|css)\/[\w-]+\.[\w]+|credits\.txt)$/.test(name) })
+  if (!files['html/index.html']) throw new Error('示例电子书缺少目录页')
+  return files
+}
 
 export default defineConfig({
   lang: 'zh-CN',
   title: '稳部落',
   description: '在 DeepSeek Harness 中备份微博，浏览本地档案，导出离线 HTML 电子书和可搜索正文的 PDF。',
   appearance: false,
+  buildEnd({ outDir }) {
+    for (const [name, data] of Object.entries(sampleBook())) {
+      const destination = join(outDir, bookPath, name)
+      mkdirSync(dirname(destination), { recursive: true })
+      writeFileSync(destination, data)
+    }
+  },
+  vite: {
+    plugins: [{
+      name: 'stablog-sample-book',
+      configureServer(server) {
+        const files = sampleBook()
+        server.middlewares.use(bookPath, (request, response, next) => {
+          const name = request.url?.slice(1).split('?')[0] ?? ''
+          const type = types[name.split('.').at(-1) as keyof typeof types]
+          if (!type || !Object.hasOwn(files, name)) return next()
+          response.setHeader('Content-Type', type)
+          response.end(files[name])
+        })
+      },
+    }],
+  },
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
   ],

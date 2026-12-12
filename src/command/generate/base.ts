@@ -159,9 +159,8 @@ class GenerateBase extends Base {
     this.archivedImages.clear()
     fs.mkdirSync(this.htmlCacheHtmlPath, { recursive: true })
     const resources = {
-      css: ['bootstrap.css', 'customer.css', 'markdown.css', 'normalize.css'],
-      font: ['iconfont.ttf'],
-      image: ['cover.jpg', 'kanshan.png', 'sprite.svg', 'default-avatar.gif'],
+      css: ['archive-preview.css', 'catalog.css', 'customer.css', 'markdown.css', 'normalize.css'],
+      image: ['default-avatar.gif'],
     }
     for (const [directory, filenames] of Object.entries(resources)) {
       const destination = path.join(this.htmlCachePath, directory)

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1740" viewBox="0 0 720 1740"
+  role="img" aria-labelledby="title desc" font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
+  <title id="title">沿湖慢行</title>
+  <desc id="desc">阿梨的湖畔手记。清晨看船，上午穿过林间木桥，午后在芦苇浅滩休息，傍晚在日落湾等晚霞。</desc>
+  <rect width="720" height="1740" fill="#fbf6e9"/>
+  <path fill="#133f3b" d="M0 0H720V365H0Z"/>
+  <g fill="#fff7e7">
+    <text x="52" y="72" font-size="27" letter-spacing="4">湖畔手记</text>
+    <path stroke="#b7cfc1" stroke-width="2" d="M206 63H420"/>
+    <text x="52" y="205" font-size="92" font-weight="700" letter-spacing="5"
+      font-family="Songti SC, SimSun, serif">沿湖慢行</text>
+    <text x="56" y="284" font-size="32" fill="#c8ded2" letter-spacing="3">从日出走到日落</text>
+  </g>
+  <circle cx="607" cy="162" r="71" fill="#fa965f"/>
+  <path fill="#133f3b" d="M455 212 547 158 612 196 674 144 720 180V260H455Z"/>
+  <g stroke="#f8ebc9" fill="none" stroke-width="4" stroke-linecap="round">
+    <path d="M463 207 547 158 612 196M588 182 674 144 720 180"/>
+    <path d="M494 228H719M465 250H661M552 272H704M594 294H672" stroke="#8bb1a3"/>
+  </g>
+  <path d="M68 449V1289" stroke="#aec5b3" stroke-width="4" stroke-dasharray="5 9"/>
+  <path d="M118 681H659M118 961H659M118 1241H659" stroke="#d2d5c5" stroke-width="2"/>
+  <g stroke="#fbf6e9" stroke-width="8" fill="#df7241">
+    <circle cx="68" cy="449" r="19"/>
+    <circle cx="68" cy="729" r="19"/>
+    <circle cx="68" cy="1009" r="19"/>
+    <circle cx="68" cy="1289" r="19"/>
+  </g>
+  <g fill="#a14b29" font-size="32" font-weight="bold" letter-spacing="2">
+    <text x="118" y="460">06:30</text>
+    <text x="118" y="740">09:10</text>
+    <text x="118" y="1020">13:45</text>
+    <text x="118" y="1300">17:20</text>
+  </g>
+  <g fill="#42695a" font-size="28" text-anchor="end">
+    <text x="659" y="460">起点</text>
+    <text x="659" y="740">2.1 km</text>
+    <text x="659" y="1020">4.8 km</text>
+    <text x="659" y="1300">7.4 km</text>
+  </g>
+  <g fill="#123f39" font-size="48" font-weight="bold" letter-spacing="2">
+    <text x="116" y="530">北岸码头</text>
+    <text x="116" y="810">松林木桥</text>
+    <text x="116" y="1090">芦苇浅滩</text>
+    <text x="116" y="1370">日落湾</text>
+  </g>
+  <g fill="#354e46" font-size="34">
+    <text x="116" y="592">先坐下来吃早餐。第一艘船</text>
+    <text x="116" y="643">划过时，湖水刚好变成金色。</text>
+    <text x="116" y="872">循着水声穿过松林，走到桥上</text>
+    <text x="116" y="923">再回头，能看见一整条瀑布。</text>
+    <text x="116" y="1152">找块平坦的石头歇歇脚，听风</text>
+    <text x="116" y="1203">一阵一阵吹过芦苇荡。</text>
+    <text x="116" y="1432">太阳落下去以后又等了半小时，</text>
+    <text x="116" y="1483">粉色的云才从山后飘过来。</text>
+  </g>
+  <path fill="#133f3b" d="M0 1560H720V1740H0Z"/>
+  <g fill="#fff7e7">
+    <text x="55" y="1636" font-size="34" font-weight="bold">阿梨在路上</text>
+    <text x="56" y="1690" font-size="26" fill="#c8ded2" letter-spacing="2">二〇二六年冬</text>
+    <text x="665" y="1668" font-size="60" text-anchor="end" font-family="Georgia, serif" font-style="italic">7.4 km</text>
+  </g>
+</svg>

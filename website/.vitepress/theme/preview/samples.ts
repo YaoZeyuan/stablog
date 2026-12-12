@@ -5,6 +5,7 @@ export const scenes = [
   { id: 'single', title: '单图微博', author: 2, time: '12-10 17:42', counts: [82, 125, 2513] },
   { id: 'thread', title: '转发链图片', author: 3, time: '12-10 14:20', counts: [18, 42, 356] },
   { id: 'grid', title: '九宫格', author: 1, time: '12-09 20:06', counts: [176, 278, 3681] },
+  { id: 'tall', title: '长图与照片', author: 1, time: '12-09 16:35', counts: [67, 39, 812] },
   { id: 'text', title: '文字与表情', author: 3, time: '12-09 12:18', counts: [2, 19, 108] },
   { id: 'long', title: '长微博', author: 2, time: '12-08 23:53', counts: [29, 61, 764] },
   { id: 'video', title: '视频封面', author: 3, time: '12-08 16:10', counts: [56, 35, 892] },
@@ -36,6 +37,10 @@ export const photos = {
   9: photo(9, '日落时分的山峰与湿地', 960, 641),
 }
 export type Photo = typeof photos[1]
+export const itinerary: Photo = {
+  src: asset('itinerary.svg'), width: 720, height: 1740,
+  alt: '沿湖慢行路线，清晨从北岸码头出发，穿过松林木桥和芦苇浅滩，傍晚抵达日落湾',
+}
 
 export const markdown = `## 这次拍湖景，用到了什么？
 

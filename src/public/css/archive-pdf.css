@@ -1,51 +1,82 @@
-/* 离线打印单独加载，宽度与排版时的视口一致。 */
+/* 与预览样张同宽，页面上下留白交给 @page，超长微博续页时仍有页脚。 */
 * { print-color-adjust: exact; -webkit-print-color-adjust: exact }
 html, body#archive-preview {
   margin: 0;
   padding: 0;
-  background: #f1f4f2;
-  color: #253831;
+  background: #fff;
+  color: #333;
+  font: 16px/27px Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  overflow-wrap: anywhere;
 }
 #archive-preview .container { display: block; width: 100%; max-width: none; margin: 0; padding: 0 }
-#archive-preview .mblog-container { display: flow-root; padding: 16px 16px 10px }
+#archive-preview .mblog-container { display: flow-root; margin: 0; padding: 0 30px 14px }
 #archive-preview .mblog-container + .mblog-container { break-before: page }
-#archive-preview .card { margin: 0; border: 1px solid #dce5e0; border-radius: 12px }
-#archive-preview .m-text-box h3 { color: #1f463a; font-size: 16px }
-#archive-preview .m-text-box h4 { color: #60746b }
-#archive-preview .m-avatar-box .m-icon,
-#archive-preview .weibo-markdown-actions,
-#archive-preview .weibo-markdown-switch { display: none }
-#archive-preview .weibo-main { font-size: 16px }
+#archive-preview .card, #archive-preview .card-wrap, #archive-preview .card-main {
+  margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; overflow: visible;
+}
+#archive-preview .m-avatar-box { padding: 0; margin: 0; break-after: avoid }
+#archive-preview .m-avatar-box .m-img-box,
+#archive-preview .m-avatar-box .m-img-box img { width: 44px; height: 44px }
+#archive-preview .m-text-box h3 { color: #333; font-size: 16px; font-weight: 700 }
+#archive-preview .m-text-box h4 { color: #717875; font-size: 13px; line-height: 16px; margin-top: 5px }
+#archive-preview button, #archive-preview .weibo-markdown-actions,
+#archive-preview .weibo-markdown-source, #archive-preview .weibo-markdown-switch { display: none }
+#archive-preview .weibo-main { margin: 14px 0 0; font-size: 16px; line-height: 27px }
+#archive-preview .weibo-og { padding: 0 }
 #archive-preview .weibo-text { line-height: 27px }
-#archive-preview .weibo-og { padding: 14px 18px 16px }
-#archive-preview .weibo-markdown { padding: 6px 10px 9px; position: static }
-#archive-preview .markdown-body { font-size: 15px; line-height: 25px }
-#archive-preview .markdown-body h2 { color: #205140; font-size: 17px }
-#archive-preview .markdown-body blockquote { margin: 14px 0; color: #36564a; border-color: #9cb9ab }
-#archive-preview .markdown-body :is(pre, pre code) { white-space: pre-wrap; overflow-wrap: anywhere }
+#archive-preview .weibo-text a { color: #bd5729 }
+#archive-preview .weibo-rp {
+  margin-top: 8px; padding: 12px 16px 16px; border-left: 3px solid #ccd7d1;
+  background: #f6f7f7; border-radius: 0; font-size: 16px;
+}
+#archive-preview .weibo-rp .weibo-text { margin: 0 }
+#archive-preview .weibo-rp .quote-author a { color: #333 }
 #archive-preview .weibo-main table { display: table; width: 100%; table-layout: fixed }
 #archive-preview .weibo-main :is(th, td) { white-space: normal; overflow-wrap: anywhere; padding: 4px }
-#archive-preview .weibo-rp { font-size: 15px; padding: 12px 18px 15px; background: #f6f8f7 }
-#archive-preview .weibo-rp .weibo-text { margin: 0 0 10px }
-#archive-preview .weibo-rp .weibo-img-list-container .m-img-box { margin: 0 }
-#archive-preview .weibo-img-list-container,
-#archive-preview .weibo-img-list-container img { break-after: auto !important }
-#archive-preview .weibo-img-list-container img { display: block; max-height: 12000px; border-radius: 8px }
-#archive-preview .archive-photo-thumb { display: block; max-width: 100% }
-#archive-preview .m-ctrl-box { height: 42px; break-inside: avoid }
-#archive-preview .m-ctrl-box .m-diy-btn { color: #60746b }
-#archive-preview .m-ctrl-box .m-font,
-#archive-preview .m-ctrl-box .m-icon-like { font: 13px system-ui, sans-serif }
-#archive-preview .m-ctrl-box .m-icon-like { background: none; width: auto; height: auto }
-#archive-preview .m-font-forward::before { content: "转发" }
-#archive-preview .m-font-comment::before { content: "评论" }
-#archive-preview .m-icon-like::before { content: "点赞" }
-.print-index {
-  display: flex;
-  justify-content: space-between;
-  margin: 10px 4px 0;
-  font-size: 12px;
-  color: #52695f;
-  line-height: 18px;
-  break-before: avoid;
+#archive-preview .weibo-main :is(pre, pre code) { white-space: pre-wrap; overflow-wrap: anywhere }
+#archive-preview .article-content :is(pre, table) { overflow: visible }
+#archive-preview .markdown-body, #archive-preview .main_editor .article-content { font-size: 16px; line-height: 27px }
+#archive-preview .main_editor .title { font-size: 21px; line-height: 1.5; font-weight: 700; break-after: avoid }
+
+/* 纸面直接放原图，不沿用交互式缩略图网格。极长的单图等比缩放到可打印高度。 */
+#archive-preview .print-inline-photo {
+  display: block; margin: 10px 0 12px; break-inside: avoid;
+  color: #68716f; font-size: 13px; line-height: 22px;
+}
+#archive-preview .print-inline-photo:not(:last-child) { padding-bottom: 12px; border-bottom: 1px solid #e0e5e2 }
+#archive-preview .m-auto-list:has(img, .archive-image-unavailable) { display: block; margin-top: 10px }
+#archive-preview .m-auto-box { margin-top: 8px; break-inside: avoid }
+#archive-preview .m-auto-box:not(:has(img, .archive-image-unavailable)) { display: none }
+#archive-preview .print-pair { display: grid; align-items: start; gap: 8px }
+#archive-preview .print-pair > * { min-width: 0 }
+#archive-preview .weibo-main img:not(.wb-emoticon, .icon-link) {
+  max-width: 100%; max-height: 12000px; height: auto; aspect-ratio: auto; object-fit: contain;
+}
+#archive-preview .weibo-main :is(.print-inline-photo, .m-auto-list) img {
+  display: block; width: 100%; border-radius: 4px;
+}
+#archive-preview .weibo-video-container { margin-top: 8px; break-inside: avoid }
+#archive-preview .weibo-video-container .video-info-container {
+  position: static; display: flex; gap: 8px; color: #606b65; margin: 0; width: auto; height: auto;
+  font-size: 13px; line-height: 24px; text-shadow: none; background: none; padding: 4px 0;
+}
+#archive-preview .card-video_during { margin-left: auto }
+
+#archive-preview .m-ctrl-box {
+  display: flex; justify-content: flex-start; gap: 24px; margin: 18px 0 0;
+  height: auto; min-height: 0; border: none; color: #686f6c; font-size: 13px; break-inside: avoid;
+}
+#archive-preview .m-ctrl-box .m-diy-btn {
+  flex: none; width: auto; height: auto; gap: 4px; color: inherit; font: inherit;
+}
+#archive-preview .m-ctrl-box h4 { display: inline; margin: 0; font: inherit }
+#archive-preview .m-ctrl-box i { display: none }
+#archive-preview .m-diy-btn::before { content: attr(title) }
+/* 使用页边距盒。负 bottom 的固定元素会让 Chromium 为单条微博再生成一页。 */
+@page {
+  @bottom-left {
+    content: "稳部落 · 微博档案";
+    width: 100%; margin: 0 30px; border-top: 1px solid #dbe2df;
+    font: 12px/18px Arial, "PingFang SC", "Microsoft YaHei", sans-serif; color: #648075;
+  }
 }

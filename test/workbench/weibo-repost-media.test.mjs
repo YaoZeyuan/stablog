@@ -14,6 +14,17 @@ const fid = '1034:1234567890123456'
 const video = { type: 'video', object_id: fid, page_pic: { url: cover }, media_info: { duration: 65 } }
 const link = { href: 'https://video.weibo.com/show?fid=' + fid, target: '_blank', rel: 'noopener noreferrer' }
 
+test('未知媒体时长显示 -:-，同一视频可复用外层时长，零秒与整分整点正常显示', async () => {
+  for (const [duration, label] of [[undefined, '-:-'], [null, '-:-'], ['', '-:-'], [0, '00:00'], [60, '01:00'], [3600, '1:00:00']]) {
+    const post = repost({}, { page_info: { ...video, media_info: { duration } } })
+    for (const html of [preview.render([post]), await new Generator().processContent(Weibo.render([post]))]) {
+      assert.ok(html.includes(`class="card-video_during">${label}</div>`), label)
+    }
+  }
+  const shared = repost({ page_info: video }, { page_info: { ...video, media_info: {} } })
+  assert.match(Weibo.render([shared]), /class="card-video_during">01:05<\/div>/)
+})
+
 function repost(outer, original) {
   return {
     id: '1', user: { id: '42', screen_name: '转发者' }, created_timestamp_at: 1, text: '转发评语', ...outer,

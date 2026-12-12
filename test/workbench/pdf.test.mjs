@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
-import { PDFDict, PDFDocument, PDFName } from 'pdf-lib'
+import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib'
 import { renderHtml } from '../../dist/workbench/html.js'
+import { printablePosts } from '../../dist/workbench/pdf.js'
 import { hasPdfBrowser } from '../../dist/workbench/system-browser.js'
 
 const require = createRequire(import.meta.url)
@@ -12,6 +13,12 @@ const start = Date.parse('2025-01-01T00:00:00+08:00') / 1000
 const day = 86400
 const user = { id: '42', screen_name: '合成账号', avatar_hd: 'https://ss1.sinaimg.cn/orj480/default_avatar_male_180&690' }
 const picture = 'https://wx1.sinaimg.cn/large/pdf-fixture.png'
+const linkedPhoto = height => `https://wx1.sinaimg.cn/large/inline-${height}.svg`
+const svg = height => `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="${height}"><rect width="100" height="${height}" fill="#99c"/></svg>`
+const portrait = height => 'data:image/svg+xml;base64,' + Buffer.from(svg(height)).toString('base64')
+const squares = (count, prefix = 'outer') => Array.from({ length: count }, (_, i) => ({
+  pid: prefix + i, large: { url: picture + '#' + prefix + i },
+}))
 
 function fixture(index) {
   // 前 81 条跨三天、跨 80 条的打印批次。最后一天单独用于验证超长正文分页。
@@ -30,6 +37,21 @@ function fixture(index) {
       pics: [{ pid: 'fixture', large: { url: picture } }],
     }
   }
+  if (index >= 3 && index <= 5) post.pics = squares(index - 2)
+  if (index === 6) post.text = `转发//@阿梨：山顶<a href="${picture}">查看图片</a>//@小林：山脚<a href="${picture}#2">查看图片</a>`
+  if (index >= 7 && index <= 13) post.pics = squares(2)
+  if (index >= 7 && index <= 9) {
+    post.retweeted_status = {
+      id: '44', user: { id: '44', screen_name: '山间来信' }, text: '沿途风景',
+      pics: [{ pid: 'portrait', large: { url: portrait(199 + index - 7) } }, ...squares(2, 'original')],
+    }
+  }
+  if (index === 10 || index === 11) post.text = `转发//@阿梨：山顶<a href="${linkedPhoto(index === 10 ? 200 : 201)}">查看图片</a>`
+  if (index === 12) post.pics.push({ pid: 'broken', large: { url: 'data:image/png;base64,AA==' } })
+  if (index === 13) {
+    post.user = { ...user, avatar_hd: portrait(300) }
+    post.text = `不受头像和图标影响<img class="icon-link" src="${portrait(300)}">`
+  }
   if (index === 80) post.text = '第三天<br>乘车去码头<br>在海边看日落<br>回家'
   if (index === 81) post.text = '第一页开头<br>' + '超长正文，保留每一行。<br>'.repeat(1000) + '最后一页结尾'
   return { id, account_uid: user.id, is_retweet: Number(!!post.retweeted_status), post_publish_at: timestamp, raw_json: JSON.stringify(post) }
@@ -39,6 +61,36 @@ function hasTextLayer(page) {
   const fonts = page.node.Resources()?.lookupMaybe(PDFName.of('Font'), PDFDict)
   return fonts?.keys().some(key => fonts.lookup(key, PDFDict).has(PDFName.of('ToUnicode')))
 }
+
+function assertFolio(page, number, total) {
+  const streams = page.node.Contents()
+  const footer = streams.lookup(streams.size() - 1, PDFRawStream)
+  const text = Buffer.from(decodePDFRawStream(footer).decode()).toString()
+  const label = String(number).padStart(2, '0') + ' / ' + total
+  assert.ok(text.includes('<' + Buffer.from(label).toString('hex').toUpperCase() + '>'), label)
+}
+
+test('PDF 将原图放回各自的转发文字后，保留图注和配图，弹窗编号仅在当天有效', () => {
+  function render(day) {
+    const path = id => '../image/' + day + '-' + id + '.jpg'
+    const link = (id, text = '查看图片') => `<button class="archive-photo-link" popovertarget="archive-photo-${id}"><img src="../image/icon.png">${text}</button><a href="${path(id)}">${text}</a>`
+    const thumb = id => `<button class="archive-photo-thumb" popovertarget="archive-photo-${id}"><img src="${path(id)}"></button>`
+    const viewers = [1, 2, 3].map(id => `<div class="archive-photo" id="archive-photo-${id}" popover="auto"><button>关闭大图</button><img src="${path(id)}"></div>`)
+    return [...printablePosts(`<body><div class="container">
+      <div data-post-id="1"><article class="weibo-main">开头//<a>@阿梨</a>：山顶${link(1)}//@小林:山脚${link(2, '路线图')}
+        <div class="weibo-rp">原博${link(1)}${thumb(1)}${thumb(3)}</div></article></div>
+      <div data-post-id="2">下一条${link(1)}</div>
+    </div>${viewers.join('')}</body>`)]
+  }
+  for (const day of ['周一', '周二']) {
+    const [first, second] = render(day)
+    const sources = html => [...html.matchAll(/src="\.\.\/image\/([^"]+)"/g)].map(match => match[1])
+    assert.deepEqual(sources(first), [day + '-1.jpg', day + '-2.jpg', day + '-1.jpg', day + '-3.jpg'])
+    assert.deepEqual(sources(second), [day + '-1.jpg'])
+    assert.match(first, /山顶.*@阿梨 的配图.*-1\.jpg.*山脚.*@小林 的配图.*路线图.*-2\.jpg/)
+    assert.doesNotMatch(first + second, /button|popover|查看图片|关闭大图|icon\.png/)
+  }
+})
 
 test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t => {
   const root = resolve('tmp')
@@ -70,6 +122,9 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
   const requests = []
   t.mock.method(globalThis, 'fetch', async input => {
     requests.push(String(input))
+    for (const height of [200, 201]) {
+      if (String(input) === linkedPhoto(height)) return new Response(svg(height), { headers: { 'content-type': 'image/svg+xml' } })
+    }
     return new Response(image, { headers: { 'content-type': 'image/png' } })
   })
 
@@ -105,16 +160,31 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.equal(html.readUInt32LE(0), 0x04034b50)
     for (const date of ['01', '02', '03']) assert.ok(html.includes(Buffer.from('html/2025-01-' + date + '.html')))
     assert.ok(!html.includes(Buffer.from(pdf.filename)))
-    assert.deepEqual(requests, [picture])
+    const expectedRequests = [picture, linkedPhoto(200), linkedPhoto(201)].sort()
+    assert.deepEqual(requests.toSorted(), expectedRequests)
 
     const document = await PDFDocument.load(await readFile(pdf.archivePath))
     const pages = document.getPages()
     assert.equal(pages.length, 81)
     const [short, markdown, quoted] = pages
+    assertFolio(short, 1, 81)
+    assertFolio(pages.at(-1), 81, 81)
+    assert.ok(Math.abs(short.getWidth() - 642 * 72 / 96) < 1)
     assert.ok(pages.every(page => Math.abs(page.getWidth() - short.getWidth()) < 1))
     assert.ok(pages.every(hasTextLayer), '合并后各页应保留文字映射')
     assert.ok(markdown.getHeight() > short.getHeight() + 60)
     assert.ok(quoted.getHeight() > short.getHeight() + 100)
+    const [single, pair, triple, replies] = pages.slice(3, 7).map(page => page.getHeight())
+    assert.ok(single > short.getHeight() + 400, '一张方图占满正文宽度')
+    assert.ok(pair > short.getHeight() + 100 && pair < single, '两张方图并排等高')
+    assert.ok(triple > single + 100 && triple < single + 300, '三张方图首张通栏，其余两张并排')
+    assert.ok(replies > triple, '转发链中两张原图均跟随文字完整展开')
+    const [below, equal, above, linkedEqual, linkedAbove, unknown, avatar] = pages.slice(7, 14).map(page => page.getHeight())
+    assert.ok(equal >= below && equal - below < 12, '100×199 与 100×200 均为普通图')
+    assert.ok(above > equal + 1100, '原博中 100×201 的长图使内外两组配图都变成单列')
+    assert.ok(linkedAbove > linkedEqual + 600, '转发链长图也会让同条微博的图集切换为单列')
+    assert.ok(unknown > single + 400, '尺寸未知时使用单列')
+    assert.ok(Math.abs(avatar - pair) < 5, '头像和行内小图不参与判断')
     assert.ok(pages.at(-1).getHeight() > short.getHeight())
     assert.ok(progress.some(item => item.stage === 'pdf' && item.pdfTotal === 81))
     assert.partialDeepStrictEqual(progress.at(-1), {
@@ -129,7 +199,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.deepEqual(published.sort(), ['42-1', '42-1-pdf'])
     assert.partialDeepStrictEqual(progress.at(-1), { stage: 'complete', reusedVolumes: 1, reusedPdfs: 1 })
     for (const file of files) assert.equal((await stat(file.archivePath)).mtimeMs, stamp.getTime())
-    assert.deepEqual(requests, [picture])
+    assert.deepEqual(requests.toSorted(), expectedRequests)
   })
 
   await t.test('超长单条微博允许跨页，续页仍有文字层', { skip }, async () => {
@@ -141,6 +211,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const document = await PDFDocument.load(await readFile(pdf.archivePath))
     const pages = document.getPages()
     assert.ok(pages.length > 1)
+    pages.forEach((page, index) => assertFolio(page, index + 1, pages.length))
     assert.ok(pages.every(page => page.getHeight() <= 18000 * 72 / 96 + 1))
     assert.ok(pages.every(hasTextLayer))
   })

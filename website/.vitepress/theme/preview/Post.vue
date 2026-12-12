@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { authors, asset, markdown, photos, type Scene } from './samples'
+import { authors, asset, itinerary, markdown, photos, type Scene } from './samples'
 import Icon from './Icon.vue'
 import Pictures from './Pictures.vue'
 
@@ -54,6 +54,10 @@ const gallery = [photos[1], photos[3], photos[5], photos[2], photos[4], photos[8
       <template v-else-if="scene.id === 'grid'">
         <p>把旅途中的九个瞬间拼在一起，从日出到日落。<span class="highlight">#旅行相册#</span></p>
         <Pictures :photos="gallery" :pdf="pdf" />
+      </template>
+      <template v-else-if="scene.id === 'tall'">
+        <p>把沿湖走过的四站画在一张长图里。第二张是木桥，最后一张是等了半小时的晚霞。<span class="highlight">#山野日记#</span></p>
+        <Pictures :photos="[itinerary, photos[4], photos[9]]" :pdf="pdf" />
       </template>
       <template v-else-if="scene.id === 'text'">
         <p>背了一路的三脚架，到了山顶才发现快装板落在家里了。<img v-for="n in 2" :key="n" class="face" :src="asset('cry.png')" alt="[允悲]"></p>

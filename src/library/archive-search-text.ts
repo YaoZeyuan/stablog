@@ -19,7 +19,7 @@ function linkLabels(text: string, links?: Links, shared?: Links): string {
     token.startsWith('[') ? token : visibleText(renderWeiboText(token, true, links, shared)))
 }
 
-function visibleText(text: string, links?: Links, shared?: Links): string {
+export function visibleText(text: string, links?: Links, shared?: Links): string {
   if (!text) return ''
   if (!/[<&]/.test(text)) return linkLabels(text, links, shared)
   const parts: string[] = []

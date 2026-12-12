@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { withBase } from 'vitepress'
 import { scenes, asset } from './samples'
 import Post from './Post.vue'
 import Icon from './Icon.vue'
@@ -72,6 +73,9 @@ onUnmounted(() => window.removeEventListener('scroll', trackScroll))
         <button :aria-pressed="!pdf" @click="changeView(active, false)"><Icon name="screen" />HTML</button>
         <button :aria-pressed="pdf" @click="changeView(active, true)"><Icon name="pdf" />PDF</button>
       </div>
+      <a :href="withBase('/showcase/book/html/index.html')" class="download" target="_blank" rel="noopener" aria-label="试读电子书目录" title="试读电子书目录">
+        <Icon name="grid" /><span>试读目录</span>
+      </a>
       <a :href="asset('sample.pdf')" class="download" aria-label="下载 PDF 样张" title="下载 PDF 样张" download="稳部落-排版样张.pdf">
         <Icon name="download" /><span>下载 PDF 样张</span>
       </a>
@@ -92,7 +96,8 @@ onUnmounted(() => window.removeEventListener('scroll', trackScroll))
         <div v-if="pdf" class="folio"><span>稳部落 · 微博档案</span><span>{{ pageLabel(i + 1) }} / {{ scenes.length }}</span></div>
       </section>
       <footer class="credits">
-        排版样稿使用虚构账号和示例文字，正式导出效果以当前版本为准。
+        预览使用虚构账号和示例文字。
+        <a :href="withBase('/showcase/sample-book.zip')" download>下载 HTML 样书</a>
         <a :href="asset('photos/credits.txt')" target="_blank" rel="noopener">摄影作品来源</a>
       </footer>
     </div>

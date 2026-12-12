@@ -17,7 +17,7 @@ const { cacheArchiveImage, isDefaultWeiboAvatar, isWeiboImageUrl } =
 type Parent = DefaultTreeAdapterTypes.ParentNode
 type PreviewImage = { sources: URL[]; avatar: boolean }
 
-const stylesheetNames = ['bootstrap.css', 'customer.css', 'markdown.css', 'normalize.css', 'archive-preview.css']
+const stylesheetNames = ['customer.css', 'markdown.css', 'normalize.css', 'archive-preview.css']
 const staticFiles = new Map([
   ...stylesheetNames.map(name => ['/css/' + name, 'text/css; charset=utf-8'] as const),
   ['/font/iconfont.ttf', 'font/ttf'],
@@ -132,12 +132,9 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
         ])
         if (node.childNodes.length) tree.insertBefore(node, policy, node.childNodes[0])
         else tree.appendChild(node, policy)
-        tree.appendChild(node, tree.createElement('link', node.namespaceURI, [
-          { name: 'rel', value: 'stylesheet' }, { name: 'href', value: '/css/archive-preview.css' },
-        ]))
       }
       if (node.tagName !== 'body') continue
-      node.attrs.push({ name: 'id', value: 'archive-preview' })
+      node.attrs.push({ name: 'class', value: 'workbench' })
       for (const image of archiveImages(node)) {
         const original = imageSources(image)
         const inline = original[0]

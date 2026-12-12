@@ -3,6 +3,8 @@ export type TypeWeiboUserInfo = {
   id: string
   idstr: string
   screen_name: string
+  verified?: boolean
+  mbrank?: number
   profile_image_url: string
   profile_url: string
   avatar_large?: string
@@ -23,6 +25,7 @@ export type TypeMblog = {
   mid?: string
   bid?: string
   created_timestamp_at: number
+  source?: string
   user: TypeWeiboUserInfo | null
   text: string
   text_raw?: string
