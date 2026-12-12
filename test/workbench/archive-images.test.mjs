@@ -65,16 +65,22 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const avatarUrl = 'https://wx1.sinaimg.cn/large/stablog-avatar.png?size=180&fixture=valid'
   const emojiUrl = 'https://h5.sinaimg.cn/stablog-emoji.png'
   const responsiveUrl = 'https://wx1.sinaimg.cn/large/stablog-responsive.png'
+  const pid = '4592edacgy1ijuhg25tzmj22dc35s1l0'
+  const photoUrl = `https://wx2.sinaimg.cn/large/${pid}.jpg`
+  const photoIcon = 'https://h5.sinaimg.cn/upload/2015/01/21/20/timeline_card_small_photo_default.png'
+  const videoUrl = 'https://video.weibo.com/show?fid=1034:123'
   const missingUrl = 'https://wx1.sinaimg.cn/large/stablog-missing.png'
   const missingAvatarUrl = 'https://wx1.sinaimg.cn/large/stablog-missing-avatar.png'
   const defaultAvatarUrl = 'https://ss1.sinaimg.cn/orj480/default_avatar_male_180&690'
   const inlineImage = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
   const image = await readFile(new URL('../../dist/public/image/kanshan.png', import.meta.url))
   const requests = []
-  t.mock.method(globalThis, 'fetch', async input => {
+  const referers = new Map()
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = String(input)
     requests.push(url)
-    if ([avatarUrl, emojiUrl, responsiveUrl].includes(url)) {
+    referers.set(url, new Headers(options.headers).get('referer'))
+    if ([avatarUrl, emojiUrl, responsiveUrl, photoUrl, photoIcon].includes(url)) {
       return new Response(image, { headers: { 'content-type': 'image/png' } })
     }
     return new Response('', { status: 404 })
@@ -85,6 +91,10 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const defaultAvatar = { ...user, avatar_hd: defaultAvatarUrl }
   const timestamp = Date.parse('2025-01-01T00:00:00+08:00') / 1000
   const text = `<a href="${avatarUrl.replace('&', '&amp;')}">查看原图</a>
+    <a target="_blank" data-pid="${pid}" href="${photoUrl}"><img class="icon-link" src="${photoIcon}">查看图片</a>
+    文字地址 ${photoUrl}。
+    <a target="_blank" href="${missingUrl}">失效图片</a>
+    <a target="_blank" href="${videoUrl}">查看视频</a>
     <img class="fixture-emoji" alt="合成表情" data-src="//h5.sinaimg.cn/stablog-emoji.png">
     <img class="fixture-responsive" srcset="${responsiveUrl} 1x, ${responsiveUrl}?large 2x">
     <img src="${inlineImage}" alt="内联图片">
@@ -95,6 +105,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       const id = `420${index}`
       return { id, account_uid: user.id, post_publish_at: timestamp, raw_json: JSON.stringify({
         id, mid: id, user: author, text: index === 0 ? text : '合成微博', created_timestamp_at: timestamp,
+        pics: index === 0 ? [{ pid, large: { url: photoUrl } }] : [],
       }) }
     }))
   })
@@ -136,13 +147,34 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const fallback = '../image/default-avatar.gif'
   assert.equal(localSources.filter(source => source === fallback).length, 2)
   assert.match(files.get(resolveAsset(fallback)).toString('ascii', 0, 6), /^GIF8[79]a$/)
-  const avatars = localSources.filter(source => ![emojiSource, responsiveSource, fallback].includes(source))
+  const avatars = imgTags.filter(tag => attribute(tag, 'alt') === '').map(tag => attribute(tag, 'src')).filter(src => src !== fallback)
   assert.equal(avatars.length, 2)
   assert.equal(avatars[0], avatars[1])
   assert.deepEqual(files.get(resolveAsset(avatars[0])), image)
   assert.match(html, /class="archive-image-unavailable"[^>]*aria-label="缺失配图"[^>]*>\[图片不可用\]/)
-  assert.ok(html.includes(`<a href="${avatarUrl.replace('&', '&amp;')}">查看原图</a>`))
-  assert.deepEqual(requests.toSorted(), [avatarUrl, emojiUrl, responsiveUrl, missingUrl, missingAvatarUrl].sort())
+  assert.doesNotMatch(html, /href="(?:https?:)?\/\/[^"]*\.sinaimg\.cn\//)
+  assert.ok(html.includes(`<a target="_blank" href="${videoUrl}">查看视频</a>`))
+  assert.ok(html.includes('<a>失效图片（图片不可用）</a>'))
+  const photoAnchor = html.match(new RegExp(`<a [^>]*data-pid="${pid}"[^>]*>`))[0]
+  const photo = attribute(photoAnchor, 'href')
+  assert.match(photo, /^\.\.\/image\/[a-f0-9]{32}\.jpg$/)
+  assert.deepEqual(files.get(resolveAsset(photo)), image)
+  assert.equal(attribute(photoAnchor, 'target'), undefined)
+  assert.ok(html.includes(`href="${avatars[0]}"`))
+  assert.equal(referers.get(photoUrl), 'https://weibo.com/')
+  assert.deepEqual(requests.toSorted(), [avatarUrl, emojiUrl, responsiveUrl, photoUrl, photoIcon, missingUrl, missingAvatarUrl].sort())
+  // A text link, bare URL and regular post image share the same native popover.
+  const triggers = [...html.matchAll(/<button [^>]*class="archive-photo-(?:link|thumb)"[^>]*>/g)].map(match => match[0])
+  assert.equal(triggers.length, 4)
+  const target = attribute(triggers.find(tag => tag.includes('archive-photo-thumb')), 'popovertarget')
+  assert.equal(triggers.filter(tag => attribute(tag, 'popovertarget') === target).length, 3)
+  assert.match(html, /<img class="icon-link" src="\.\.\/image\/[^"]+">查看图片<\/button>/)
+  assert.ok(html.includes(`${photoUrl}</button>`))
+  assert.ok(html.includes(`id="${target}" class="archive-photo" popover="auto"`))
+  assert.ok(html.includes(`popovertarget="${target}" popovertargetaction="hide"`))
+  assert.ok(html.includes(`src="${photo}" loading="lazy"`))
+  assert.ok(html.includes("script-src 'none'"))
+  assert.doesNotMatch(html, /<script\b|\sonclick=/i)
 
   const stylesheetTags = Array.from(html.matchAll(/<link\b[^>]*>/gi), match => match[0])
     .filter(tag => attribute(tag, 'rel') === 'stylesheet')
@@ -151,6 +183,30 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   for (const name of [...stylesheets, 'html/index.html', 'font/iconfont.ttf', 'image/sprite.svg']) {
     assert.ok(files.has(name), `ZIP entry is missing for ${name}`)
   }
+
+  await t.test('image links and inline images share the same batch limit and cache', async t => {
+    const Generator = require('../../dist/command/generate/base.js').default
+    const generator = new Generator()
+    generator.workingDirectory = join(dataDir, 'links')
+    await mkdir(generator.htmlCacheImgPath, { recursive: true })
+    let active = 0
+    let peak = 0
+    const fetch = t.mock.method(globalThis, 'fetch', async () => {
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      active--
+      return new Response(image, { headers: { 'content-type': 'image/png' } })
+    })
+    const urls = Array.from({ length: 23 }, (_, i) => `https://wx2.sinaimg.cn/large/batch-${i}.png`)
+    const links = urls.map(url => `<a target="_blank" href="${url}">查看图片</a>`).join('')
+    const source = `<img src="${urls[0]}">` + links
+    const first = await generator.processContent(source)
+    assert.equal(first, await generator.processContent(source))
+    assert.equal(first.match(/popover="auto"/g)?.length, urls.length)
+    assert.doesNotMatch(first, /_blank|sinaimg\.cn/)
+    assert.equal(fetch.mock.callCount(), urls.length)
+    assert.ok(peak <= 10, `unexpected peak of ${peak} requests`)
+  })
 
   await t.test('Beijing midnight separates archive days, titles, navigation and volumes on a US host', async t => {
     const originalZone = process.env.TZ
@@ -176,6 +232,9 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.ok(after.includes('href="./2024-12-31.html">上一页'))
     assert.ok(after.includes('<title>2025-01-01</title>'))
     assert.ok(after.includes('<span class="time">2025-01-01</span>'))
+    assert.doesNotMatch(after, /<img\b|popovertarget=|href="(?:https?:)?\/\/[^"]*\.sinaimg\.cn\//)
+    assert.ok(after.includes('查看图片（未导出图片）'))
+    assert.ok(after.includes(`href="${videoUrl}"`))
     assert.equal(before.includes('跨年前一秒'), true)
     assert.equal(after.includes('跨年前一秒'), false)
     const volumes = await renderHtml({ jobId: 'midnight-by-year', config: { ...config, volumeSplitBy: 'year' } })

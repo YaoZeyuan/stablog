@@ -1006,6 +1006,8 @@ function startArchiveRequest() {
 }
 
 function clearArchivePreview() {
+  const viewer = element<HTMLDialogElement>('image-viewer')
+  if (viewer.open) viewer.close()
   openArchive = undefined
   archiveResizeObserver?.disconnect()
   archiveResizeObserver = undefined
@@ -1081,15 +1083,27 @@ async function updateArchiveDetails(page: OpenArchive) {
   }
 }
 
-function openArchiveLink(event: MouseEvent) {
+function openArchiveLink(event: MouseEvent | KeyboardEvent) {
   // The target belongs to the iframe's realm. Delegating from its body also
   // covers links in cards that replace a summary after a background fetch.
-  const link = (event.target as Element)?.closest?.('a[href]')
-  if (!link) return
+  const target = event.target as Element
+  const link = target?.closest?.('a[href]')
+  const image = !link && target?.closest?.('img[role="button"][aria-haspopup="dialog"]')
+  if (!link && !image) return
+  // Enter on an anchor already fires a click. Images with button semantics need both keys.
+  if ('key' in event && (link || event.repeat || !['Enter', ' '].includes(event.key))) return
   event.preventDefault()
   if (!event.isTrusted || !navigator.userActivation?.isActive ||
-      event.button !== (event.type === 'auxclick' ? 1 : 0)) return
-  const href = link.getAttribute('href')
+      ('button' in event && event.button !== (event.type === 'auxclick' ? 1 : 0))) return
+  const trigger = link || image
+  const href = trigger.getAttribute(link ? 'href' : 'src')
+  if (/^\/archive-images\/[a-f0-9]{64}$/.test(href)) {
+    void import('./image-viewer.js').then(({ showImage }) => {
+      if (trigger.isConnected && view === 'archives') showImage(trigger)
+    }).catch(onError)
+    return
+  }
+  if (!link) return
   const url = /^https?:\/\//i.test(href) && URL.parse(href)
   if (!url || url.username || url.password) return
   if (window.parent === window) {
@@ -1122,6 +1136,7 @@ function showArchivePreview(html: string, uid: string, signal: AbortSignal, prog
     const body = preview.body
     body.addEventListener('click', openArchiveLink, { signal })
     body.addEventListener('auxclick', openArchiveLink, { signal })
+    body.addEventListener('keydown', openArchiveLink, { signal })
     const resize = () => {
       const { top, bottom } = body.getBoundingClientRect()
       const bottomMargin = Number.parseFloat(getComputedStyle(body).marginBottom) || 0

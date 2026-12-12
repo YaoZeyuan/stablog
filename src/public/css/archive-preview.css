@@ -42,6 +42,8 @@
 #archive-preview .weibo-text a { color: #d36747 }
 #archive-preview a[href] { cursor: pointer }
 #archive-preview a[href]:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px }
+#archive-preview :is(a, img)[aria-haspopup="dialog"] { cursor: zoom-in }
+#archive-preview :is(a, img)[aria-haspopup="dialog"]:focus-visible { outline: 2px solid #21604a; outline-offset: -2px }
 #archive-preview .weibo-og { padding: 10px var(--gutter) 12px }
 #archive-preview .weibo-rp {
   font-size: 14px;
@@ -53,6 +55,7 @@
 #archive-preview .weibo-rp .weibo-text { margin-bottom: 0 }
 #archive-preview .weibo-rp .weibo-text > span:first-child a { color: inherit; font-weight: 600 }
 #archive-preview .weibo-main img { max-width: 100%; height: auto }
+#archive-preview .weibo-text img.icon-link { width: 1em; height: 1em }
 #archive-preview .weibo-img-list-container .m-img-box { margin: 0 var(--gutter) 10px }
 #archive-preview .weibo-rp .weibo-img-list-container .m-img-box { margin: 10px 0 0 }
 #archive-preview .weibo-video-container > div { max-width: 100% }

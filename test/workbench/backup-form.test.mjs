@@ -166,7 +166,7 @@ test('archive preview becomes interactive before images load without attaching t
   frame.contentDocument.readyState = 'interactive'
   tick()
   assert.equal(frame.height, '480')
-  assert.deepEqual(listeners, ['click', 'auxclick'])
+  assert.deepEqual(listeners, ['click', 'auxclick', 'keydown'])
   assert.equal(tick, undefined)
   assert.equal(frame.load, undefined)
   body.scrollHeight = 760

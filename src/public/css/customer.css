@@ -387,6 +387,64 @@ body::-webkit-scrollbar {
 .mblog-container .card-wrap .weibo-main .weibo-img-list-container img {
   page-break-after: always;
 }
+/* 离线大图。旧浏览器使用相邻的本地链接，支持 popover 的浏览器留在当前页面。 */
+.archive-photo, button.archive-photo-link {
+  display: none;
+}
+button.archive-photo-link, button.archive-photo-thumb {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: #3c6e9e;
+  font: inherit;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: inherit;
+  cursor: zoom-in;
+}
+@supports selector(:popover-open) {
+  button.archive-photo-link {
+    display: inline;
+  }
+  button.archive-photo-link:hover {
+    text-decoration: underline;
+  }
+  button.archive-photo-link + a {
+    display: none;
+  }
+  .archive-photo:popover-open {
+    display: block;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: #17221f;
+    border: 0;
+    border-radius: 10px;
+    padding: 0;
+  }
+  .archive-photo::backdrop {
+    background: rgb(7 14 12 / 78%);
+  }
+  .archive-photo button {
+    position: sticky;
+    top: 0;
+    display: block;
+    margin-left: auto;
+    padding: 9px 14px;
+    border: 0;
+    border-radius: 0 0 0 8px;
+    background: #17221f;
+    color: #fff;
+    font: 15px/1.5 system-ui, sans-serif;
+  }
+  .archive-photo img {
+    display: block;
+    margin: auto;
+    max-width: 100%;
+    height: auto;
+  }
+}
 .mblog-container .card-wrap .weibo-main .weibo-video-container {
   display: flex;
   align-items: center;

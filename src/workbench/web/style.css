@@ -384,6 +384,38 @@ dialog {
   background: var(--card); color: var(--text); box-shadow: 0 18px 60px #091f1638;
 }
 dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
+html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
+#image-viewer {
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
+  color: #f6faf8; overflow: hidden; box-shadow: none;
+}
+#image-viewer[open] { display: flex; flex-direction: column }
+#image-viewer::backdrop { background: rgb(9 16 14 / 94%); backdrop-filter: blur(8px) }
+#image-viewer header, #image-navigation { display: flex; align-items: center; gap: 10px }
+#image-viewer header { padding: 12px clamp(12px, 2vw, 24px) }
+#image-title { font-size: 15px }
+#image-size { font-size: 12px; color: #becbc5 }
+#image-viewer button {
+  color: inherit; background: #ffffff14; border: 1px solid #ffffff14; border-radius: 50%;
+  min-width: 38px; min-height: 38px; padding: 0; flex: none;
+}
+#image-viewer button:enabled:hover { background: #ffffff2e }
+#image-viewer button:focus-visible { outline-color: white }
+#image-viewer .icon { width: 20px; height: 20px }
+#image-viewer :is(#image-zoom, #image-retry) { padding: 0 14px; border-radius: 20px }
+#image-zoom { margin-left: auto }
+#image-stage {
+  flex: 1; min-height: 0; display: flex; overflow: auto; overscroll-behavior: contain;
+  margin: 0 clamp(10px, 2vw, 24px) 14px; scrollbar-color: #ffffff50 transparent;
+}
+#image-stage img { margin: auto; flex: none; max-width: 100%; max-height: 100%; cursor: zoom-in }
+#image-stage.zoomed img { max-width: none; max-height: none; cursor: zoom-out }
+#image-message { margin: auto; text-align: center }
+#image-retry { margin-top: 12px }
+#image-navigation { justify-content: center; padding: 0 12px 14px }
+#image-position { min-width: 62px; text-align: center }
+@media (max-width: 380px) { #image-size { display: none } }
 #response-dialog { width: min(880px, calc(100% - 24px)); max-width: none; padding: clamp(12px, 3vw, 22px) }
 #response-dialog .panel-heading { margin-bottom: 10px }
 #response-name { font: 12px/1.5 "Cascadia Mono", ui-monospace, monospace }

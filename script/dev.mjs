@@ -12,7 +12,7 @@ function watchWeb() {
   const input = join(root, 'src', 'workbench', 'web')
   const output = join(root, 'dist', 'workbench', 'web')
   return watch(input, { persistent: false }, (_, name) => {
-    if (!['index.html', 'style.css', 'app.ts', 'log-events.ts'].includes(name)) return
+    if (!['index.html', 'style.css', 'app.ts', 'log-events.ts', 'image-viewer.ts'].includes(name)) return
     try {
       const source = readFileSync(join(input, name), 'utf8')
       if (name.endsWith('.ts')) {

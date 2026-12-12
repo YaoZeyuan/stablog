@@ -1,4 +1,5 @@
 import { defaultTreeAdapter as tree, html, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5'
+import { isWeiboImageUrl } from './http'
 import { emotionSource, emotionUrl } from './weibo-emotions'
 import type { TypeMblog } from '../type/namespace/weibo'
 
@@ -52,12 +53,66 @@ export function webLink(value: string | undefined) {
   return url.href
 }
 
+function linkedImage(value: string) {
+  const href = webLink(value)
+  if (!href || emoticonSource.test(href)) return
+  const source = new URL(href)
+  if (!isWeiboImageUrl(source) || source.hostname === 'face.t.sinajs.cn') return
+  if (/\.(?:avif|bmp|gif|ico|jpe?g|png|svg|tiff?|webp)$/i.test(source.pathname)) return source
+}
+
+// 纯文本中的原图地址单独成链，保留原文和周围标点。已有链接、代码块等不切分。
+const imageText = /(?<![\w=\/.:?&%#-])(?:https?:)?\/\/(?:[\w-]+\.)*sina(?:img|js)\.cn\/[\w.\/~%=?&#,+:;!@-]+/gi
+const skipImageLinks = new Set(['head', 'script', 'style', 'noscript', 'textarea', 'template', 'pre', 'code', 'kbd', 'samp'])
+
+export function* archiveImageLinks(parent: ParentNode): Generator<{ link: Element; source: URL }> {
+  for (const child of [...parent.childNodes]) {
+    if (tree.isTextNode(child)) {
+      let start = 0
+      for (const match of child.value.matchAll(imageText)) {
+        const text = match[0].replace(/[.,!?:;]+$/, '')
+        const source = linkedImage(text)
+        if (!source) continue
+        const link = tree.createElement('a', html.NS.HTML, [{ name: 'href', value: source.href }])
+        tree.insertText(link, text)
+        if (match.index > start) tree.insertTextBefore(parent, child.value.slice(start, match.index), child)
+        tree.insertBefore(parent, link, child)
+        start = match.index + text.length
+        yield { link, source }
+      }
+      if (start) child.value = child.value.slice(start)
+    } else if (tree.isElementNode(child) && child.namespaceURI === html.NS.HTML && !skipImageLinks.has(child.tagName)) {
+      if (child.tagName === 'a') {
+        // 微博的「查看图片」链接通常只带一个图标，原图在 href，与内部 img 无关。
+        const source = linkedImage(attribute(child, 'href'))
+        if (source) yield { link: child, source }
+      } else {
+        yield* archiveImageLinks(child)
+      }
+    }
+  }
+}
+
+export function setImageLink(link: Element, href: string | undefined) {
+  link.attrs = link.attrs.filter(attr => !['href', 'target', 'rel', 'download', 'ping', 'referrerpolicy', 'attributionsrc'].includes(attr.name))
+  if (href) link.attrs.push({ name: 'href', value: href })
+}
+
 type Links = TypeMblog['url_struct']
 
 function shortLink(text: string, sources: Links[]) {
   for (const links of sources) {
     if (!Array.isArray(links)) continue
     const match = links.find(item => item?.short_url === text)
+    // 纯文本长微博可能只剩 t.cn 短链。此时 long_url 指向相册页面，原图在 pic_infos 里。
+    if (match?.url_title === '查看图片' && Array.isArray(match.pic_ids) && match.pic_ids.length === 1) {
+      const picture = match.pic_infos?.[match.pic_ids[0]]
+      const original = linkedImage(picture?.large?.url ?? picture?.woriginal?.url ?? '')
+      if (original) {
+        original.protocol = 'https:'
+        return { href: original.href, title: match.url_title }
+      }
+    }
     const href = webLink(match?.long_url)
     if (href) return { href, title: match.url_title }
   }

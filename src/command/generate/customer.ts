@@ -12,7 +12,7 @@ import path from 'path'
 import { createHash } from 'node:crypto'
 
 const MaxPostsPerVolume = 5000
-const HtmlArchiveVersion = 7
+const HtmlArchiveVersion = 8
 
 type HtmlVolume = {
   authorUid: string

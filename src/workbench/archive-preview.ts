@@ -10,7 +10,7 @@ import type { TypeMblog } from '../type/namespace/weibo.js'
 import { isEmotionUrl, readEmotion } from '../library/weibo-emotions.js'
 
 const require = createRequire(import.meta.url)
-const { archiveImages, imageSources, isAvatarImage, replaceMissingImage, setImageSource, webLink } =
+const { archiveImageLinks, archiveImages, imageSources, isAvatarImage, replaceMissingImage, setImageLink, setImageSource, webLink } =
   require('../library/archive-image-markup.js') as typeof import('../library/archive-image-markup.js')
 const { cacheArchiveImage, isDefaultWeiboAvatar, isWeiboImageUrl } =
   require('../library/archive-image-cache.js') as typeof import('../library/archive-image-cache.js')
@@ -36,7 +36,10 @@ const removedAttributes = new Set(['href', 'action', 'formaction', 'poster', 'sr
 const missingImage = '<svg xmlns="http://www.w3.org/2000/svg" width="176" height="44"><rect width="176" height="44" rx="6" fill="#edf1ef"/><text x="88" y="27" text-anchor="middle" font-size="14" fill="#54665f">图片不可用</text></svg>'
 const maxImageReferences = 4096
 
-function sanitizePreviewBody(parent: Parent) {
+const localImage = /^\/archive-images\/([a-f0-9]{64})$/
+const imageActionAttributes = new Set(['tabindex', 'role', 'aria-haspopup', 'aria-label'])
+
+function sanitizePreviewBody(parent: Parent, inLink = false) {
   for (const child of [...parent.childNodes]) {
     if (!tree.isElementNode(child)) continue
     if (child.namespaceURI !== 'http://www.w3.org/1999/xhtml' || removedElements.has(child.tagName)) {
@@ -52,7 +55,18 @@ function sanitizePreviewBody(parent: Parent) {
       { name: 'target', value: '_blank' },
       { name: 'rel', value: 'noopener noreferrer' },
     )
-    sanitizePreviewBody(child)
+    if (!inLink && child.tagName === 'img' && child.attrs.some(attr => attr.name === 'src' && localImage.test(attr.value))
+      && !child.attrs.some(attr => attr.name === 'class' && /(?:^|\s)(?:wb-emoticon|icon-link|video-img)(?:\s|$)/.test(attr.value))) {
+      const label = child.attrs.find(attr => attr.name === 'alt')?.value.trim()
+      child.attrs = child.attrs.filter(attr => !imageActionAttributes.has(attr.name))
+      child.attrs.push(
+        { name: 'tabindex', value: '0' },
+        { name: 'role', value: 'button' },
+        { name: 'aria-haspopup', value: 'dialog' },
+        { name: 'aria-label', value: label ? '放大图片，' + label : '放大图片' },
+      )
+    }
+    sanitizePreviewBody(child, inLink || Boolean(href))
   }
 }
 
@@ -136,6 +150,11 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
         else replaceMissingImage(image)
       }
       sanitizePreviewBody(node)
+      for (const { link, source } of archiveImageLinks(node)) {
+        setImageLink(link, registerImage({ sources: [source], avatar: false }))
+        link.attrs = link.attrs.filter(attr => attr.name !== 'aria-haspopup')
+        link.attrs.push({ name: 'aria-haspopup', value: 'dialog' })
+      }
     }
     return serialize(document)
   }
@@ -158,7 +177,7 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
       await sendAsset(response, join(resourcePath, pathname.slice(1)), type)
       return true
     }
-    const token = /^\/archive-images\/([a-f0-9]{64})$/.exec(pathname)?.[1]
+    const token = localImage.exec(pathname)?.[1]
     const reference = token && references.get(token)
     if (!reference) return false
     const abort = new AbortController()

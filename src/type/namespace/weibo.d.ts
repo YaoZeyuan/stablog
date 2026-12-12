@@ -27,7 +27,13 @@ export type TypeMblog = {
   text: string
   text_raw?: string
   raw_text?: string
-  url_struct?: Array<{ short_url?: string; long_url?: string; url_title?: string }>
+  url_struct?: Array<{
+    short_url?: string
+    long_url?: string
+    url_title?: string
+    pic_ids?: string[]
+    pic_infos?: Record<string, { large?: { url?: string }; woriginal?: { url?: string } }>
+  }>
   state?: number
   isLongText?: boolean
   edit_count?: number

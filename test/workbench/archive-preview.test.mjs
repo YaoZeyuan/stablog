@@ -14,6 +14,8 @@ function collect(node, tagName) {
   ]
 }
 
+const localImage = /^\/archive-images\/[a-f0-9]{64}$/
+
 test('不同账号的原图和表情标签均使用内置图片，预览和两份 ZIP 只下载普通配图', async t => {
   const tmp = resolve('tmp')
   await mkdir(tmp, { recursive: true })
@@ -37,6 +39,7 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
     for (const post of [{
       id: '4201', user, pics: [{ large: { url: image } }],
       text: `<a href="https://example.test/link">合成微博</a><script>window.fixture = 1</script>
+        <a href="${image.replace('&', '&amp;')}">查看原图</a>
         <img alt="[允悲]" title="[允悲]" src="${emotion.replace('https:', '')}">`,
     }, { id: '4301', user: other, text: '[yunbei][允悲][手套][未知表情_12345]' }]) {
       insertUser.run(post.user.id, JSON.stringify(post.user))
@@ -81,7 +84,9 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
   }
   const sources = collect(page, 'img').filter(img => img.class !== 'wb-emoticon').map(img => img.src)
   assert.equal(sources.length, 2)
-  assert.ok(sources.every(path => /^\/archive-images\/[a-f0-9]{64}$/.test(path)))
+  assert.ok(sources.every(path => localImage.test(path)))
+  assert.ok(collect(page, 'a').some(link => link.href === sources[1] && !link.target))
+  assert.ok(collect(page, 'img').some(img => img.src === sources[0] && img.tabindex === '0'))
   const avatarResponse = await fetch(base + sources[0])
   assert.equal(avatarResponse.headers.get('content-type'), 'image/gif')
   assert.equal(imageRequests.length, 0)
