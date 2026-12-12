@@ -1,4 +1,5 @@
 import type { Knex } from 'knex'
+import { isComplete, isExternalArticle, needsArticle } from '../library/weibo-detail.js'
 import { needsLongText } from '../library/weibo-long-text.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 
@@ -18,7 +19,7 @@ function detailRows(posts: TypeMblog[], unresolved: 'pending' | 'failed') {
     let depth = 0
     for (let part = post; part?.user; part = part.retweeted_status) {
       const longText = needsLongText(part) ? unresolved : (part.longTextLoaded || part.longTextUnavailable) ? 'completed' : null
-      const article = part.article ? 'completed' : part.page_info?.type === 'article' ? unresolved : null
+      const article = part.article ? 'completed' : needsArticle(part) ? unresolved : null
       if (longText || article) rows.push({ post_id: post.id, depth, long_text: longText, article })
       depth++
     }
@@ -42,6 +43,48 @@ function totals(rows: Iterable<DetailRow>) {
     }
   }
   return { ...counts, pending_posts: pending.size }
+}
+
+// 旧版将站外链接登记成待补文章。只修正相应层的队列和计数，保留已取得的正文及其他待补项。
+export async function removeExternalArticleRetries(db: Knex) {
+  const affected = new Map<string, { job_id: string; account_uid: string }>()
+  let cursor = ''
+  while (true) {
+    const batch = await db('pending_detail as p').crossJoin('total_mblog as m', 'm.id', 'p.post_id')
+      .where('p.post_id', '>', cursor).whereRaw('json_valid(m.raw_json)')
+      .orderBy('p.post_id').limit(100).select('p.post_id', 'm.raw_json')
+    if (!batch.length) break
+    cursor = batch.at(-1).post_id
+    const external = new Map<string, Set<number>>()
+    const complete: string[] = []
+    for (const { post_id, raw_json } of batch) {
+      const post: TypeMblog = JSON.parse(raw_json)
+      const depths = new Set<number>()
+      let depth = 0
+      for (let part = post; part?.user; part = part.retweeted_status) {
+        if (isExternalArticle(part.page_info)) depths.add(depth)
+        depth++
+      }
+      if (!depths.size) continue
+      external.set(post_id, depths)
+      if (isComplete(post)) complete.push(post_id)
+    }
+    if (!external.size) continue
+    if (complete.length) await db('pending_detail').whereIn('post_id', complete).delete()
+    const rows = await db('backup_detail').whereIn('post_id', [...external.keys()])
+      .whereIn('article', ['pending', 'failed'])
+    for (const { job_id, account_uid, post_id, depth, long_text } of rows) {
+      if (!external.get(post_id).has(depth)) continue
+      const layer = db('backup_detail').where({ job_id, account_uid, post_id, depth })
+      if (long_text) await layer.update({ article: null })
+      else await layer.delete()
+      affected.set(job_id + ':' + account_uid, { job_id, account_uid })
+    }
+  }
+  for (const key of affected.values()) {
+    const counts = totals(await db<DetailRow>('backup_detail').where(key))
+    await db('backup_detail_progress').where(key).update(counts)
+  }
 }
 
 // A repeated list page can rediscover a summary after its full text was saved.

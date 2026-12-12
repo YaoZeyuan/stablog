@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import databaseModule from '../../dist/library/knex.js'
+import { prepareArchiveSchema } from '../../dist/workbench/archive-schema.js'
 import { detailProgress, recordDetails, registerDetails } from '../../dist/workbench/detail-progress.js'
 
 const { createDatabase } = databaseModule
@@ -31,6 +32,44 @@ async function setup(db) {
     }
   })
 }
+
+test('升级旧档案会清除各任务的站外文章误报，保留原文、同层长文和其他层的微博文章', async t => {
+  const db = createDatabase(':memory:')
+  t.after(() => db.destroy())
+  await setup(db)
+  const blog = { type: 'article', object_id: '1017:abcdef' }
+  const share = { id: '1', user: { id: uid }, text: '分享', page_info: blog }
+  const mixed = { ...share, id: '2', isLongText: true,
+    retweeted_status: { ...original, isLongText: false, page_info: { type: 'article', object_id: '1022:2309404080000000000001' } } }
+  const posts = [share, mixed, { ...share, id: '3' }]
+  await db('total_mblog').insert(posts.map(post => ({
+    account_uid: uid, id: post.id, post_publish_at: 1, raw_json: JSON.stringify(post),
+  })))
+  await db('pending_detail').insert(posts.map(post => ({ account_uid: uid, post_id: post.id })))
+  // 模拟两个历史任务将前两条的分享卡视为文章。第三条只导入过 JSON。
+  for (const post of [share, mixed]) {
+    const legacy = { ...post, page_info: { type: 'article' } }
+    await recordDetails(db, 'first', uid, legacy)
+    await registerDetails(db, 'retry', uid, [legacy])
+  }
+  for (let i = 0; i < 2; i++) await prepareArchiveSchema(db, schema)
+  assert.deepEqual(await db('pending_detail').pluck('post_id'), ['2'])
+  assert.deepEqual(await db('total_mblog').orderBy('id').pluck('raw_json'), posts.map(post => JSON.stringify(post)))
+  for (const job of ['first', 'retry']) {
+    const failed = job === 'first' ? 1 : 0
+    const counts = { total: 1, completed: 0, failed }
+    assert.deepEqual((await detailProgress(db, job)).get(uid), { longText: counts, article: counts, pendingPosts: 1 })
+    const rows = await db('backup_detail').where({ job_id: job }).orderBy('depth').select('post_id', 'depth', 'long_text', 'article')
+    const state = failed ? 'failed' : 'pending'
+    assert.deepEqual(rows, [
+      { post_id: '2', depth: 0, long_text: state, article: null },
+      { post_id: '2', depth: 1, long_text: null, article: state },
+    ])
+  }
+  await registerDetails(db, 'retry', uid, posts)
+  assert.equal((await detailProgress(db, 'retry')).get(uid).article.total, 1)
+  assert.deepEqual(await db.raw('PRAGMA foreign_key_check'), [])
+})
 
 test('转发和原文分别计数，暂停和重试保留原任务的部分失败结果', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'stablog-detail-'))

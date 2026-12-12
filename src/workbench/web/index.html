@@ -84,7 +84,7 @@
           </div>
           <div class="job-output">
             <fieldset class="volume-options">
-              <legend>导出格式与分卷 <span>至少选择一种格式</span></legend>
+              <legend>导出格式与拆分配置 <span>至少选择一种格式</span></legend>
               <div class="export-formats">
                 <label class="check">
                   <input type="checkbox" name="exportPdf" id="export-pdf" aria-controls="pdf-limits" aria-describedby="pdf-hint" checked>
@@ -97,33 +97,33 @@
               </div>
               <label class="check">
                 <input type="checkbox" name="volumeSplitBy" value="year" id="split-year">
-                <span>按年份分别导出</span>
+                <span>按年分卷</span>
               </label>
-              <fieldset id="pdf-limits" aria-label="PDF 分卷设置">
+              <fieldset id="pdf-limits" aria-label="PDF 拆分设置">
                 <label class="volume-limit">
-                  <span>PDF 每卷上限（MB）<small>100–1,000 MB</small></span>
+                  <span>每卷 PDF 体积上限（MB）<small>100–1,000 MB</small></span>
                   <input type="number" name="pdfVolumeSizeMb" min="100" max="1000" step="1" value="500" required>
                 </label>
                 <label class="volume-limit">
-                  <span>PDF 每卷最多条数</span>
+                  <span>每卷 PDF 最多包含微博数</span>
                   <input type="number" name="pdfVolumePostCount" min="1" max="500000" step="1" placeholder="不限制">
                 </label>
-                <p id="pdf-hint" class="date-hint" role="status">使用本机 Edge 或 Chrome 排版，Linux 也支持 Chromium。</p>
+                <p id="pdf-hint" class="date-hint" role="status"></p>
               </fieldset>
-              <fieldset id="html-limits" aria-label="HTML 分卷设置" disabled hidden>
+              <fieldset id="html-limits" aria-label="HTML 拆分设置" disabled hidden>
                 <label class="volume-limit">
-                  <span>HTML 每卷最多条数</span>
+                  <span>每卷HTML最多包含微博数</span>
                   <input type="number" name="volumeSplitCount" min="1" max="5000" step="1" value="5000" required>
                 </label>
-                <p class="date-hint">每卷保存为一个 ZIP，解压后打开最外层的 index.html。</p>
+                <p class="date-hint"></p>
               </fieldset>
             </fieldset>
             <details class="options">
               <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>导出设置</summary>
-              <p class="date-hint">按北京时间筛选本地档案。日期留空时导出全部时段。</p>
+              <p class="date-hint">只导出指定时间范围数据。留空导出全部时段</p>
               <div class="export-dates">
                 <button type="button" id="copy-fetch-range" class="secondary">填入抓取日期</button>
-                <button type="button" id="clear-export-range" class="secondary">清空导出日期</button>
+                <button type="button" id="clear-export-range" class="secondary">导出全部</button>
               </div>
               <div class="fields two">
                 <label class="field"><span>导出起始日期</span><input type="date" name="outputFrom"></label>

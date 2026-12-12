@@ -222,6 +222,73 @@ test('a failed long text does not block either article or the other side of a re
   }
 })
 
+test('新浪博客、36 氪及带数字 id 的站外卡片保留原文，不占用请求间隔或记为失败', async () => {
+  const external = (prefix, url) => ({
+    type: 'article', object_type: 'article', object_id: prefix + ':0123456789abcdef0123456789abcdef',
+    page_url: 'sinaweibo://browser?url=' + encodeURIComponent(url) + '&share_menu=1',
+  })
+  const blog = external('1017', 'http://blog.sina.com.cn/s/blog_example.html?ref=weibocard')
+  const news = external('1005001', 'http://www.36kr.com/p/123456.html')
+  const direct = { type: 'article', page_url: 'https://example.invalid/story?id=2309404080000000000001' }
+  const post = { id: '123', user: { id: uid }, text: '博文分享 http://t.cn/example' }
+  const client = new FetchCustomer(async () => assert.fail('站外文章不应触发请求'))
+  for (const entry of [
+    { ...post, page_info: blog },
+    { ...post, page_info: news, retweeted_status: { id: '456', user: { id: '2' }, text: '原博', page_info: news } },
+    { ...post, page_info: direct },
+  ]) {
+    const original = structuredClone(entry)
+    const events = []
+    assert.equal(fetchModule.isComplete(entry), true)
+    const row = await client.fetchDetail(uid, entry, {
+      ...options, beforeRequest: async () => assert.fail('站外文章不应占用请求间隔'), onEvent: event => events.push(event),
+    })
+    assert.equal(row.complete, true)
+    assert.equal(row.is_article, 0)
+    assert.deepEqual(JSON.parse(row.raw_json), original)
+    assert.ok(!events.some(event => event.event === 'detail_failed'))
+  }
+})
+
+test('转发层有外链时仍补全微博长文和原博中的微博文章', async () => {
+  const calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json(fixture(url.pathname.endsWith('/longtext') ? 'longtext-plain' : 'article-current'))
+  })
+  const post = {
+    id: '123', bid: 'outer', user: { id: uid }, text: '摘要', isLongText: true,
+    page_info: { type: 'article', page_url: 'https://example.invalid/share' },
+    retweeted_status: {
+      id: '456', user: { id: '2' }, text: '微博文章',
+      page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+    },
+  }
+  assert.equal(fetchModule.isComplete(post), false)
+  const row = await client.fetchDetail(uid, post, options)
+  const saved = JSON.parse(row.raw_json)
+  assert.deepEqual(calls, ['outer', '2309404080000000000001'])
+  assert.equal(saved.text, '<p>fixture long text</p>')
+  assert.equal(saved.retweeted_status.article.title, 'Fixture article')
+  assert.equal(fetchModule.isComplete(saved), true)
+  assert.equal(row.complete, true)
+})
+
+test('无法解析 ID 的微博文章仍保留失败记录', async () => {
+  const post = {
+    id: '123', user: { id: uid }, text: '微博文章',
+    page_info: { type: 'article', object_id: '1022:unknown', page_url: 'https://card.weibo.com/article/m/show/id/unknown' },
+  }
+  const client = new FetchCustomer(async () => assert.fail('缺少有效文章 ID 时不应发送请求'))
+  const events = []
+  assert.equal(fetchModule.isComplete(post), false)
+  const row = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+  assert.equal(row.complete, false)
+  assert.equal(events[0].event, 'detail_failed')
+  assert.equal(events[0].detailType, 'article')
+  assert.equal(events[0].error.reason, 'invalid_input')
+})
+
 test('article responses accept string success codes but reject other codes', async () => {
   for (const code of ['100000', '100001']) {
     const client = new FetchCustomer(async () => Response.json({ ...fixture('article-current'), code }))

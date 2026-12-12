@@ -1,6 +1,7 @@
 import type { Knex } from 'knex'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
+import { removeExternalArticleRetries } from './detail-progress.js'
 
 // 已有本地备份中的 account_uid 原本指登录人。先改名，再让所有表统一指向被备份的博主。
 // SQLite 的 RENAME COLUMN 会同步维护现有索引、主键和外键，整个过程与建表在同一事务。
@@ -101,5 +102,10 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
       ) WHERE r.expected IS NOT NULL`)
     }
     if (restore && dataDir) await restoreQueryTimes(db, dataDir)
+    const [version] = await db.raw('PRAGMA user_version')
+    if (version.user_version < 1) {
+      await removeExternalArticleRetries(db)
+      await db.raw('PRAGMA user_version = 1')
+    }
   })
 }

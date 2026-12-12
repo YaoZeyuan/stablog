@@ -219,7 +219,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   })
 
   await t.test('image links and inline images share the same batch limit and cache', async t => {
-    const Generator = require('../../dist/command/generate/base.js').default
+    const { default: Generator, ImageConcurrency } = require('../../dist/command/generate/base.js')
     const generator = new Generator()
     generator.workingDirectory = join(dataDir, 'links')
     await mkdir(generator.htmlCacheImgPath, { recursive: true })
@@ -231,7 +231,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       active--
       return new Response(image, { headers: { 'content-type': 'image/png' } })
     })
-    const urls = Array.from({ length: 23 }, (_, i) => `https://wx2.sinaimg.cn/large/batch-${i}.png`)
+    const urls = Array.from({ length: ImageConcurrency * 2 + 3 }, (_, i) => `https://wx2.sinaimg.cn/large/batch-${i}.png`)
     const links = urls.map(url => `<a target="_blank" href="${url}">查看图片</a>`).join('')
     const source = `<img src="${urls[0]}">` + links
     const first = await generator.processContent(source)
@@ -239,48 +239,50 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.equal(first.match(/popover="auto"/g)?.length, urls.length)
     assert.doesNotMatch(first, /_blank|sinaimg\.cn/)
     assert.equal(fetch.mock.callCount(), urls.length)
-    assert.ok(peak <= 10, `unexpected peak of ${peak} requests`)
+    assert.ok(peak <= ImageConcurrency, `unexpected peak of ${peak} requests`)
   })
 
-  await t.test('跨日期最多并发 10 张，首批只要空出一个位置就开始下一张', async t => {
-    const Generator = require('../../dist/command/generate/base.js').default
+  await t.test('跨日期遵守图片并发上限，首批只要空出一个位置就开始下一张', async t => {
+    const { default: Generator, ImageConcurrency } = require('../../dist/command/generate/base.js')
+    assert.ok(Number.isSafeInteger(ImageConcurrency) && ImageConcurrency > 0)
     const generator = new Generator()
     generator.workingDirectory = join(dataDir, 'queue')
     await mkdir(generator.htmlCacheImgPath, { recursive: true })
     const queue = new Map()
-    for (let i = 0; i < 22; i++) {
+    const total = ImageConcurrency * 2 + 2
+    for (let i = 0; i < total; i++) {
       const photo = `<img src="https://wx1.sinaimg.cn/large/queue-${i}.png">`
       generator.collectImages(photo + photo, queue)
     }
-    assert.equal(queue.size, 22)
-    const firstTen = Promise.withResolvers()
-    const releaseNine = Promise.withResolvers()
-    const eleventh = Promise.withResolvers()
+    assert.equal(queue.size, total)
+    const firstBatch = Promise.withResolvers()
+    const releaseRest = Promise.withResolvers()
+    const nextRequest = Promise.withResolvers()
     let active = 0
     let peak = 0
     let started = 0
     t.mock.method(globalThis, 'fetch', async () => {
       const order = ++started
       peak = Math.max(peak, ++active)
-      if (order === 10) firstTen.resolve()
-      if (order === 11) eleventh.resolve(active)
-      if (order === 1) await firstTen.promise
-      else if (order <= 10) await releaseNine.promise
+      if (order === ImageConcurrency) firstBatch.resolve()
+      if (order === ImageConcurrency + 1) nextRequest.resolve(active)
+      if (order === 1) await firstBatch.promise
+      else if (order <= ImageConcurrency) await releaseRest.promise
       active--
       return new Response(image, { headers: { 'content-type': 'image/png' } })
     })
     const done = generator.prepareVolumeImages(queue)
-    const guard = setTimeout(() => eleventh.reject(new Error('慢请求阻塞了队列')), 5000)
+    const guard = setTimeout(() => nextRequest.reject(new Error('慢请求阻塞了队列')), 5000)
     try {
-      assert.equal(await eleventh.promise, 10)
+      assert.equal(await nextRequest.promise, ImageConcurrency)
     } finally {
       clearTimeout(guard)
-      firstTen.resolve()
-      releaseNine.resolve()
+      firstBatch.resolve()
+      releaseRest.resolve()
       await done
     }
-    assert.equal(peak, 10)
-    assert.equal(started, 22)
+    assert.equal(peak, ImageConcurrency)
+    assert.equal(started, total)
   })
 
   await t.test('Beijing midnight separates archive days, titles, navigation and volumes on a US host', async t => {

@@ -1,4 +1,5 @@
 import WeiboApi, { type SearchPage, type WeiboRequest, type WeiboTrace } from '../../api/weibo.js'
+import { articleId, isComplete, needsArticle } from '../../library/weibo-detail.js'
 import { isSummary, needsLongText, setFullText } from '../../library/weibo-long-text.js'
 import { markdownSource, renderMarkdown } from '../../library/weibo-markdown.js'
 import type { TypeMblog } from '../../type/namespace/weibo.js'
@@ -21,16 +22,7 @@ export type ArchiveRow = {
   complete: boolean
 }
 
-function needsArticle(post: TypeMblog) {
-  return post.page_info?.type === 'article' && !post.article
-}
-
-export function isComplete(post: TypeMblog) {
-  for (let current = post; current?.user; current = current.retweeted_status) {
-    if (needsLongText(current) || needsArticle(current)) return false
-  }
-  return true
-}
+export { isComplete }
 
 export function archiveRow(uid: string, post: TypeMblog): ArchiveRow {
   return {
@@ -42,20 +34,6 @@ export function archiveRow(uid: string, post: TypeMblog): ArchiveRow {
     post_publish_at: post.created_timestamp_at,
     complete: isComplete(post),
   }
-}
-
-/** 兼容 sinaweibo scheme 中经过多次编码的 object_id、ttarticle 和早期 /p/ 链接。 */
-function articleId(page: TypeMblog['page_info']) {
-  for (const value of [page.object_id, page.page_url]) {
-    if (!value) continue
-    let decoded = value
-    for (let i = 0; i < 3 && decoded.includes('%'); i++) {
-      try { decoded = decodeURIComponent(decoded) } catch { break }
-    }
-    const match = /(?:^|1022:|[?&#]id=|\/show\/id\/|weibo\.com\/p\/)(\d{10,32})(?=$|[?&#/])/.exec(decoded)
-    if (match) return match[1]
-  }
-  return ''
 }
 
 export default class FetchCustomer {

@@ -15,7 +15,7 @@ import TypeTaskConfig from '../../type/namespace/task_config'
 type Element = DefaultTreeAdapterTypes.Element
 
 const DefaultAvatar = '../image/default-avatar.gif'
-const ImageConcurrency = 10
+export const ImageConcurrency = 20
 export type VolumeImages = Map<string, string[]>
 type ImageStatus = 'downloaded' | 'cached' | 'failed'
 type LocalImage = { path: string; source?: 'downloaded' | 'cached' }
