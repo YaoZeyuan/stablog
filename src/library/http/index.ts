@@ -1,13 +1,47 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 export function isWeiboImageUrl(url: URL) {
   return ['https:', 'http:'].includes(url.protocol) && !url.port && !url.username && !url.password
     && /(^|\.)(sinaimg|sinajs)\.cn$/i.test(url.hostname)
 }
 
+const retryDelays = [500, 1000]
+const networkErrors = new Set([
+  'ECONNRESET', 'ECONNABORTED', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH',
+  'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ERR_STREAM_PREMATURE_CLOSE',
+])
+
+function transientFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  if ('status' in error) return [500, 502, 503, 504].includes(Number(error.status))
+  if ('code' in error && networkErrors.has(String(error.code))) return true
+  if (error instanceof Error && error.name === 'TimeoutError') return true
+  // Node fetch wraps socket errors from both the TLS handshake and body stream.
+  if (error instanceof AggregateError) return error.errors.some(transientFailure)
+  return 'cause' in error && transientFailure(error.cause)
+}
+
 class Http {
-  static async downloadImg(url: URL, signal?: AbortSignal): Promise<Buffer> {
-    const timeout = AbortSignal.timeout(15000)
-    const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+  static async downloadImg(url: URL, signal?: AbortSignal, onRetry?: (error: unknown, waitMs: number) => void): Promise<Buffer> {
     const restrictToWeibo = isWeiboImageUrl(url)
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted()
+      const timeout = AbortSignal.timeout(15000)
+      const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      try {
+        return await Http.downloadOnce(url, downloadSignal, restrictToWeibo)
+      } catch (error) {
+        signal?.throwIfAborted()
+        const reason = timeout.aborted ? timeout.reason : error
+        const waitMs = retryDelays[attempt]
+        if (!restrictToWeibo || !waitMs || !transientFailure(reason)) throw reason
+        onRetry?.(reason, waitMs)
+        await delay(waitMs, undefined, { signal })
+      }
+    }
+  }
+
+  private static async downloadOnce(url: URL, downloadSignal: AbortSignal, restrictToWeibo: boolean) {
     let current = url
     for (let redirects = 0; redirects <= 20; redirects++) {
       const response = await fetch(current, {
@@ -28,7 +62,7 @@ class Http {
       }
       if (!response.ok) {
         await response.body?.cancel()
-        throw new Error(`图片下载失败（HTTP ${response.status}）`)
+        throw Object.assign(new Error(`图片下载失败（HTTP ${response.status}）`), { status: response.status })
       }
       const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
       if (contentType && !contentType.startsWith('image/') && contentType !== 'application/octet-stream') {

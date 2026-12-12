@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS backup_range (
 CREATE INDEX IF NOT EXISTS range_children ON backup_range(parent_id);
 CREATE INDEX IF NOT EXISTS range_by_state ON backup_range(job_id, uid, state, end_date);
 
+-- A manual retry is an independent job. Link the source range to its latest retry.
+CREATE TABLE IF NOT EXISTS backup_range_retry (
+  range_id INTEGER PRIMARY KEY REFERENCES backup_range(id) ON DELETE CASCADE,
+  retry_job_id TEXT NOT NULL REFERENCES backup_job(id) ON DELETE CASCADE
+);
+
 -- Keep small daily totals after the larger ranges and their ID sets are retired.
 CREATE TABLE IF NOT EXISTS backup_day (
   job_id TEXT NOT NULL,

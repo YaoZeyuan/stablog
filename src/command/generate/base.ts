@@ -1,11 +1,12 @@
 import fs from 'node:fs'
-import { copyFile } from 'node:fs/promises'
+import { copyFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { defaultTreeAdapter as tree, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5'
+import { parse, serialize, type DefaultTreeAdapterTypes } from 'parse5'
 import Base from '../base'
 import { cacheArchiveImage, isDefaultWeiboAvatar, isNonemptyFile } from '../../library/archive-image-cache'
-import { imageElements, imageSources, isAvatarImage, setImageSource, replaceMissingImage } from '../../library/archive-image-markup'
+import { isEmotionUrl, readEmotion } from '../../library/weibo-emotions'
+import { archiveImages, imageSources, isAvatarImage, setImageSource, replaceMissingImage } from '../../library/archive-image-markup'
 import PathConfig from '../../config/path'
 import TypeTaskConfig from '../../type/namespace/task_config'
 
@@ -54,7 +55,7 @@ class GenerateBase extends Base {
 
   async processContent(content: string) {
     const document = parse(content)
-    const images = [...imageElements(document)]
+    const images = [...archiveImages(document)]
     for (let index = 0; index < images.length; index += ImageBatchSize) {
       this.signal?.throwIfAborted()
       await Promise.all(images.slice(index, index + ImageBatchSize).map(image => this.localizeImage(image)))
@@ -65,7 +66,7 @@ class GenerateBase extends Base {
   private async localizeImage(image: Element) {
     const sources = imageSources(image)
     if (this.imageQuilty === 'none') {
-      tree.detachNode(image)
+      replaceMissingImage(image, { omit: true })
       return
     }
 
@@ -86,6 +87,17 @@ class GenerateBase extends Base {
   private async localImage(source: string) {
     this.signal?.throwIfAborted()
     if (/^data:image\//i.test(source)) return source
+    if (isEmotionUrl(source)) {
+      let result = this.archivedImages.get(source)
+      if (!result) {
+        const data = readEmotion(source)
+        if (!data) return
+        const filename = 'emotion-' + path.basename(source)
+        result = writeFile(path.join(this.htmlCacheImgPath, filename), data).then(() => '../image/' + filename)
+        this.archivedImages.set(source, result)
+      }
+      return result
+    }
     if (source.startsWith('../image/')) {
       let file: string
       try {

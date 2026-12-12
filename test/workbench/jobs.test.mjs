@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import databaseModule from '../../dist/library/knex.js'
 import { createJobs } from '../../dist/workbench/jobs.js'
-import { dailyReport } from '../../dist/workbench/range-scan.js'
+import { dailyReport, rangeReport } from '../../dist/workbench/range-scan.js'
 
 const { createDatabase } = databaseModule
 const schemaSql = await readFile(new URL('../../dist/command/init.sql', import.meta.url), 'utf8')
@@ -180,6 +180,55 @@ test('跨页重复、总数变化、越界微博和其他账号都不能误报�
   assert.equal((await f.db()('total_mblog')).length, 50)
 })
 
+test('单段补查只查选定账号和日期，沿用登录账号及输出配置，保留原任务与其他时段', async t => {
+  const f = await fixture(t)
+  let jobs = await f.open()
+  f.pages(({ startAt }, _options, uid) => {
+    if (uid !== '123') return response([])
+    if (startAt === midnight) return response([post('1')], 2)
+    return response([post('2', startAt), post('2', startAt)])
+  })
+  const { id } = await jobs.create({
+    ...config, configList: [{ uid: '123', comment: '甲' }, { uid: '456' }],
+    fetchEndDate: '2024-03-01', verifyDaily: true, imageQuilty: 'none', postAtOrderBy: 'asc',
+    outputStartAtMs: (midnight - 86400) * 1000, outputEndAtMs: (midnight + 86400 * 3) * 1000,
+  })
+  const original = await state(jobs, 'needs_rescan', id)
+  const { ranges } = await rangeReport(f.db(), id, '123')
+  assert.deepEqual(ranges.map(row => [row.startDate, row.state]), [['2024-02-29', 'limited'], ['2024-03-01', 'mismatch']])
+  const [feb, mar] = ranges
+  await assert.rejects(jobs.retryRange(id, '456', feb.id), { status: 404 })
+  await assert.rejects(jobs.retryRange(id, '123', mar.id + 10000), { status: 404 })
+  const calls = []
+  f.pages((query, _options, uid) => {
+    calls.push({ uid, ...query })
+    return response([post('1'), post('3')])
+  })
+  f.identity({ state: 'authenticated', uid: '999' })
+  const [one, duplicate] = await Promise.allSettled([jobs.retryRange(id, '123', feb.id), jobs.retryRange(id, '123', feb.id)])
+  assert.equal(one.status, 'fulfilled')
+  assert.equal(duplicate.reason?.code, 'RANGE_RETRY_ACTIVE')
+  const retry = one.value
+  assert.notEqual(retry.id, id)
+  assert.equal(retry.accountUid, original.accountUid)
+  assert.deepEqual(retry.config, { ...original.config, configList: [original.config.configList[0]], fetchEndDate: feb.endDate })
+  await state(jobs, 'waiting_login', retry.id)
+  assert.deepEqual(calls, [])
+  jobs = await f.open()
+  f.identity({ state: 'authenticated', uid: '888' })
+  await jobs.recover()
+  const result = await state(jobs, 'complete', retry.id)
+  assert.equal(result.targets[0].addedPosts, 1)
+  assert.deepEqual(calls, [{ uid: '123', page: 1, startAt: midnight, endAt: midnight + 86399 }])
+  assert.deepEqual((await rangeReport(f.db(), id, '123')).ranges, [{ ...feb, retryJobId: retry.id }, mar])
+  assert.deepEqual((await jobs.list()).find(job => job.id === id), original)
+  f.pages(() => response([post('2', midnight + 86400)]))
+  const second = await jobs.retryRange(id, '123', mar.id)
+  assert.equal((await state(jobs, 'complete', second.id)).targets[0].verifiedPosts, 1)
+  assert.deepEqual((await jobs.list()).find(job => job.id === id), original)
+  assert.deepEqual((await rangeReport(f.db(), id, '123')).ranges.map(row => row.retryJobId), [retry.id, second.id])
+})
+
 test('跨月 63 条只需两页，首屏不足 50 条也要查下一页并保留数量差异', async t => {
   const f = await fixture(t)
   const jobs = await f.open()
@@ -209,13 +258,14 @@ test('按数据量拆分月份和周，子区间总数需与首次查询一致',
   const startAt = Date.parse('2024-02-01T00:00:00+08:00') / 1000
   const early = Array.from({ length: 350 }, (_, i) => post(String(i + 1), startAt))
   const calls = []
-  f.pages(query => {
+  const matching = query => {
     calls.push(query)
     if (query.startAt === startAt && query.endAt >= midnight) return response(early.slice(0, 50), 351)
     if (query.startAt === startAt) return response(early.slice((query.page - 1) * 50, query.page * 50), 350)
     if (query.startAt === midnight) return response([post('351')])
     return response([])
-  })
+  }
+  f.pages(matching)
   const dates = { ...config, fetchStartDate: '2024-02-01', fetchEndDate: '2024-03-01' }
   await jobs.create(dates)
   const result = await state(jobs, 'complete')
@@ -229,6 +279,20 @@ test('按数据量拆分月份和周，子区间总数需与首次查询一致',
   const held = await state(jobs, 'needs_rescan', id)
   assert.match(held.error, /分段合计 0 条/)
   assert.equal(held.targets[0].rangeEnd, '2024-02-29')
+  const { ranges } = await rangeReport(f.db(), id, '123')
+  const feb = ranges.find(row => row.state === 'mismatch')
+  assert.equal(feb.totalPages, 1)
+  assert.equal(ranges.filter(row => row.parentId === feb.id).length, 5)
+  assert.equal(held.targets[0].pendingRanges, 1)
+  assert.equal(held.targets[0].plannedRanges, 2)
+  await assert.rejects(jobs.retryRange(id, '123', feb.id), { code: 'RANGE_NOT_RETRYABLE' })
+  await assert.rejects(jobs.retryRange(id, '123', feb.parentId), { code: 'RANGE_NOT_RETRYABLE' })
+  f.pages(matching)
+  await jobs.resume(id)
+  assert.equal((await state(jobs, 'complete', id)).targets[0].verifiedPosts, 351)
+  const restored = (await rangeReport(f.db(), id, '123')).ranges
+  assert.equal(restored.find(row => row.id === feb.id).state, 'merged')
+  assert.equal(restored.filter(row => row.parentId === feb.id).length, 5)
 })
 
 test('拆分后各段报告总数相符，个别日期实收较少仍能完成且不重复计算父段', async t => {

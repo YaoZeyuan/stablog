@@ -356,6 +356,26 @@ body::-webkit-scrollbar {
 .mblog-container .card-wrap .weibo-main img {
   max-width: 720px;
 }
+/* 桌面微博正文表情使用固定行内尺寸，图片原始分辨率不参与行高计算。 */
+.mblog-container .card-wrap .weibo-main img.wb-emoticon {
+  display: inline-block;
+  width: 18px !important;
+  height: 18px !important;
+  vertical-align: -4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+.mblog-container .card-wrap .weibo-main img.wb-emoticon + img.wb-emoticon {
+  margin-left: 2px;
+}
+.mblog-container .card-wrap .weibo-main .weibo-text img.icon-link {
+  width: 1em;
+  height: 1em;
+  margin-right: 2px;
+  vertical-align: -2px;
+}
 .mblog-container .card-wrap .weibo-main .weibo-img-list-container {
   page-break-after: always;
 }
@@ -377,6 +397,7 @@ body::-webkit-scrollbar {
   width: 720px;
 }
 .mblog-container .card-wrap .weibo-main .weibo-video-container .video-info-container {
+  pointer-events: none;
   height: 45px;
   padding-top: 18.75px;
   padding-bottom: 6.25px;

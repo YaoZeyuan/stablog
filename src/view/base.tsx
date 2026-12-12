@@ -2,21 +2,73 @@ import React from 'react'
 import ReactDomServer from 'react-dom/server'
 import TypeWeibo, { TypeWeiboListByDay } from '../type/namespace/weibo'
 import CommonUtil from '../library/util/common'
+import { renderWeiboText } from '../library/archive-image-markup'
 import { weiboDay } from '../library/weibo-date'
 import { needsLongText, summaryText } from '../library/weibo-long-text'
 import _ from 'lodash'
-import Logger from '../library/logger'
 
-function PostText({ post, className }: { post: TypeWeibo.TypeMblog; className?: string }) {
+function PostText({ post, className, sharedLinks }: {
+  post: TypeWeibo.TypeMblog
+  className?: string
+  sharedLinks?: TypeWeibo.TypeMblog['url_struct']
+}) {
   const pending = needsLongText(post)
   const text = pending ? summaryText(post.text) : post.text
-  // longtext 也会直接返回带换行的纯文本。由 React 转义，避免将原文中的尖括号当作 HTML。
   const plain = !pending && post.longTextLoaded && text === post.raw_text
+  const markup = { __html: renderWeiboText(text, plain, post.url_struct, sharedLinks) }
   return <>
     {plain
-      ? <div className={className}><span className="weibo-plain-text">{text}</span></div>
-      : <div className={className} dangerouslySetInnerHTML={{ __html: text }} />}
+      ? <div className={className}><span className="weibo-plain-text" dangerouslySetInnerHTML={markup} /></div>
+      : <div className={className} dangerouslySetInnerHTML={markup} />}
     {pending && <span className="weibo-longtext-pending">全文待补全</span>}
+  </>
+}
+
+type PageInfo = TypeWeibo.TypeMblog['page_info']
+
+// 有 ID 时以 ID 为准。旧记录缺少 ID 才比较地址，忽略新浪图床同一文件不同的签名。
+function sameImage(left?: string, right?: string) {
+  if (!left || !right) return false
+  if (left === right) return true
+  const a = URL.parse(left, 'https://weibo.com')
+  const b = URL.parse(right, 'https://weibo.com')
+  return a && b && /(?:^|\.)sinaimg\.cn$/.test(a.hostname)
+    && a.hostname === b.hostname && a.pathname === b.pathname
+}
+
+function sameVideo(left: PageInfo, right: PageInfo) {
+  if (left?.type !== 'video' || right?.type !== 'video') return false
+  if (left.object_id && right.object_id) return left.object_id === right.object_id
+  if (left.page_url && right.page_url) return left.page_url === right.page_url
+  return sameImage(left.page_pic?.url, right.page_pic?.url)
+}
+
+function PostMedia({ pictures, video }: { pictures?: TypeWeibo.TypeMblog['pics']; video?: PageInfo }) {
+  if (!pictures?.length && video?.type !== 'video') return null
+  const fid = video?.object_id
+  const link = /^1034:\d+$/.test(fid ?? '') ? 'https://video.weibo.com/show?fid=' + fid : undefined
+  const cover = <img src={video?.page_pic?.url || ''} className="video-img" alt={link ? '在微博打开视频' : '视频封面'} />
+  return <>
+    {!!pictures?.length && <div className="weibo-img-list-container">
+      <div className="weibo-media-wraps weibo-media media-b">
+        <ul className="m-auto-list">
+          {pictures.map(picture => <li key={picture.pid || picture.large.url} className="m-auto-box">
+            <div className="m-img-box m-imghold-square">
+              <img src={picture.large.url} />
+            </div>
+          </li>)}
+        </ul>
+      </div>
+    </div>}
+    {video?.type === 'video' && <div className="weibo-video-container">
+      <div className="video-img-container">
+        {link ? <a href={link} target="_blank" rel="noopener noreferrer">{cover}</a> : cover}
+      </div>
+      <div className="video-info-container">
+        <div className="card-video_plusInfo"> {video.play_count} </div>
+        <div className="card-video_during">{CommonUtil.seconds2DuringStr(video.media_info?.duration || 0)}</div>
+      </div>
+    </div>}
   </>
 }
 
@@ -75,13 +127,28 @@ class Base {
     if (_.isEmpty(mblog)) {
       return <div key={CommonUtil.getUuid()} />
     }
+    // 列表可能把原博的媒体再挂到转发上。只隐藏会在原博中实际展示的重复项。
+    const quoted = mblog.retweeted_status
+    const original = quoted && quoted.state !== 7 && quoted.state !== 8 && !_.isEmpty(quoted.user) ? quoted : undefined
+    const pictures = mblog.pics?.filter(pic => !original?.pics?.some(other =>
+      pic.pid && other.pid ? pic.pid === other.pid : sameImage(pic.large.url, other.large.url)))
+    const sharedVideo = sameVideo(mblog.page_info, original?.page_info)
+    // 原博的卡片有时缺少封面或视频 ID，可用外层同一视频的信息补齐。
+    const originalVideo = sharedVideo ? {
+      ...mblog.page_info,
+      ...original.page_info,
+      object_id: original.page_info.object_id || mblog.page_info.object_id,
+      page_pic: original.page_info.page_pic ?? mblog.page_info.page_pic,
+    } : original?.page_info
+    // 微博常把原文的短链映射放在外层转发记录上。
+    const sharedLinks = mblog.url_struct
     function generateMlogRecord(mblog: TypeWeibo.TypeMblog) {
       let mblogEle = null
       if (!mblog) {
         // blog记录不存在, 直接返回即可
         return mblogEle
       }
-      if (mblog.state === 7 || mblog.state === 8 || _.isEmpty(mblog.user) === true) {
+      if (!original) {
         // 微博不可见(已被删除/半年内可见/主动隐藏/etc)
         mblogEle = (
           <div className="weibo-rp">
@@ -89,8 +156,7 @@ class Base {
               <span>
                 <a>---</a>:
               </span>
-              {/* <div>${mblog.text}</div> */}
-              <span dangerouslySetInnerHTML={{ __html: `${mblog.text}` }} />
+              <span dangerouslySetInnerHTML={{ __html: renderWeiboText(mblog.text) }} />
             </div>
             <div>
               {/* 如果是图片的话, 需要展示九张图 */}
@@ -125,62 +191,22 @@ class Base {
               <div className="art-line"></div>
               <div className="WB_editor_iframe_new" node-type="contentBody">
                 {/* 正文 */}
-                <div className="article-content" dangerouslySetInnerHTML={{ __html: articleRecord.content }} />
+                <div className="article-content" dangerouslySetInnerHTML={{ __html: renderWeiboText(articleRecord.content) }} />
                 <div className="DCI_v2 clearfix" />
               </div>
             </div>
           </div>
         )
       }
-      // 正常微博
-      let mblogPictureList = []
-      if (mblog?.pics?.length > 0) {
-        // 是否有图片
-        for (let picture of mblog.pics) {
-          let picEle = (
-            <li key={picture.pid || picture.large.url} className="m-auto-box">
-              <div className="m-img-box m-imghold-square">
-                <img src={picture.large.url} />
-              </div>
-            </li>
-          )
-          mblogPictureList.push(picEle)
-        }
-      }
-      let videoEle = null
-      if (mblog?.page_info?.type === 'video') {
-        let imgUrl = mblog?.page_info?.page_pic?.url || ''
-        let during_s = mblog?.page_info?.media_info?.duration || 0
-        let during_str = CommonUtil.seconds2DuringStr(during_s)
-        videoEle = (
-          <div className="weibo-video-container">
-            <div className="video-img-container">
-              <img src={imgUrl} className="video-img"></img>
-            </div>
-            <div className="video-info-container">
-              <div className="card-video_plusInfo"> {mblog?.page_info?.play_count} </div>
-              <div className="card-video_during">{during_str}</div>
-            </div>
-          </div>
-        )
-      }
-
       mblogEle = (
         <div className="weibo-rp">
           <div className="weibo-text">
             <span>
               <a href={mblog.user.profile_url}>@{mblog.user.screen_name}</a>:
             </span>
-            <PostText post={mblog} />
+            <PostText post={mblog} sharedLinks={sharedLinks} />
           </div>
-          <div className="weibo-img-list-container">
-            {/* 如果是图片的话, 需要展示九张图 */}
-            <div className="weibo-media-wraps weibo-media media-b">
-              <ul className="m-auto-list">{mblogPictureList}</ul>
-            </div>
-          </div>
-          {/* 视频内容 */}
-          {videoEle}
+          <PostMedia pictures={mblog.pics} video={originalVideo} />
           <div className="weibo-article-container">
             {/* 文章内容 */}
             {articleElement}
@@ -217,47 +243,13 @@ class Base {
             <div className="art-line"></div>
             <div className="WB_editor_iframe_new" node-type="contentBody">
               {/* 正文 */}
-              <div className="article-content" dangerouslySetInnerHTML={{ __html: articleRecord.content }} />
+              <div className="article-content" dangerouslySetInnerHTML={{ __html: renderWeiboText(articleRecord.content) }} />
               <div className="DCI_v2 clearfix" />
             </div>
           </div>
         </div>
       )
     }
-    // 正常微博
-    let mblogPictureList = []
-    if (mblog?.pics?.length > 0) {
-      // 是否有图片
-      for (let picture of mblog.pics) {
-        let picEle = (
-          <li key={picture.pid || picture.large.url} className="m-auto-box">
-            <div className="m-img-box m-imghold-square">
-              <img src={picture.large.url} />
-            </div>
-          </li>
-        )
-        mblogPictureList.push(picEle)
-      }
-    }
-
-    let videoEle = null
-    if (mblog?.page_info?.type === 'video') {
-      let imgUrl = mblog?.page_info?.page_pic?.url || ''
-      let during_s = mblog?.page_info?.media_info?.duration || 0
-      let during_str = CommonUtil.seconds2DuringStr(during_s)
-      videoEle = (
-        <div className="weibo-video-container">
-          <div className="video-img-container">
-            <img src={imgUrl} className="video-img"></img>
-          </div>
-          <div className="video-info-container">
-            <div className="card-video_plusInfo"> {mblog?.page_info?.play_count} </div>
-            <div className="card-video_during">{during_str}</div>
-          </div>
-        </div>
-      )
-    }
-
     let mblogElement = (
       <div key={CommonUtil.getUuid()} className="mblog-container" data-post-id={mblog.id}>
         <div className="card m-panel card9 weibo-member card-vip">
@@ -297,14 +289,7 @@ class Base {
                 <div className="weibo-og">
                   <PostText post={mblog} className="weibo-text" />
                 </div>
-                {/* 所发布九图内容 */}
-                <div className="weibo-img-list-container">
-                  <div className="weibo-media-wraps weibo-media media-b">
-                    <ul className="m-auto-list">{mblogPictureList}</ul>
-                  </div>
-                </div>
-                {/* 视频内容 */}
-                {videoEle}
+                <PostMedia pictures={pictures} video={sharedVideo ? undefined : mblog.page_info} />
                 {/* 所发布文章内容 */}
                 <div className="weibo-article-container">{articleElement}</div>
                 {/* 所转发的微博 */}

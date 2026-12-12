@@ -65,6 +65,18 @@ type RangeProgress = {
   expected: number | null
   observed: number
   issue: string
+  retryJobId?: string
+}
+type TaskDetails = {
+  jobId: string
+  uid: string
+  status: string
+  focusDate: string
+  daily: boolean
+  ranges: RangeProgress[]
+  expanded: Map<number, boolean>
+  expandAll?: boolean
+  revision: string
 }
 
 const authLabels: Record<string, string> = {
@@ -123,11 +135,13 @@ const dailyMonth = element<HTMLSelectElement>('daily-month')
 const dailyPrev = element<HTMLButtonElement>('daily-prev')
 const dailyNext = element<HTMLButtonElement>('daily-next')
 const dailyRows = element('daily-rows')
-const dailyRanges = element<HTMLDetailsElement>('daily-ranges')
+const dailyScroll = element('daily-scroll')
 const rangeRows = element('range-rows')
 const dailyMessage = element('daily-message')
-let dailyTarget: { jobId: string; uid: string }
+const retryMessage = element('retry-message')
+let details: TaskDetails | undefined
 let dailyRequest: AbortController | undefined
+const pendingRetries = new Set<string>()
 const copyFetchRange = element<HTMLButtonElement>('copy-fetch-range')
 const rangeButtons = form.querySelectorAll<HTMLButtonElement>('button[data-range]')
 const archiveSelect = element<HTMLSelectElement>('archive-user')
@@ -279,19 +293,58 @@ const rangeLabels = {
 }
 const rangeKinds = { year: '年', month: '月', segment: '分段', day: '单日' }
 
-function isProbe(range: RangeProgress) {
-  return range.state === 'split' || range.state === 'merged'
-}
-
-function issueRow(issue: string, mismatch: boolean) {
-  const row = node('tr')
+function issueRow(issue: string, mismatch: boolean, columns = 5) {
+  const row = node('tr', undefined, 'issue-row')
   const message = node('td', issue, mismatch ? 'daily-issue' : 'daily-difference')
-  message.colSpan = 5
+  message.colSpan = columns
   row.append(message)
   return row
 }
 
-function rangeEntries(ranges: RangeProgress[]) {
+function canRetryRanges(task: TaskDetails) {
+  return task.status === 'complete' || task.status === 'needs_rescan'
+}
+
+function rangesUrl(task: TaskDetails) {
+  return `/api/jobs/${encodeURIComponent(task.jobId)}/ranges/${encodeURIComponent(task.uid)}`
+}
+
+function retryUrl(task: TaskDetails, range: RangeProgress) {
+  return `${rangesUrl(task)}/${range.id}/retry`
+}
+
+function reportRetry(task: TaskDetails, message: string, error = false) {
+  if (details !== task) return showNotice(message, error)
+  retryMessage.hidden = false
+  retryMessage.dataset.error = String(error)
+  retryMessage.textContent = message
+}
+
+async function retryRange(task: TaskDetails, range: RangeProgress) {
+  const path = retryUrl(task, range)
+  if (pendingRetries.has(path)) return
+  pendingRetries.add(path)
+  retryMessage.hidden = true
+  renderRanges(task)
+  try {
+    const job = await (await post(path)).json() as Job
+    const current = task.ranges.find(item => item.id === range.id)
+    if (current) current.retryJobId = job.id
+    reportRetry(task, `已创建补查任务 · ${dateRange(range.startDate, range.endDate)}，可在任务列表查看进度。`)
+    jobFilter.value = 'all'
+    await refreshState().catch(onError)
+  } catch (error) {
+    reportRetry(task, error instanceof Error ? error.message : '补查任务创建失败，请稍后重试。', true)
+  } finally {
+    pendingRetries.delete(path)
+    if (details === task && !task.daily) renderRanges(task)
+  }
+}
+
+function rangeEntries(task: TaskDetails) {
+  const { ranges } = task
+  const job = currentJobs.find(item => item.id === task.jobId)
+  const active = job?.status === 'running' && job.targets.find(item => item.uid === task.uid && item.stage === 'fetch')
   const entries = document.createDocumentFragment()
   const children = new Map<number | null, RangeProgress[]>()
   const ids = new Set(ranges.map(range => range.id))
@@ -304,20 +357,52 @@ function rangeEntries(ranges: RangeProgress[]) {
   function appendChildren(parentId: number | null, depth: number) {
     for (const range of children.get(parentId) ?? []) {
       const row = node('tr')
-      row.dataset.status = range.state
+      row.dataset.key = String(range.id)
+      const running = active && range.state === 'pending' &&
+        active.rangeStart === range.startDate && active.rangeEnd === range.endDate
+      row.dataset.status = running ? 'running' : range.state
+      if (running) row.setAttribute('aria-current', 'step')
       row.dataset.depth = String(depth)
-      const probe = isProbe(range)
+      const probe = children.has(range.id)
       const span = node('th')
       span.scope = 'row'
       const kind = range.startDate === range.endDate ? '单日' : rangeKinds[range.kind]
-      span.append(node('strong', kind + (probe ? '探测' : '')),
-        node('span', dateRange(range.startDate, range.endDate)))
+      const dates = dateRange(range.startDate, range.endDate)
+      const expanded = task.expanded.get(range.id) ?? task.expandAll ??
+        (range.startDate <= task.focusDate && task.focusDate <= range.endDate)
+      if (probe) {
+        const toggle = node('button', kind + '探测', 'range-toggle')
+        toggle.type = 'button'
+        toggle.setAttribute('aria-expanded', String(expanded))
+        toggle.setAttribute('aria-label', `${dates} 的子时段`)
+        toggle.addEventListener('click', () => {
+          task.expanded.set(range.id, !expanded)
+          renderRanges(task)
+        })
+        span.append(toggle)
+      } else span.append(node('strong', kind))
+      span.append(node('span', dates))
       const pages = !probe && range.totalPages ? `${range.pages} / ${range.totalPages}` : String(range.pages)
+      const controls = node('td', undefined, 'range-actions')
+      if (!probe && canRetryRanges(task) && ['verified', 'limited', 'mismatch'].includes(range.state)) {
+        const sending = pendingRetries.has(retryUrl(task, range))
+        const previous = range.retryJobId && currentJobs.find(job => job.id === range.retryJobId)
+        const active = previous && ['queued', 'running'].includes(previous.status)
+        const label = sending ? '创建中…' : active ? '已创建' : range.retryJobId ? '再次补查' : '补查此段'
+        const retry = node('button', label, 'secondary')
+        retry.type = 'button'
+        retry.setAttribute('aria-label', `${label} ${dates}`)
+        retry.setAttribute('aria-disabled', String(sending || !!active))
+        if (!sending && !active) retry.addEventListener('click', () => { void retryRange(task, range) })
+        controls.append(retry)
+      }
       row.append(span, node('td', pages), node('td', String(range.expected ?? '—')),
-        node('td', String(range.observed)), node('td', rangeLabels[range.state]))
+        node('td', String(range.observed)), node('td', running ? '抓取中' : rangeLabels[range.state], 'range-status'), controls)
       entries.append(row)
-      if (range.issue && !probe && range.startDate !== range.endDate) entries.append(issueRow(range.issue, range.state === 'mismatch'))
-      appendChildren(range.id, depth + 1)
+      if (range.issue && (!probe || range.state === 'mismatch')) {
+        entries.append(issueRow(range.issue, range.state === 'mismatch', canRetryRanges(task) ? 6 : 5))
+      }
+      if (probe && expanded) appendChildren(range.id, depth + 1)
     }
   }
   appendChildren(null, 0)
@@ -328,6 +413,7 @@ function dailyEntries(uid: string, days: DailyCount[]) {
   const entries = document.createDocumentFragment()
   for (const [index, day] of days.entries()) {
     const row = node('tr')
+    row.dataset.key = day.date
     row.dataset.status = day.status
     const date = node('th')
     date.scope = 'row'
@@ -340,45 +426,109 @@ function dailyEntries(uid: string, days: DailyCount[]) {
     row.append(date, node('td', String(day.localCount)), node('td', String(day.observed)),
       node('td', String(day.expected ?? '—')), node('td', status))
     entries.append(row)
-    if (day.issue && day.status !== 'grouped_limited' && day.issue !== days[index - 1]?.issue) {
+    if (day.issue && day.issue !== days[index - 1]?.issue) {
       entries.append(issueRow(day.issue, day.status === 'mismatch'))
     }
   }
   return entries
 }
 
-async function loadDaily() {
+// Polls and expand/collapse actions keep the focused control and visible row in place.
+function replaceDetailRows(body: HTMLElement, rows: DocumentFragment) {
+  const active = body.contains(document.activeElement) ? document.activeElement.closest('tr') : null
+  const { scrollLeft, scrollTop } = dailyScroll
+  const rect = dailyScroll.getBoundingClientRect()
+  const visible = document.elementFromPoint(rect.left + 12, rect.top + 52)?.closest('tr[data-key]')
+  const anchor = scrollTop && body.contains(visible) ? visible : null
+  const top = anchor?.getBoundingClientRect().top
+  body.replaceChildren(rows)
+  function findRow(old: Element) {
+    return body.querySelector(`tr[data-key="${old.getAttribute('data-key')}"]`)
+  }
+  if (active) findRow(active)?.querySelector('button')?.focus({ preventScroll: true })
+  dailyScroll.scrollLeft = scrollLeft
+  dailyScroll.scrollTop = scrollTop
+  if (anchor) dailyScroll.scrollTop += (findRow(anchor)?.getBoundingClientRect().top ?? top) - top
+}
+
+function renderRanges(task: TaskDetails) {
+  // Parent mismatches count once even though the original subtree remains visible.
+  const target = currentJobs.find(job => job.id === task.jobId)?.targets.find(item => item.uid === task.uid)
+  const probes = new Set(task.ranges.map(range => range.parentId).filter(id => id != null)).size
+  const count = target ? `已完成 ${target.verifiedRanges} / ${target.plannedRanges} 段` : `共 ${task.ranges.length - probes} 段`
+  element('range-count').textContent = count + (probes ? ` · 探测 ${probes} 次` : '')
+  element('expand-all').hidden = element('collapse-all').hidden = !probes
+  element('range-hint').textContent = canRetryRanges(task)
+    ? '补查会为所选时段创建独立任务，原任务和导出文件保持不变。'
+    : '任务进度自动更新。抓取结束后，可以单独补查一个时段。'
+  element('range-table').dataset.retry = String(canRetryRanges(task))
+  replaceDetailRows(rangeRows, rangeEntries(task))
+}
+
+async function loadDetails(auto = false) {
+  const task = details
+  if (!task || !dailyDialog.open || (auto && dailyRequest)) return
+  const { jobId, uid, daily } = task
+  const job = currentJobs.find(item => item.id === jobId)
+  // Daily local counts can change when another task backs up the same account.
+  const revision = JSON.stringify(currentJobs.flatMap(item => {
+    const target = item.targets.find(account => account.uid === uid)
+    if (!target) return []
+    return daily || item.id === jobId ? [[item.id, item.status, target.stage, target.pagesCommitted]] : [[item.id, item.status]]
+  }))
+  if (auto && revision === task.revision) return
   dailyRequest?.abort()
   const current = new AbortController()
   dailyRequest = current
-  const { jobId, uid } = dailyTarget
+  const path = daily
+    ? `/api/jobs/${encodeURIComponent(jobId)}/daily/${encodeURIComponent(uid)}?month=${dailyMonth.value}`
+    : rangesUrl(task)
+  try {
+    const { days, ranges } = await read<{ days?: DailyCount[]; ranges: RangeProgress[] }>(path, current.signal)
+    if (current.signal.aborted || task !== details || !dailyDialog.open) return
+    if (job) task.status = job.status
+    if (daily) replaceDetailRows(dailyRows, dailyEntries(uid, days))
+    else {
+      task.ranges = ranges
+      renderRanges(task)
+    }
+    dailyMessage.hidden = (daily ? days.length : ranges.length) > 0
+    dailyMessage.textContent = daily ? '本月没有抓取日期。' : '任务还没有生成抓取时段。'
+    task.revision = revision
+  } catch (error) {
+    if (current.signal.aborted) return
+    dailyMessage.hidden = false
+    dailyMessage.textContent = error instanceof Error ? error.message : '明细加载失败，请刷新。'
+  } finally {
+    if (dailyRequest === current) dailyRequest = undefined
+  }
+}
+
+function selectDetails(daily: boolean) {
+  details.daily = daily
+  details.revision = ''
+  element('show-ranges').setAttribute('aria-pressed', String(!daily))
+  element('show-days').setAttribute('aria-pressed', String(daily))
+  element('range-tools').hidden = element('range-hint').hidden = element('range-table').hidden = daily
+  element('daily-tools').hidden = element('daily-hint').hidden = element('daily-table').hidden = !daily
   dailyPrev.disabled = dailyMonth.selectedIndex <= 0
   dailyNext.disabled = dailyMonth.selectedIndex >= dailyMonth.options.length - 1
   dailyMessage.hidden = false
   dailyMessage.textContent = '正在读取明细…'
+  dailyScroll.scrollTop = 0
   dailyRows.replaceChildren()
-  dailyRanges.hidden = true
   rangeRows.replaceChildren()
-  const path = `/api/jobs/${encodeURIComponent(jobId)}/daily/${encodeURIComponent(uid)}?month=${dailyMonth.value}`
-  try {
-    const { days, ranges = [] } = await read<{ days: DailyCount[]; ranges: RangeProgress[] }>(path, current.signal)
-    if (current.signal.aborted) return
-    dailyRanges.hidden = !ranges.length
-    const probes = ranges.filter(isProbe).length
-    element('range-count').textContent = `${ranges.length - probes} 段` + (probes ? ` · ${probes} 次探测` : '')
-    rangeRows.replaceChildren(rangeEntries(ranges))
-    dailyRows.replaceChildren(dailyEntries(uid, days))
-    dailyMessage.hidden = days.length > 0
-    if (!days.length) dailyMessage.textContent = '本月没有抓取日期。'
-  } catch (error) {
-    if (!current.signal.aborted) dailyMessage.textContent = error instanceof Error ? error.message : '明细加载失败，请刷新。'
-  }
+  void loadDetails()
 }
 
-function openDaily(job: Job, target: Target) {
-  dailyTarget = { jobId: job.id, uid: target.uid }
+function openDetails(job: Job, target: Target) {
   const { fetchStartDate, fetchEndDate } = job.config
-  element('daily-user').textContent = targetLabel(target)
+  const focusDate = target.rangeEnd || fetchEndDate
+  details = {
+    jobId: job.id, uid: target.uid, status: job.status, focusDate,
+    daily: false, ranges: [], expanded: new Map(), revision: '',
+  }
+  element('daily-user').textContent = `${targetLabel(target)} · ${dateRange(fetchStartDate, fetchEndDate)}`
   const month = new Date(fetchStartDate.slice(0, 7) + '-01T00:00:00Z')
   const choices: HTMLOptionElement[] = []
   while (month.toISOString().slice(0, 7) <= fetchEndDate.slice(0, 7)) {
@@ -388,25 +538,38 @@ function openDaily(job: Job, target: Target) {
     month.setUTCMonth(month.getUTCMonth() + 1)
   }
   dailyMonth.replaceChildren(...choices)
-  dailyMonth.value = (target.rangeEnd || fetchEndDate).slice(0, 7)
-  dailyRanges.open = false
+  dailyMonth.value = focusDate.slice(0, 7)
+  retryMessage.hidden = true
+  renderRanges(details)
   dailyDialog.showModal()
-  void loadDaily()
+  selectDetails(false)
 }
 
-dailyPrev.addEventListener('click', () => { dailyMonth.selectedIndex--; void loadDaily() })
-dailyNext.addEventListener('click', () => { dailyMonth.selectedIndex++; void loadDaily() })
-dailyMonth.addEventListener('change', () => { void loadDaily() })
-element('daily-refresh').addEventListener('click', () => { void loadDaily() })
+function expandRanges(expand: boolean) {
+  details.expandAll = expand
+  details.expanded.clear()
+  renderRanges(details)
+}
+
+element('expand-all').addEventListener('click', () => expandRanges(true))
+element('collapse-all').addEventListener('click', () => expandRanges(false))
+element('show-ranges').addEventListener('click', () => { if (details.daily) selectDetails(false) })
+element('show-days').addEventListener('click', () => { if (!details.daily) selectDetails(true) })
+dailyPrev.addEventListener('click', () => { dailyMonth.selectedIndex--; selectDetails(true) })
+dailyNext.addEventListener('click', () => { dailyMonth.selectedIndex++; selectDetails(true) })
+dailyMonth.addEventListener('change', () => selectDetails(true))
+element('daily-refresh').addEventListener('click', () => { void loadDetails() })
 dailyDialog.addEventListener('close', () => {
-  if (!dailyDialog.open) dailyRequest?.abort()
+  if (dailyDialog.open) return
+  dailyRequest?.abort()
+  details = undefined
 })
 
-function dailyButton(job: Job, target: Target) {
-  const button = node('button', '每日明细', 'text-action')
+function detailButton(job: Job, target: Target) {
+  const button = node('button', '任务明细', 'text-action')
   button.type = 'button'
-  button.setAttribute('aria-label', `${targetLabel(target)} 的每日明细`)
-  button.addEventListener('click', () => openDaily(job, target))
+  button.setAttribute('aria-label', `${targetLabel(target)} 的任务明细`)
+  button.addEventListener('click', () => openDetails(job, target))
   return button
 }
 
@@ -435,7 +598,7 @@ function progressTable(target: Target, onlyRetry: boolean) {
     column('时段完成', ranges, '已完成时段 / 已规划时段，按细分后的范围统计')
     column('列表页数', target.pagesCommitted, '成功读取的列表页数，含日期范围探测')
     column('接口报告', ready ? target.reportedPosts : '—', '微博接口返回的各时段总数之和，不重复计算上级探测时段')
-    column('实际取得', ready ? target.receivedPosts : '—', '本次任务按微博 ID 去重，包含已有备份，已拆分的探测时段不计入')
+    column('实际取得', ready ? target.receivedPosts : '—', '本次任务按微博 ID 去重，包含已有备份，探测页和子时段不重复计数')
     const delta = column('差额', finished ? gap : '—', '列表抓取结束后，按接口报告数减去实际取得数计算')
     if (finished && gap) delta.className = 'count-difference'
     column('新增', target.addedPosts, '本次新写入本地档案的微博条数')
@@ -461,7 +624,7 @@ function jobProgress(target: Target, job: Job) {
   if (job.targets.length > 1) {
     const account = node('div', undefined, 'target-heading')
     account.append(node('strong', targetLabel(target)))
-    if (!onlyRetry) account.append(dailyButton(job, target))
+    if (!onlyRetry) account.append(detailButton(job, target))
     item.append(account)
   }
   item.append(progressTable(target, onlyRetry))
@@ -536,7 +699,7 @@ function jobItem(job: Job) {
   }
   if (job.error) item.append(node('p', job.error, 'job-error'))
   const actions = node('div', undefined, 'job-actions')
-  if (!isSkipFetch && !onlyRetry && job.targets.length === 1) actions.append(dailyButton(job, first))
+  if (!isSkipFetch && !onlyRetry && job.targets.length === 1) actions.append(detailButton(job, first))
   if (job.pendingErrors && !isSkipFetch && ['complete', 'needs_rescan'].includes(job.status)) {
     actions.append(action('只补抓详情', () =>
       createBackup({ ...job.config, onlyRetry: true, isSkipFetch: false, verifyDaily: false })))
@@ -612,6 +775,7 @@ async function refreshState() {
       updateLogJobs(state.jobs)
       displayJobs()
     }
+    if (dailyDialog.open) void loadDetails(true)
     if (openArchive) void updateArchiveDetails(openArchive)
   } finally {
     statePending = false
@@ -760,15 +924,47 @@ async function updateArchiveDetails(page: OpenArchive) {
   }
 }
 
+function openArchiveLink(event: MouseEvent) {
+  // The target belongs to the iframe's realm. Delegating from its body also
+  // covers links in cards that replace a summary after a background fetch.
+  const link = (event.target as Element)?.closest?.('a[href]')
+  if (!link) return
+  event.preventDefault()
+  if (!event.isTrusted || !navigator.userActivation?.isActive ||
+      event.button !== (event.type === 'auxclick' ? 1 : 0)) return
+  const href = link.getAttribute('href')
+  const url = /^https?:\/\//i.test(href) && URL.parse(href)
+  if (!url || url.username || url.password) return
+  if (window.parent === window) {
+    window.open(url.href, '_blank', 'noopener,noreferrer')
+  } else {
+    const origin = location.ancestorOrigins?.[0]
+    window.parent.postMessage({ type: 'stablog:open-link', url: url.href }, origin && origin !== 'null' ? origin : '*')
+  }
+}
+
 function showArchivePreview(html: string, uid: string, signal: AbortSignal, progress: string) {
   clearArchivePreview()
   const frame = node('iframe', undefined, 'archive-preview')
   frame.title = '微博档案预览'
   frame.setAttribute('sandbox', 'allow-same-origin')
   frame.referrerPolicy = 'no-referrer'
-  frame.addEventListener('load', () => {
-    const body = frame.contentDocument?.body
-    if (signal.aborted || !frame.isConnected || !body) return
+  // srcdoc is parsed before its images finish loading. Attach as soon as the
+  // real document is interactive, skipping the initial about:blank document.
+  let probe = window.requestAnimationFrame(attachPreview)
+  function attachPreview() {
+    window.cancelAnimationFrame(probe)
+    if (signal.aborted || !frame.isConnected) return
+    const preview = frame.contentDocument
+    if (!preview || preview.URL === 'about:blank' || preview.readyState === 'loading') {
+      probe = window.requestAnimationFrame(attachPreview)
+      return
+    }
+    frame.removeEventListener('load', attachPreview)
+    if (preview.URL !== 'about:srcdoc' || !preview.body) return
+    const body = preview.body
+    body.addEventListener('click', openArchiveLink, { signal })
+    body.addEventListener('auxclick', openArchiveLink, { signal })
     const resize = () => {
       const { top, bottom } = body.getBoundingClientRect()
       const bottomMargin = Number.parseFloat(getComputedStyle(body).marginBottom) || 0
@@ -782,7 +978,8 @@ function showArchivePreview(html: string, uid: string, signal: AbortSignal, prog
       openArchive = { frame, uid, signal, progress, resize, updating: false }
       void updateArchiveDetails(openArchive)
     }
-  }, { once: true })
+  }
+  frame.addEventListener('load', attachPreview, { signal })
   frame.srcdoc = html
   archiveList.append(frame)
 }

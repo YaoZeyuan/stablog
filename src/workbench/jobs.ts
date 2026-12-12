@@ -26,6 +26,7 @@ type BackupTargetWithUser = ScanTarget & {
   pages_committed: number
 }
 type AuthSnapshot = { state: string; uid?: string }
+type RetryRange = { jobId: string; uid: string; rangeId: number }
 type JobOptions = {
   knex: Knex
   auth: {
@@ -202,6 +203,58 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
     return job
   }
 
+  async function retryPlan(database: Knex, { jobId, uid, rangeId }: RetryRange) {
+    const original = await getJob(jobId, database)
+    const range = await database('backup_range').where({ id: rangeId, job_id: jobId, uid }).first()
+    if (!range) throw new JobError('RANGE_NOT_FOUND', '任务中没有该账号或时段', 404)
+    if (!['complete', 'needs_rescan'].includes(original.status)) {
+      throw new JobError('JOB_NOT_FINISHED', '任务结束后才能单独重查时段')
+    }
+    if (!['verified', 'limited', 'mismatch'].includes(range.state) ||
+        await database('backup_range').where({ parent_id: rangeId }).first('id')) {
+      throw new JobError('RANGE_NOT_RETRYABLE', '请选择已结束的最小子时段重查')
+    }
+    const activeRetry = await database('backup_range_retry').join(JOBS, 'retry_job_id', 'backup_job.id')
+      .where({ range_id: rangeId }).whereIn('status', ['queued', 'running']).first('retry_job_id')
+    if (activeRetry) throw new JobError('RANGE_RETRY_ACTIVE', '该时段的重查任务正在排队或执行中')
+    const config: BackupTaskConfig = JSON.parse(original.config)
+    return {
+      config: normalizeConfig({
+        ...config, configList: config.configList.filter(target => target.uid === uid),
+        fetchStartDate: range.start_date, fetchEndDate: range.end_date, onlyRetry: false, isSkipFetch: false,
+      }),
+      accountUid: original.account_uid, range,
+    }
+  }
+
+  async function enqueue(request: { input: Partial<BackupTaskConfig> } | RetryRange) {
+    if (shutdown) throw new JobError('SHUTDOWN', '稳部落服务正在停止')
+    const { job, config } = await knex.transaction(async database => {
+      const account = auth.status()
+      const { config, accountUid, range } = 'input' in request
+        ? { config: normalizeConfig(request.input), accountUid: account.state === 'authenticated' ? account.uid ?? null : null, range: undefined }
+        : await retryPlan(database, request)
+      const now = Date.now()
+      const job: BackupJobRow = { id: randomUUID(), status: 'queued', phase: config.isSkipFetch ? 'html' : 'fetch',
+        config: JSON.stringify(config), account_uid: accountUid, error: '', created_at: now, updated_at: now }
+      await database(JOBS).insert(job)
+      const stage = range ? 'fetch' : config.isSkipFetch ? 'complete' : config.onlyRetry ? 'details' : 'pending'
+      await database(TARGETS).insert(config.configList.map(({ uid }, sequence) => ({ job_id: job.id, uid, sequence, stage })))
+      if (range) {
+        // 原账号的资料已保存，直接从选中时段第一页开始，独立保存断点和导出文件。
+        const { uid, kind, start_date, end_date } = range
+        await database('backup_range').insert({ job_id: job.id, uid, kind, start_date, end_date })
+        await database('backup_range_retry').insert({ range_id: range.id, retry_job_id: job.id })
+          .onConflict('range_id').merge()
+      }
+      return { job, config }
+    })
+    const result = await snapshot(job)
+    onEvent?.(job.id, { event: 'job_created', config, accountUid: job.account_uid, ...('jobId' in request && { retryOf: request }) })
+    kick()
+    return result
+  }
+
   function setJob(id: string, updates: Partial<BackupJobRow>, database = knex) {
     return database(JOBS).where({ id }).update({ ...updates, updated_at: Date.now() })
   }
@@ -321,24 +374,11 @@ export async function createJobs({ knex, auth, createFetcher, renderHtml, runtim
       const jobs = await knex(JOBS).orderBy('created_at', 'desc').limit(100)
       return Promise.all(jobs.map(job => snapshot(job)))
     },
-    async create(input: Partial<BackupTaskConfig>) {
-      if (shutdown) throw new JobError('SHUTDOWN', '稳部落服务正在停止')
-      const config = normalizeConfig(input)
-      const account = auth.status()
-      const now = Date.now()
-      const job: BackupJobRow = { id: randomUUID(), status: 'queued', phase: config.isSkipFetch ? 'html' : 'fetch',
-        config: JSON.stringify(config), account_uid: account.state === 'authenticated' ? account.uid ?? null : null,
-        error: '', created_at: now, updated_at: now }
-      await knex.transaction(async database => {
-        await database(JOBS).insert(job)
-        await database(TARGETS).insert(config.configList.map(({ uid }, sequence) => ({
-          job_id: job.id, uid, sequence, stage: config.isSkipFetch ? 'complete' : config.onlyRetry ? 'details' : 'pending',
-        })))
-      })
-      const result = await snapshot(job)
-      onEvent?.(job.id, { event: 'job_created', config, accountUid: job.account_uid })
-      kick()
-      return result
+    create(input: Partial<BackupTaskConfig>) {
+      return enqueue({ input })
+    },
+    retryRange(jobId: string, uid: string, rangeId: number) {
+      return enqueue({ jobId, uid, rangeId })
     },
     async resume(id: string) {
       const job = await getJob(id)

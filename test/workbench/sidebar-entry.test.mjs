@@ -46,6 +46,65 @@ test('DSH can load the desktop bundle as a classic script and open the footer en
   assert.equal(compact.children[1].children[0], '稳')
 })
 
+test('DSH only opens HTTP links from the active workbench frame with a user gesture', async () => {
+  const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
+  const origin = 'http://127.0.0.1:6135'
+  const status = { state: 'running', url: origin + '/#' + 'a'.repeat(64) }
+  const source = {}
+  const opened = []
+  let client, render, mount, listener
+  const browser = createContext({
+    URL, AbortController, navigator: { userActivation: { isActive: true } },
+    window: {
+      __ModuleLoader__: { load(value) { client = value } },
+      addEventListener(name, callback) { if (name === 'message') listener = callback },
+      removeEventListener(name, callback) { if (name === 'message' && listener === callback) listener = undefined },
+      open(...args) { opened.push(args) },
+    },
+  })
+  new Script(bundle).runInContext(browser)
+  let first = true
+  client.factory(() => ({
+    createElement(tag, props) {
+      if (tag !== 'iframe') return
+      assert.equal(props.sandbox, 'allow-scripts allow-forms allow-same-origin')
+      props.ref.current = { contentWindow: source }
+    },
+    useState(value) {
+      const current = first ? status : value
+      first = false
+      return [current, () => {}]
+    },
+    useRef: current => ({ current }),
+    useEffect(effect, dependencies) { if (dependencies.length) mount = effect },
+  })).apply({
+    effect: setup => setup(),
+    sidebarRightTabs: { register() {} },
+    slots: {
+      inject: (_slot, register) => register(),
+      register({ name }, component) { if (name === 'sidebar.right.pane.tab') render = component },
+    },
+  })
+  render()
+  const cleanup = mount()
+  const url = 'https://weibo.com/123/XYZ'
+  const message = (href, overrides = {}) => listener({
+    isTrusted: true, origin, source, data: { type: 'stablog:open-link', url: href }, ...overrides,
+  })
+  for (const link of ['javascript:alert(1)', 'file:///tmp', 'https://user:pass@host', '/relative', null, 'http://']) await message(link)
+  await message(url, { origin: 'http://127.0.0.1:6136' })
+  await message(url, { source: {} })
+  await message(url, { isTrusted: false })
+  browser.navigator.userActivation.isActive = false
+  await message(url)
+  assert.deepEqual(opened, [])
+  browser.navigator.userActivation.isActive = true
+  await message(url)
+  assert.deepEqual(opened, [[url, '_blank', 'noopener,noreferrer']])
+  cleanup()
+  assert.equal(listener, undefined)
+})
+
 test('the local backup service switch stops and restarts in the same workbench tab', async t => {
   const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
   const actions = []

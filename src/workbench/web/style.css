@@ -369,37 +369,65 @@ dialog {
 dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
 #login-check-message { margin: 12px 0 20px; overflow-wrap: anywhere }
 .dialog-actions { display: flex; justify-content: flex-end }
-#daily-dialog { width: min(650px, calc(100% - 24px)); max-width: none; max-height: min(720px, calc(100% - 24px)) }
+#daily-dialog { width: min(800px, calc(100% - 24px)); max-width: none; max-height: min(760px, calc(100% - 24px)) }
 #daily-dialog[open] { display: flex; flex-direction: column }
-#daily-dialog .panel-heading { flex: none }
-#daily-dialog form { display: flex; gap: 6px }
+#daily-dialog .panel-heading { flex: none; flex-wrap: nowrap }
+#daily-dialog form { display: flex; flex: none; gap: 6px }
 #daily-user { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
-.daily-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px }
-.daily-toolbar select { flex: 1; text-align: center }
-#daily-message { margin: 4px 0; color: var(--muted); font-size: 13px }
-#daily-scroll { overflow: auto; overscroll-behavior: contain; min-height: min(100px, 24vh); border: 1px solid var(--line); border-radius: 10px }
-#daily-ranges { border-bottom: 1px solid var(--line) }
-#daily-ranges summary { padding: 9px 11px; font-size: 13px; font-weight: 600; color: var(--accent) }
-#range-count { margin-left: 5px; font-weight: 400; color: var(--muted) }
-#daily-ranges table { table-layout: fixed; overflow-wrap: anywhere }
-#daily-ranges thead th:first-child { width: 36% }
-#daily-dialog #range-rows th { text-align: left; padding-left: 9px; font-weight: 400 }
-#daily-dialog #range-rows [data-depth="1"] th { padding-left: 20px }
-#daily-dialog #range-rows [data-depth="2"] th { padding-left: 31px }
-#range-rows th span { display: block; font-size: 12px; color: var(--muted); text-wrap: balance }
-#range-rows :is([data-status="split"], [data-status="merged"]) { background: var(--surface) }
+.daily-toolbar, #range-tools, #daily-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.daily-toolbar { justify-content: space-between; margin-bottom: 10px }
+#range-count, #daily-message { color: var(--muted); font-size: 13px }
+#daily-tools select { flex: 1; text-align: center }
+#daily-message { margin: 4px 0 }
+#retry-message { margin-bottom: 8px; padding: 7px 10px; font-size: 13px; border-radius: 8px; background: var(--soft); color: var(--accent) }
+#retry-message[data-error="true"] { background: var(--error-bg); color: var(--error) }
+#daily-scroll { overflow: auto; overscroll-behavior: contain; overflow-anchor: none; min-height: min(100px, 24vh); border: 1px solid var(--line); border-radius: 10px }
 #daily-dialog table { width: 100%; border-spacing: 0; font-size: 14px; text-align: center }
-#daily-dialog thead th { position: sticky; top: 0; padding-block: 9px; background: var(--surface); font-weight: 600; color: var(--muted) }
+#daily-dialog thead th { position: sticky; top: 0; z-index: 1; padding-block: 9px; background: var(--surface); font-weight: 600; color: var(--muted) }
 #daily-dialog tbody :is(th, td) { padding: 6px 3px }
 #daily-dialog tbody tr + tr :is(th, td) { border-top: 1px solid var(--line) }
 #daily-dialog tbody button { padding: 3px 6px; min-height: 28px; color: var(--accent); font-size: 13px; background: var(--soft); border-color: transparent }
-#daily-dialog td:last-child { color: var(--muted); font-size: 13px }
-#daily-dialog [data-status="verified"] td:last-child { color: var(--accent); font-weight: 600 }
+#daily-dialog tbody button:hover { text-decoration: underline }
+#daily-dialog tbody button[aria-disabled="true"] { cursor: default; text-decoration: none; color: var(--muted); background: var(--surface) }
+#daily-dialog :where(#daily-rows td:last-child, .range-status) { color: var(--muted); font-size: 13px }
+#daily-dialog [data-status="verified"] :where(#daily-rows td:last-child, .range-status) { color: var(--accent); font-weight: 600 }
 #daily-dialog [data-status="mismatch"] td, #daily-dialog td.daily-issue { color: var(--error); background: var(--error-bg) }
-#daily-dialog :is([data-status="limited"], [data-status="grouped_limited"]) td:last-child, #daily-dialog td.daily-difference {
+#daily-dialog :is([data-status="limited"], [data-status="grouped_limited"]) :where(#daily-rows td:last-child, .range-status), #daily-dialog td.daily-difference {
   color: var(--pending); background: var(--pending-bg);
 }
 #daily-dialog :is(td.daily-issue, td.daily-difference) { text-align: left; padding-inline: 10px; overflow-wrap: anywhere }
+#range-table { table-layout: fixed; overflow-wrap: anywhere }
+#range-table thead th:first-child { width: 34%; text-align: left; padding-left: 12px }
+#range-table[data-retry="false"] :is(thead th:last-child, .range-actions) { display: none }
+#daily-dialog #range-rows th { text-align: left; padding-left: 12px; font-weight: 400 }
+#daily-dialog #range-rows [data-depth="1"] th { padding-left: 26px }
+#daily-dialog #range-rows [data-depth="2"] th { padding-left: 40px }
+#range-rows th span { display: block; font-size: 12px; color: var(--muted); text-wrap: balance }
+#range-rows :is([data-status="split"], [data-status="merged"]) { background: var(--surface) }
+#range-rows [aria-current="step"] { background: var(--soft) }
+#daily-dialog #range-rows [aria-current="step"] .range-status { color: var(--accent); font-weight: 600 }
+#daily-dialog #range-rows .range-toggle { gap: 7px; min-height: 24px; font-weight: 600; background: transparent; padding: 0 3px }
+.range-toggle::before { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg) }
+.range-toggle[aria-expanded="true"]::before { transform: rotate(45deg); margin-top: -3px }
+@media (max-width: 650px) {
+  #daily-dialog .panel-heading { align-items: start }
+  .daily-toolbar > div { width: 100% }
+  #range-count { margin-right: auto }
+  #range-table, #range-rows { display: block }
+  #range-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  #range-rows tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(72px, 1fr); align-items: center }
+  #range-rows tr + tr:not(.issue-row) { border-top: 1px solid var(--line) }
+  #daily-dialog #range-rows tr :is(th, td) { border: 0 }
+  #range-rows th { grid-column: 1/4 }
+  #range-rows .range-actions { grid-column: 4; grid-row: 1 }
+  #range-table[data-retry="false"] #range-rows th, #range-rows .issue-row td { grid-column: 1/-1 }
+  #range-rows tr:not(.issue-row) td:not(.range-actions) { grid-row: 2 }
+  #range-rows td::before { display: block; font-size: 12px; color: var(--muted) }
+  #range-rows td:nth-child(2)::before { content: '页进度' }
+  #range-rows td:nth-child(3)::before { content: '接口报告' }
+  #range-rows td:nth-child(4)::before { content: '实际取得' }
+  #range-rows td:nth-child(5)::before { content: '状态' }
+}
 @media (max-width: 940px) {
   .workspace { gap: 14px }
   .panel, .job { padding: 16px }

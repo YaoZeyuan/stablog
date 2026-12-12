@@ -1,0 +1,73 @@
+/* 仅在工作台的预览 iframe 内加载。保留电子书原有的阅读字号和图片尺寸。 */
+#archive-preview {
+  --gutter: 18px;
+  background: #f5f6f7;
+  color: #333;
+  font-size: 15px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+#archive-preview .container {
+  width: 100%;
+  max-width: 642px;
+  padding: 10px 0;
+  gap: 10px;
+}
+#archive-preview .card {
+  margin: 0;
+  border: none;
+  border-radius: 12px;
+  overflow: hidden;
+}
+#archive-preview .card-wrap { margin: 0; padding-top: 16px }
+#archive-preview .card-main { margin: 0 }
+#archive-preview .m-avatar-box { padding: 0 var(--gutter); align-items: center }
+#archive-preview .m-avatar-box .m-img-box { flex: none }
+#archive-preview .m-avatar-box .m-img-box,
+#archive-preview .m-avatar-box .m-img-box img { width: 44px; height: 44px }
+#archive-preview .m-avatar-box .m-box-col { min-width: 0 }
+#archive-preview .m-text-box { margin-left: 10px; min-width: 0 }
+#archive-preview .m-text-box h3 {
+  color: #333;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#archive-preview .m-text-box .m-icon { font-size: 15px }
+#archive-preview .m-text-box h4 { font-size: 13px; height: auto; line-height: 18px; margin-top: 3px }
+#archive-preview .weibo-main { font-size: 15px; height: auto }
+#archive-preview .weibo-text { line-height: 24px; white-space: pre-wrap }
+#archive-preview .weibo-text a { color: #d36747 }
+#archive-preview a[href] { cursor: pointer }
+#archive-preview a[href]:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px }
+#archive-preview .weibo-og { padding: 10px var(--gutter) 12px }
+#archive-preview .weibo-rp {
+  font-size: 14px;
+  color: #333;
+  background: #f9f9f9;
+  padding: 12px var(--gutter);
+  margin: 0;
+}
+#archive-preview .weibo-rp .weibo-text { margin-bottom: 0 }
+#archive-preview .weibo-rp .weibo-text > span:first-child a { color: inherit; font-weight: 600 }
+#archive-preview .weibo-main img { max-width: 100%; height: auto }
+#archive-preview .weibo-img-list-container .m-img-box { margin: 0 var(--gutter) 10px }
+#archive-preview .weibo-rp .weibo-img-list-container .m-img-box { margin: 10px 0 0 }
+#archive-preview .weibo-video-container > div { max-width: 100% }
+#archive-preview .weibo-video-container .video-info-container { font-size: 13px }
+#archive-preview .main_editor .title { font-size: 20px; line-height: 28px; margin: 14px 0 }
+#archive-preview .main_editor .article-content { font-size: 15px; line-height: 24px }
+#archive-preview .markdown-body { font-size: inherit; line-height: inherit; white-space: normal }
+#archive-preview .m-ctrl-box { height: 40px; font-size: 13px; border-color: #f1f1f1 }
+#archive-preview .m-ctrl-box h4 { font-size: inherit }
+#archive-preview .m-ctrl-box .m-font,
+#archive-preview .m-ctrl-box .m-icon { font-size: 16px }
+#archive-preview .m-line-gradient { display: none }
+
+@media (max-width: 480px) {
+  #archive-preview { --gutter: 12px }
+  #archive-preview .m-avatar-box .m-img-box,
+  #archive-preview .m-avatar-box .m-img-box img { width: 38px; height: 38px }
+}

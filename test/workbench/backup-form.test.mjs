@@ -15,7 +15,7 @@ async function loadForm() {
   start.min = '2009-09-01'
   field('targets').value = '123'
   const browser = createContext({
-    Headers, AbortController, AbortSignal,
+    Headers, AbortController, AbortSignal, URL,
     window: { addEventListener() {} },
     location: { hash: '' },
     document: { getElementById: field, querySelectorAll: () => [] },
@@ -100,6 +100,84 @@ test('task filter keeps recoverable failures and unfinished details under 需处
   assert.equal(group('complete'), 'complete')
 })
 
+test('archive anchors require a real user gesture and open safely outside the preview', async () => {
+  const { browser } = await loadForm()
+  const opened = []
+  browser.window.parent = browser.window
+  browser.window.open = (...args) => opened.push(args)
+  browser.navigator = { userActivation: { isActive: true } }
+  function click(href, overrides = {}) {
+    let prevented = false
+    browser.openArchiveLink({
+      type: 'click', button: 0, isTrusted: true,
+      target: { closest: selector => selector === 'a[href]' && { getAttribute: () => href } },
+      preventDefault() { prevented = true }, ...overrides,
+    })
+    assert.equal(prevented, true)
+  }
+  const url = 'https://weibo.com/123/AbC?source=local#post'
+  for (const link of ['javascript:alert(1)', 'file:///tmp', 'data:text/html,abc', '//example.com', '/api/state', 'https://user@host/', 'http://']) click(link)
+  click(url, { isTrusted: false })
+  click(url, { type: 'auxclick', button: 2 })
+  browser.navigator.userActivation.isActive = false
+  click(url)
+  assert.deepEqual(opened, [])
+  browser.navigator.userActivation.isActive = true
+  click(url)
+  assert.deepEqual(opened, [[url, '_blank', 'noopener,noreferrer']])
+  const forwarded = []
+  browser.location.ancestorOrigins = ['http://127.0.0.1:8989']
+  browser.window.parent = { postMessage: (data, origin) => forwarded.push([{ ...data }, origin]) }
+  click(url, { type: 'auxclick', button: 1 })
+  assert.deepEqual(forwarded, [[{ type: 'stablog:open-link', url }, 'http://127.0.0.1:8989']])
+  assert.equal(opened.length, 1)
+})
+
+test('archive preview becomes interactive before images load without attaching to about:blank', async () => {
+  const { browser, field } = await loadForm()
+  let tick, frame, resize
+  browser.window.requestAnimationFrame = fn => { tick = fn; return 1 }
+  browser.window.cancelAnimationFrame = () => { tick = undefined }
+  browser.document.createElement = () => ({
+    setAttribute() {}, addEventListener(event, fn) { this[event] = fn },
+    removeEventListener(event, fn) { if (fn === this[event]) delete this[event] },
+  })
+  browser.getComputedStyle = () => ({ marginBottom: '0' })
+  browser.ResizeObserver = class {
+    constructor(fn) { resize = fn }
+    observe() {}
+    disconnect() {}
+  }
+  const list = field('archive-list')
+  list.replaceChildren = () => {}
+  list.append = element => { frame = element; frame.isConnected = true }
+  const controller = new AbortController()
+  browser.showArchivePreview('<body></body>', '123', controller.signal, '')
+  frame.contentDocument = { URL: 'about:blank', readyState: 'complete', body: {} }
+  frame.load()
+  const listeners = []
+  const body = {
+    scrollHeight: 480, getBoundingClientRect: () => ({ top: 0, bottom: 480 }),
+    addEventListener: name => listeners.push(name), querySelector: () => null,
+  }
+  frame.contentDocument = { URL: 'about:srcdoc', readyState: 'loading', body }
+  tick()
+  assert.deepEqual(listeners, [])
+  frame.contentDocument.readyState = 'interactive'
+  tick()
+  assert.equal(frame.height, '480')
+  assert.deepEqual(listeners, ['click', 'auxclick'])
+  assert.equal(tick, undefined)
+  assert.equal(frame.load, undefined)
+  body.scrollHeight = 760
+  resize()
+  assert.equal(frame.height, '760')
+  browser.showArchivePreview('<body></body>', '456', controller.signal, '')
+  controller.abort()
+  tick()
+  assert.equal(tick, undefined)
+})
+
 test('archive changes only pending cards by ID, retries failed reads and ignores stale pages', async () => {
   const { browser } = await loadForm()
   const target = { uid: '123', stage: 'details', detailsCompleted: 0 }
@@ -165,7 +243,7 @@ test('archive changes only pending cards by ID, retries failed reads and ignores
 function enableMarkup(browser) {
   function element() {
     return {
-      dataset: {}, children: [], setAttribute() {},
+      dataset: {}, children: [], setAttribute(name, value) { this[name] = value },
       addEventListener(event, handler) { this[event] = handler },
       append(...children) { this.children.push(...children) },
     }
@@ -198,6 +276,7 @@ test('task tables show list differences only after retrieval, keeping incomplete
   browser.createBackup = async options => { retry = options }
   const card = browser.jobItem(job)
   assert.equal(card.dataset.group, 'issue')
+  assert.equal(card.children.at(-1).children[0].textContent, '任务明细')
   card.children.at(-1).children.find(button => button.textContent === '只补抓详情').click()
   assert.deepEqual({ ...retry }, { ...config, onlyRetry: true, verifyDaily: false, isSkipFetch: false })
   assert.equal(config.onlyRetry, false)
@@ -210,21 +289,116 @@ test('range rows nest probes above their children and distinguish limited result
   const { browser } = await loadForm()
   enableMarkup(browser)
   const range = { startDate: '2024-02-01', endDate: '2024-02-29', pages: 1, totalPages: 3, expected: 45, observed: 20 }
-  const rows = browser.rangeEntries([
+  const task = { jobId: 'backup', uid: '123', status: 'needs_rescan', expanded: new Map(), focusDate: '2024-02-20', ranges: [
     { ...range, id: 2, parentId: 1, kind: 'month', state: 'split' },
     { ...range, id: 3, parentId: 2, kind: 'segment', state: 'limited', pages: 3, issue: '本时段有差额' },
-    { ...range, id: 1, parentId: null, kind: 'year', state: 'merged' },
-  ]).children
+    { ...range, id: 1, parentId: null, kind: 'year', state: 'mismatch', startDate: '2024-01-01' },
+    { ...range, id: 4, parentId: 1, kind: 'month', state: 'verified', startDate: '2024-01-01', endDate: '2024-01-31' },
+  ] }
+  const rows = browser.rangeEntries(task).children
   assert.deepEqual(rows.slice(0, 3).map(row => row.dataset.depth), ['0', '1', '2'])
   assert.equal(rows[0].children[0].children[0].textContent, '年探测')
+  assert.equal(rows[0].children.at(-1).children.length, 0)
   assert.equal(rows[1].children[1].textContent, '1')
-  assert.deepEqual(rows[2].children.slice(1).map(cell => cell.textContent), ['3 / 3', '45', '20', '有差额'])
+  assert.deepEqual(rows[2].children.slice(1, 5).map(cell => cell.textContent), ['3 / 3', '45', '20', '有差额'])
+  assert.equal(rows[2].children.at(-1).children[0].textContent, '补查此段')
   assert.equal(rows[3].children[0].className, 'daily-difference')
+  assert.equal(rows[4].dataset.key, '4')
+  task.expanded.set(2, false)
+  assert.deepEqual(browser.rangeEntries(task).children.map(row => row.dataset.key), ['1', '2', '4'])
+  task.expanded.set(1, false)
+  assert.equal(browser.rangeEntries(task).children.length, 1)
   const daily = browser.dailyEntries('123', [
     { date: '2024-02-01', status: 'limited', localCount: 6, observed: 3, expected: 5 },
     { date: '2024-02-02', status: 'grouped_limited', localCount: 6, observed: 3, expected: null },
   ]).children
   assert.deepEqual(daily.map(row => row.children.at(-1).textContent), ['单日有差额', '整段有差额'])
+})
+
+test('detail polling follows the selected account and keeps the same row focused through tree changes', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const target = { uid: '123', stage: 'fetch', pagesCommitted: 1 }
+  const task = { jobId: 'task', uid: target.uid, expanded: new Map([[1, false]]), revision: '', daily: false }
+  browser.task = task
+  browser.jobs = [{ id: task.jobId, targets: [target], status: 'running' }]
+  new Script('details = task; currentJobs = jobs').runInContext(browser)
+  field('daily-dialog').open = true
+  const scroll = field('daily-scroll')
+  scroll.scrollTop = 180
+  scroll.getBoundingClientRect = () => ({ top: 0, left: 0 })
+  const body = field('range-rows')
+  const anchor = { getAttribute: () => '1', getBoundingClientRect: () => ({ top: 40 }) }
+  let focused = false
+  browser.document.activeElement = { closest: () => anchor }
+  browser.document.elementFromPoint = () => browser.document.activeElement
+  body.contains = () => true
+  body.replaceChildren = rows => { body.rows = rows.children }
+  body.querySelector = key => {
+    assert.equal(key, 'tr[data-key="1"]')
+    return {
+      getBoundingClientRect: () => ({ top: 52 }),
+      querySelector: () => ({ focus: options => { focused = options.preventScroll } }),
+    }
+  }
+  const calls = []
+  const base = { startDate: '2024-01-01', endDate: '2024-02-29', pages: 1, expected: 40, observed: 20 }
+  browser.fetch = async path => {
+    calls.push(path)
+    return Response.json({ ranges: [
+      { ...base, id: 1, parentId: null, kind: 'year', state: 'split' },
+      { ...base, id: 2, parentId: 1, kind: 'month', state: 'pending' },
+    ] })
+  }
+  await browser.loadDetails()
+  assert.equal(focused, true)
+  assert.equal(scroll.scrollTop, 192)
+  assert.equal(body.rows.length, 1)
+  await browser.loadDetails(true)
+  assert.deepEqual(calls, ['/api/jobs/task/ranges/123'])
+  target.pagesCommitted++
+  await browser.loadDetails(true)
+  assert.equal(calls.length, 2)
+  assert.equal(body.rows.length, 1)
+  browser.expandRanges(true)
+  assert.equal(body.rows.length, 2)
+  assert.equal(body.rows[1].children.at(-1).children.length, 0)
+  body.rows[0].children[0].children[0].click()
+  assert.equal(body.rows.length, 1)
+
+  const previous = Promise.withResolvers()
+  browser.fetch = async () => previous.promise
+  const old = browser.loadDetails()
+  browser.fetch = async () => Response.json({ ranges: [] })
+  await browser.loadDetails()
+  previous.resolve(Response.json({ ranges: [base] }))
+  await old
+  assert.equal(body.rows.length, 0)
+})
+
+test('a range retry posts once with no body, preserves the original task and identifies the pending retry', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const range = { id: 7, parentId: null, kind: 'day', state: 'mismatch', startDate: '2024-02-01', endDate: '2024-02-01' }
+  const task = { jobId: 'original', uid: '123', status: 'complete', expanded: new Map(), ranges: [range] }
+  browser.task = task
+  new Script('details = task').runInContext(browser)
+  browser.renderRanges = () => {}
+  browser.refreshState = async () => {
+    new Script('currentJobs = [{ id: "new", status: "queued" }]').runInContext(browser)
+  }
+  const calls = []
+  browser.fetch = async (path, options) => {
+    calls.push([path, options.method, options.body])
+    return Response.json({ id: 'new' }, { status: 201 })
+  }
+  await Promise.all([browser.retryRange(task, range), browser.retryRange(task, range)])
+  assert.deepEqual(calls, [['/api/jobs/original/ranges/123/7/retry', 'POST', undefined]])
+  assert.equal(range.state, 'mismatch')
+  assert.equal(range.retryJobId, 'new')
+  assert.match(field('retry-message').textContent, /已创建补查任务.*2024-02-01/)
+  const button = browser.rangeEntries(task).children[0].children.at(-1).children[0]
+  assert.equal(button['aria-disabled'], 'true')
 })
 
 test('daily rows distinguish a confirmed zero from a missing daily total and group repeated range errors', async () => {

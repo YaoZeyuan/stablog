@@ -152,9 +152,18 @@ type Loader = {
             useEffect(() => {
               if (!origin) return
               const abort = new AbortController()
-              async function save(event: MessageEvent) {
-                if (event.origin !== origin || event.source !== frame.current?.contentWindow) return
+              async function handleWorkbenchMessage(event: MessageEvent) {
+                if (!event.source || event.origin !== origin || event.source !== frame.current?.contentWindow) return
                 const request = event.data
+                if (request?.type === 'stablog:open-link') {
+                  if (!event.isTrusted || !navigator.userActivation?.isActive ||
+                      typeof request.url !== 'string' || !/^https?:\/\//i.test(request.url)) return
+                  const link = URL.parse(request.url)
+                  if (!link || link.username || link.password) return
+                  // DSH Desktop forwards new HTTP(S) windows to the system browser.
+                  window.open(link.href, '_blank', 'noopener,noreferrer')
+                  return
+                }
                 if (request?.type !== 'stablog:save' || typeof request.id !== 'string' || !idPattern.test(request.id)
                     || typeof request.requestId !== 'string' || !idPattern.test(request.requestId)) return
                 const jobId = request.jobId
@@ -181,8 +190,8 @@ type Loader = {
                   frame.current?.contentWindow?.postMessage({ ...result, type: 'stablog:save-result', requestId: request.requestId }, origin)
                 }
               }
-              window.addEventListener('message', save)
-              return () => { window.removeEventListener('message', save); abort.abort() }
+              window.addEventListener('message', handleWorkbenchMessage)
+              return () => { window.removeEventListener('message', handleWorkbenchMessage); abort.abort() }
             }, [origin])
 
             async function change(next: ServiceAction) {

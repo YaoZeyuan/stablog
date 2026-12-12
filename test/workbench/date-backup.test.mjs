@@ -100,10 +100,10 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
     ...init, headers: { 'x-stablog-session': token, 'content-type': 'application/json' },
   })
 
-  async function backupDay() {
-    const result = await api('/api/jobs', {
+  async function backupDay(retryUrl) {
+    const result = await api(retryUrl ?? '/api/jobs', {
       method: 'POST',
-      body: JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, imageQuilty: 'none' }),
+      body: retryUrl ? undefined : JSON.stringify({ configList: [{ uid }], fetchStartDate: date, fetchEndDate: date, imageQuilty: 'none' }),
     })
     assert.equal(result.status, 201)
     const { id } = await result.json()
@@ -157,12 +157,31 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   assert.equal((await api(preview + ',oops')).status, 400)
   assert.equal((await api(preview + (',' + original.idstr).repeat(20))).status, 400)
 
+  const rangePath = jobId => `/api/jobs/${jobId}/ranges/${uid}`
+  const tree = async jobId => (await (await api(rangePath(jobId))).json()).ranges
+  const [range] = await tree(first.id)
+  assert.deepEqual([range.parentId, range.startDate, range.endDate, range.state], [null, date, date, 'verified'])
+  assert.equal((await api(`/api/jobs/${first.id}/ranges/42`)).status, 404)
+  const retryUrl = `${rangePath(first.id)}/${range.id}/retry`
+  assert.equal((await api(retryUrl)).status, 404)
+  assert.equal((await api(retryUrl.replace(uid, '42'), { method: 'POST' })).status, 404)
+  const firstZip = async () => {
+    const response = await api(`/api/artifacts/${first.id}/${first.artifacts[0].id}`)
+    assert.equal(response.status, 200)
+    return response.arrayBuffer()
+  }
+  const beforeRetry = await firstZip()
+
   // Same total, different visible ID. A third run must also be idempotent.
   const id = '9012345678901234567'
   search.data.list = [{
     ...original, id, idstr: id, mid: id, mblogid: 'EtFixture02', text: '新增的微博', isLongText: false, retweeted_status: null,
   }]
-  assert.equal((await backupDay()).targets[0].addedPosts, 1)
+  const retry = await backupDay(retryUrl)
+  assert.notEqual(retry.id, first.id)
+  assert.equal(retry.targets[0].addedPosts, 1)
+  assert.deepEqual(await tree(first.id), [{ ...range, retryJobId: retry.id }])
+  assert.deepEqual(await firstZip(), beforeRetry)
   const last = await backupDay()
   assert.equal(last.targets[0].addedPosts, 0)
   const daily = (id, month) => api(`/api/jobs/${id}/daily/${uid}?month=${month}`)
@@ -223,6 +242,9 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
     assert.fail('Expected ' + status)
   }
   await waitFor('waiting_network')
+  const [pending] = await tree(interrupted)
+  assert.equal(pending.state, 'pending')
+  assert.equal((await api(`${rangePath(interrupted)}/${pending.id}/retry`, { method: 'POST' })).status, 409)
   const logs = async () => (await api('/api/log?jobId=' + interrupted)).json()
   const log = await logs()
   assert.equal(log.developer, false)

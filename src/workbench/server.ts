@@ -10,7 +10,7 @@ import { createWeiboAuth } from './auth.js'
 import { createArchivePreview } from './archive-preview.js'
 import { createDiagnostics } from './diagnostics.js'
 import { requestDiagnosis } from './diagnosis-ipc.js'
-import { dailyReport } from './range-scan.js'
+import { dailyReport, rangeReport } from './range-scan.js'
 import { renderHtml } from './html.js'
 import { createJobs, DEFAULT_REQUEST_INTERVAL_MS } from './jobs.js'
 import { resolveWeiboTargets } from './weibo-targets.js'
@@ -166,6 +166,14 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         const daily = /^\/api\/jobs\/([a-f0-9-]{36})\/daily\/(\d{1,25})$/.exec(path)
         if (method === 'GET' && daily) {
           return json(response, await dailyReport(knex, daily[1], daily[2], url.searchParams.get('month') || ''))
+        }
+        const ranges = /^\/api\/jobs\/([a-f0-9-]{36})\/ranges\/(\d{1,25})(?:\/(\d+)\/retry)?$/.exec(path)
+        if (method === 'GET' && ranges && !ranges[3]) {
+          return json(response, await rangeReport(knex, ranges[1], ranges[2]))
+        }
+        if (method === 'POST' && ranges?.[3]) {
+          const rangeId = integer(ranges[3], 0, 1, Number.MAX_SAFE_INTEGER)
+          return json(response, await jobs.retryRange(ranges[1], ranges[2], rangeId), 201)
         }
         const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause)$/.exec(path)
         if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))

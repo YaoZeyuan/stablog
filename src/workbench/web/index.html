@@ -231,28 +231,38 @@
   </main>
   <dialog id="daily-dialog" aria-labelledby="daily-title">
     <div class="panel-heading">
-      <div><h2 id="daily-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 15h1m3 0h1m3 0h1"/></svg>每日明细</h2><span id="daily-user"></span></div>
+      <div><h2 id="daily-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 15h1m3 0h1m3 0h1"/></svg>任务明细</h2><span id="daily-user"></span></div>
       <form method="dialog">
         <button type="button" id="daily-refresh" class="secondary">刷新</button>
         <button class="secondary" autofocus>关闭</button>
       </form>
     </div>
     <div class="daily-toolbar">
-      <button type="button" id="daily-prev" class="secondary">上月</button>
-      <select id="daily-month" aria-label="选择月份"></select>
-      <button type="button" id="daily-next" class="secondary">下月</button>
+      <div class="segmented" role="group" aria-label="明细显示方式">
+        <button type="button" id="show-ranges" aria-pressed="true">全部时段</button>
+        <button type="button" id="show-days" aria-pressed="false">每日明细</button>
+      </div>
+      <div id="range-tools">
+        <span id="range-count"></span>
+        <button type="button" id="expand-all" class="text-action">全部展开</button>
+        <button type="button" id="collapse-all" class="text-action">全部收起</button>
+      </div>
+      <div id="daily-tools" hidden>
+        <button type="button" id="daily-prev" class="secondary">上月</button>
+        <select id="daily-month" aria-label="选择月份"></select>
+        <button type="button" id="daily-next" class="secondary">下月</button>
+      </div>
     </div>
-    <p class="date-hint">本地含历史备份，本次按 ID 去重。「—」表示暂无单日总数。点击日期可填入任务。</p>
+    <p id="range-hint" class="date-hint"></p>
+    <p id="daily-hint" class="date-hint" hidden>本地含历史备份，本次按 ID 去重。「—」表示暂无单日总数。点击日期可填入任务。</p>
+    <p id="retry-message" role="status" hidden></p>
     <p id="daily-message" role="status" hidden></p>
     <div id="daily-scroll">
-      <details id="daily-ranges" hidden>
-        <summary>时段进度 <span id="range-count"></span></summary>
-        <table aria-label="本月涉及的抓取时段">
-          <thead><tr><th scope="col">抓取时段</th><th scope="col">页进度</th><th scope="col">接口报告</th><th scope="col">实际取得</th><th scope="col">状态</th></tr></thead>
-          <tbody id="range-rows"></tbody>
-        </table>
-      </details>
-      <table aria-label="按北京时间统计每日微博条数">
+      <table id="range-table" aria-label="完整任务的抓取时段">
+        <thead><tr><th scope="col">抓取时段</th><th scope="col">页进度</th><th scope="col">接口报告</th><th scope="col">实际取得</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+        <tbody id="range-rows"></tbody>
+      </table>
+      <table id="daily-table" aria-label="按北京时间统计每日微博条数" hidden>
         <thead><tr><th scope="col">日期</th><th scope="col">本地</th><th scope="col">本次</th><th scope="col">微博</th><th scope="col">状态</th></tr></thead>
         <tbody id="daily-rows"></tbody>
       </table>

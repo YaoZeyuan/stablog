@@ -7,16 +7,17 @@ import { dirname, extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { defaultTreeAdapter as tree, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5'
 import type { TypeMblog } from '../type/namespace/weibo.js'
+import { isEmotionUrl, readEmotion } from '../library/weibo-emotions.js'
 
 const require = createRequire(import.meta.url)
-const { imageElements, imageSources, isAvatarImage, replaceMissingImage, setImageSource } =
+const { archiveImages, imageSources, isAvatarImage, replaceMissingImage, setImageSource, webLink } =
   require('../library/archive-image-markup.js') as typeof import('../library/archive-image-markup.js')
 const { cacheArchiveImage, isDefaultWeiboAvatar, isWeiboImageUrl } =
   require('../library/archive-image-cache.js') as typeof import('../library/archive-image-cache.js')
 type Parent = DefaultTreeAdapterTypes.ParentNode
 type PreviewImage = { sources: URL[]; avatar: boolean }
 
-const stylesheetNames = ['bootstrap.css', 'customer.css', 'markdown.css', 'normalize.css']
+const stylesheetNames = ['bootstrap.css', 'customer.css', 'markdown.css', 'normalize.css', 'archive-preview.css']
 const staticFiles = new Map([
   ...stylesheetNames.map(name => ['/css/' + name, 'text/css; charset=utf-8'] as const),
   ['/font/iconfont.ttf', 'font/ttf'],
@@ -30,7 +31,8 @@ const imageTypes: Record<string, string> = {
 }
 const removedElements = new Set(['audio', 'base', 'embed', 'iframe', 'link', 'meta', 'noscript', 'object',
   'script', 'source', 'style', 'template', 'track', 'video'])
-const removedAttributes = new Set(['href', 'action', 'formaction', 'poster', 'srcdoc', 'background', 'style', 'autofocus'])
+const removedAttributes = new Set(['href', 'action', 'formaction', 'poster', 'srcdoc', 'background', 'style', 'autofocus',
+  'target', 'rel', 'download', 'ping', 'attributionsrc', 'referrerpolicy'])
 const missingImage = '<svg xmlns="http://www.w3.org/2000/svg" width="176" height="44"><rect width="176" height="44" rx="6" fill="#edf1ef"/><text x="88" y="27" text-anchor="middle" font-size="14" fill="#54665f">图片不可用</text></svg>'
 const maxImageReferences = 4096
 
@@ -41,9 +43,15 @@ function sanitizePreviewBody(parent: Parent) {
       tree.detachNode(child)
       continue
     }
+    const href = child.tagName === 'a' ? webLink(child.attrs.find(attr => attr.name === 'href')?.value) : undefined
     child.attrs = child.attrs.filter(attr => !attr.namespace && !attr.name.startsWith('on')
       && !removedAttributes.has(attr.name)
       && (attr.name !== 'src' || child.tagName === 'img'))
+    if (href) child.attrs.push(
+      { name: 'href', value: href },
+      { name: 'target', value: '_blank' },
+      { name: 'rel', value: 'noopener noreferrer' },
+    )
     sanitizePreviewBody(child)
   }
 }
@@ -110,11 +118,16 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
         ])
         if (node.childNodes.length) tree.insertBefore(node, policy, node.childNodes[0])
         else tree.appendChild(node, policy)
+        tree.appendChild(node, tree.createElement('link', node.namespaceURI, [
+          { name: 'rel', value: 'stylesheet' }, { name: 'href', value: '/css/archive-preview.css' },
+        ]))
       }
       if (node.tagName !== 'body') continue
-      for (const image of imageElements(node)) {
+      node.attrs.push({ name: 'id', value: 'archive-preview' })
+      for (const image of archiveImages(node)) {
         const original = imageSources(image)
         const inline = original[0]
+        if (inline && isEmotionUrl(inline)) continue
         const avatar = isAvatarImage(image)
         const sources = [...new Set(original)].map(readImageSource).filter((url): url is URL => Boolean(url))
         if (inline && /^data:image\//i.test(inline)) setImageSource(image, inline)
@@ -129,6 +142,17 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
 
   async function serve(pathname: string, request: IncomingMessage, response: ServerResponse) {
     if (request.method !== 'GET' || request.headers['sec-fetch-site'] === 'cross-site') return false
+    if (isEmotionUrl(pathname)) {
+      const image = readEmotion(pathname)
+      if (!image) return false
+      response.writeHead(200, {
+        ...assetHeaders(imageTypes[extname(pathname)]),
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'Content-Length': image.length,
+      })
+      response.end(image)
+      return true
+    }
     const type = staticFiles.get(pathname)
     if (type) {
       await sendAsset(response, join(resourcePath, pathname.slice(1)), type)

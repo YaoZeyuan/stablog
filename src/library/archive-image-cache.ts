@@ -51,12 +51,17 @@ async function writeCachedImage(url: URL, signal: AbortSignal) {
       await copyFile(legacy, temporary, constants.COPYFILE_EXCL)
     } else {
       let content: Buffer
+      let failures = 0
+      const logFailure = (error: unknown, waitMs?: number) => {
+        const { default: logger } = require('./logger') as typeof import('./logger')
+        const retry = waitMs ? `，${waitMs} 毫秒后重试` : ''
+        logger.warn(`图片下载失败（${url.href}，第 ${++failures} 次）${retry}`, error)
+      }
       try {
-        content = await http.downloadImg(url, signal)
+        content = await http.downloadImg(url, signal, logFailure)
       } catch (error) {
         signal.throwIfAborted()
-        const { default: logger } = require('./logger') as typeof import('./logger')
-        logger.warn(`图片下载失败（${url.href}）`, error)
+        logFailure(error)
         return undefined
       }
       await writeFile(temporary, content, { flag: 'wx' })

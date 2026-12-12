@@ -36,27 +36,59 @@ type ReportDay = DayCounts & {
   issue?: string
 }
 
-function isLeaf(range: RangeRow) {
-  return range.state !== 'split' && range.state !== 'merged'
+function countedRanges(ranges: RangeRow[]) {
+  const leaves = ranges.filter(row => row.state !== 'split' && row.state !== 'merged')
+  if (!leaves.some(row => row.state === 'mismatch')) return leaves
+  // A mismatched parent still owns its dates. Keep the subtree visible in the
+  // report, but don't add its observations a second time to the job totals.
+  const byId = new Map(ranges.map(row => [row.id, row]))
+  return leaves.filter(row => {
+    for (let parent = byId.get(row.parent_id); parent; parent = byId.get(parent.parent_id)) {
+      if (parent.state === 'mismatch') return false
+    }
+    return true
+  })
 }
 
 const planOrder = "CASE WHEN next_page = 1 AND kind = 'year' THEN 0 WHEN next_page = 1 AND kind = 'month' THEN 1 ELSE 2 END"
 
-function rangeProgress(range: RangeRow) {
-  const expected = range.expected
-  const pages = range.next_page - Number(range.state === 'pending')
-  return {
-    id: range.id, parentId: range.parent_id, kind: range.kind, state: range.state,
-    startDate: range.start_date, endDate: range.end_date, pages,
-    totalPages: expected === null ? null : isLeaf(range) ? Math.max(1, Math.ceil(expected / SEARCH_PROFILE_PAGE_SIZE)) : 1,
-    expected, observed: range.observed, issue: range.issue,
-  }
+type ReportRange = RangeRow & { retry_job_id: string | null }
+
+function reportQuery(db: Knex, jobId: string, uid: string) {
+  return db<ReportRange>('backup_range').where({ job_id: jobId, uid })
+    .leftJoin('backup_range_retry', 'backup_range_retry.range_id', 'backup_range.id')
+    .select<ReportRange[]>('backup_range.*', 'backup_range_retry.retry_job_id').orderBy('id')
 }
 
-export async function dailyReport(db: Knex, jobId: string, uid: string, month: string) {
+function rangeProgress(ranges: ReportRange[]) {
+  const parents = new Set(ranges.map(row => row.parent_id))
+  return ranges.map(range => {
+    const expected = range.expected
+    const pages = range.next_page - Number(range.state === 'pending')
+    return {
+      id: range.id, parentId: range.parent_id, kind: range.kind, state: range.state,
+      startDate: range.start_date, endDate: range.end_date, pages,
+      totalPages: expected === null ? null : parents.has(range.id) ? 1 : Math.max(1, Math.ceil(expected / SEARCH_PROFILE_PAGE_SIZE)),
+      expected, observed: range.observed, issue: range.issue,
+      ...(range.retry_job_id && { retryJobId: range.retry_job_id }),
+    }
+  })
+}
+
+async function reportTarget(db: Knex, jobId: string, uid: string) {
   const job = await db('backup_target').join('backup_job', 'backup_job.id', 'backup_target.job_id')
     .where({ job_id: jobId, uid }).first('config')
   if (!job) throw Object.assign(new Error('备份任务或微博账号不存在'), { status: 404 })
+  return job
+}
+
+export async function rangeReport(db: Knex, jobId: string, uid: string) {
+  await reportTarget(db, jobId, uid)
+  return { ranges: rangeProgress(await reportQuery(db, jobId, uid)) }
+}
+
+export async function dailyReport(db: Knex, jobId: string, uid: string, month: string) {
+  const job = await reportTarget(db, jobId, uid)
   const config: BackupTaskConfig = JSON.parse(job.config)
   const dates = datesInMonth({ startDate: config.fetchStartDate, endDate: config.fetchEndDate }, month)
   if (!dates.length) return { days: [], ranges: [] }
@@ -71,13 +103,12 @@ export async function dailyReport(db: Knex, jobId: string, uid: string, month: s
       .select<{ date: string; count: number }[]>(trx.raw("date(post_publish_at, 'unixepoch', '+8 hours') AS date, count(*) AS count"))
       .groupBy('date')
     const stats = await trx<DayCounts>('backup_day').where(key).whereBetween('date', [first, last])
-    const ranges = await trx<RangeRow>('backup_range').where(key)
-      .where('start_date', '<=', last).where('end_date', '>=', first).orderBy('id')
+    const ranges = await reportQuery(trx, jobId, uid).where('start_date', '<=', last).where('end_date', '>=', first)
     return { local, stats, ranges }
   })
   const localCounts = new Map(local.map(row => [row.date, row.count]))
   const byDay = new Map(stats.map(row => [row.date, row]))
-  const leaves = ranges.filter(isLeaf)
+  const leaves = countedRanges(ranges)
   const days = dates.map((date): ReportDay => {
     const range = leaves.find(row => row.start_date <= date && row.end_date >= date)
     const stat = byDay.get(date)
@@ -97,7 +128,7 @@ export async function dailyReport(db: Knex, jobId: string, uid: string, month: s
     }
     return result
   })
-  return { days, ranges: ranges.map(rangeProgress) }
+  return { days, ranges: rangeProgress(ranges) }
 }
 
 function insertRanges(db: Knex, jobId: string, uid: string, ranges: DateRange[], parentId: number | null = null) {
@@ -142,7 +173,7 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
     pendingErrors: Number(pending?.count ?? 0),
     target(uid: string) {
       const plan = byUid.get(uid) ?? []
-      const list = plan.filter(isLeaf)
+      const list = countedRanges(plan)
       const verified = list.filter(row => row.state === 'verified' || row.state === 'limited')
       const summary = details.get(uid)
       const mismatches = list.filter(row => row.state === 'mismatch')
@@ -173,6 +204,9 @@ export async function resetMismatches(db: Knex, jobId: string) {
   await db('backup_day').where({ job_id: jobId }).whereExists(mismatches.clone().select('id')
     .whereRaw('backup_range.uid = backup_day.uid')
     .whereRaw('backup_day.date BETWEEN backup_range.start_date AND backup_range.end_date')).delete()
+  // Only an in-place rescan replaces a conflicting subtree. A single-range
+  // retry always writes to a new job and never resets the original plan.
+  await db('backup_range').whereIn('parent_id', mismatches.clone().select('id')).delete()
   await mismatches.update({ state: 'pending', next_page: 1, expected: null, observed: 0, issue: '' })
 }
 
@@ -217,7 +251,6 @@ async function finishRange(db: Knex, range: RangeRow, total: number, issue = '',
   await db('backup_range').where({ id: range.id }).update({
     state, expected: total, observed: count, issue: issue || note,
   })
-  if (mergedCount !== undefined && issue) await db('backup_range').where({ parent_id: range.id }).delete()
   if (range.parent_id && !issue) {
     await db.raw(`INSERT OR IGNORE INTO backup_seen (range_id, post_id)
       SELECT ?, post_id FROM backup_seen WHERE range_id = ?`, [range.parent_id, range.id])
