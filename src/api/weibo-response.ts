@@ -247,8 +247,18 @@ const restrictedArticle = z.union([
     data: hiddenArticle,
   }),
   z.object({
+    code: z.literal([120004, '120004']),
+    msg: z.string().trim().regex(/^博主设置仅展示一年内的微博[。!！]?$/),
+    data: timeLimitedArticle,
+  }),
+  z.object({
     code: z.literal([120005, '120005']),
     msg: z.string().trim().regex(/^博主设置仅展示三年内的微博[。!！]?$/),
+    data: timeLimitedArticle,
+  }),
+  z.object({
+    code: z.literal([120006, '120006']),
+    msg: z.string().trim().regex(/^博主设置仅展示\d{4}以后的微博[。!！]?$/),
     data: timeLimitedArticle,
   }),
 ])

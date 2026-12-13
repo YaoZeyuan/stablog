@@ -7,7 +7,7 @@ import type { TypeMblog } from '../type/namespace/weibo.js'
 import { detailProgress, recordDetails, registerDetails } from './detail-progress.js'
 import { resetAccount } from './account-reset.js'
 import { ArticleCache } from './article-cache.js'
-import { datesInPeriod, planDailyRanges, planInitialRanges, plannedPageCount, rangeBounds, splitRange, trimCoveredRanges, type DateRange } from './date-range.js'
+import { datesInPeriod, planDailyRanges, planInitialRanges, plannedPageCount, rangeBounds, splitAbnormalRange, splitRange, trimCoveredRanges, type DateRange } from './date-range.js'
 import { planWithHistory, saveHistory } from './range-history.js'
 
 type RangeRow = {
@@ -86,7 +86,7 @@ function rangeProgress(ranges: ReportRange[]) {
     return {
       id: range.id, parentId: range.parent_id, kind: range.kind, state: range.state,
       startDate: range.start_date, endDate: range.end_date, pages,
-      totalPages: range.reused || fromParent ? 0 : expected === null ? null : parents.has(range.id) ? 1
+      totalPages: range.reused || fromParent ? 0 : expected === null ? null : parents.has(range.id) ? pages
         : Math.max(1, plannedPageCount(expected, range.initial_expected)),
       expected, observed: range.observed, issue: range.issue,
       ...(fromParent && { fromParent: true }),
@@ -339,24 +339,43 @@ async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblo
   return added
 }
 
+// 在子段释放 ID 前定位缺失的日期。某条微博可能在整月出现，周和日均未出现，
+// 所以要核对所有上级的 ID，且只检查当前日期内、本次任务确实见过的微博。
+async function missingAncestorPost(db: Knex, range: RangeRow) {
+  const { startAt, endAt } = rangeBounds(range.start_date, range.end_date)
+  const [missing] = await db.raw(`WITH RECURSIVE ancestors(id) AS (
+    SELECT ? UNION ALL SELECT r.parent_id FROM backup_range r JOIN ancestors a ON r.id = a.id
+      WHERE r.parent_id IS NOT NULL
+  )
+  SELECT m.id FROM total_mblog m
+    WHERE m.account_uid = ? AND m.post_publish_at BETWEEN ? AND ?
+      AND NOT EXISTS (SELECT 1 FROM backup_seen WHERE range_id = ? AND post_id = m.id)
+      AND EXISTS (SELECT 1 FROM ancestors a JOIN backup_seen s ON s.range_id = a.id WHERE s.post_id = m.id)
+    LIMIT 1`, [range.parent_id, range.account_uid, startAt, endAt, range.id])
+  return missing?.id as string | undefined
+}
+
+type RangeResult = { issue: string; recovery?: { unit: 'week' | 'day'; count: number; reason: string } }
+
 // 正常翻完所有页后，单纯的数量缺口只作提示。保留父子计划，完成的节点释放临时 ID 集合。
 async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily: boolean,
-  merged?: { expected: number | null; observed: number }): Promise<string> {
+  merged?: { expected: number | null; observed: number }): Promise<RangeResult> {
   const seen = db('backup_seen').where({ range_id: range.id })
   const count = Number((await seen.clone().count({ count: '*' }).first()).count)
   let issue = ''
   let note = ''
   if (merged) {
     // 同一时间段按年和按月查询，微博给出的总数可能不同。只有全部子段成功，
-    // 且子段去重后覆盖了父段的首批 ID，普通备份才允许用子段合计结算。
+    // 且子段去重后覆盖了父段已读各页的 ID，普通备份才允许用子段合计结算。
+    const source = range.next_page > 1 ? '整段查询最高显示的' : '首次查询的'
     const difference = merged.expected === null || merged.expected === total
-      ? '' : `分段合计 ${merged.expected} 条，与首次查询的 ${total} 条不一致`
+      ? '' : `分段合计 ${merged.expected} 条，与${source} ${total} 条不一致`
     if (count !== merged.observed) {
       issue = [difference, '首次查询与分段抓取的微博 ID 不一致'].filter(Boolean).join('，')
     } else if (difference && verifyDaily) {
       issue = difference
     } else if (difference) {
-      note = difference + '。已核对首批微博，按分段合计显示。'
+      note = difference + '。已核对整段查询返回的微博 ID，按分段合计显示。'
       total = merged.expected
     } else if (merged.expected === null && count !== total) {
       note = `整段查询显示 ${total} 条，实际找到 ${count} 条。首批已覆盖的日期没有单独查询总数。`
@@ -374,23 +393,36 @@ async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily
     }
   }
   if (!issue && !merged && count > total) issue = `已读取 ${count} 条，超过微博显示的 ${total} 条`
-  const state = issue ? 'mismatch' : merged ? 'merged' : count < total ? 'limited' : 'verified'
+  if (!issue && !merged && !verifyDaily && range.parent_id) {
+    const missing = await missingAncestorPost(db, range)
+    if (missing) issue = `分段抓取未找到上级时段已返回的微博 ID ${missing}`
+  }
+  // 只拆尚无子段的异常范围。单日或已汇总的父段冲突留给手动重查，避免循环。
+  const retry = issue && !merged && !verifyDaily
+    ? splitAbnormalRange({ startDate: range.start_date, endDate: range.end_date }) : []
+  const state = retry.length ? 'split' : issue ? 'mismatch' : merged ? 'merged' : count < total ? 'limited' : 'verified'
   const span = range.start_date === range.end_date ? range.start_date : `${range.start_date} 至 ${range.end_date}`
   if (state === 'limited') note = `${span} 已抓完全部列表页，差 ${total - count} 条，可能受可见范围影响。`
   await db('backup_range').where({ id: range.id }).update({
     state, initial_expected: range.initial_expected, expected: total, observed: count,
     failed_items: merged ? 0 : range.failed_items, issue: issue || note,
   })
+  if (retry.length) {
+    // 子段和断点随最后一页原子提交。保留已见 ID，全部子段完成后再合并去重。
+    await insertRanges(db, range.job_id, range.account_uid, retry, range.id)
+    return { issue: '', recovery: { unit: retry[0].kind === 'day' ? 'day' : 'week', count: retry.length, reason: issue } }
+  }
   if (range.parent_id && !issue) {
     await db.raw(`INSERT OR IGNORE INTO backup_seen (account_uid, range_id, post_id)
       SELECT account_uid, ?, post_id FROM backup_seen WHERE range_id = ?`, [range.parent_id, range.id])
   }
   await seen.delete()
-  if (!range.parent_id || issue) return issue
+  if (!range.parent_id || issue) return { issue }
 
+  // 跨年补查可能包含几百个周段，仅在最后一个子段完成时读取全组统计。
   const children = db('backup_range').where({ parent_id: range.parent_id })
-  const siblings = await children.select('state', 'expected', 'observed')
-  if (!siblings.every(child => ['verified', 'limited', 'merged'].includes(child.state))) return ''
+  if (await children.clone().whereNotIn('state', ['verified', 'limited', 'merged']).first('id')) return { issue: '' }
+  const siblings = await children.select('expected', 'observed')
   const parent = await db<RangeRow>('backup_range').where({ id: range.parent_id }).first()
   return finishRange(db, parent, parent.expected, verifyDaily, {
     // 首批覆盖的部分没有独立的微博总数，此时沿用整段查询给出的总数。
@@ -466,7 +498,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
     ? trimCoveredRanges(children, posts.at(-1).created_timestamp_at)
     : { remaining: children, covered: undefined }
   let observed = range.observed
-  let issue = ''
+  let result: RangeResult = { issue: '' }
   await db.transaction(async trx => {
     // Save summaries and the detail queue with the page. Slow article requests
     // can then be resumed without re-reading the timeline or losing this page.
@@ -508,14 +540,14 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
     } else if (page < pageCount) {
       await current.update({ next_page: page + 1, ...progress, issue: warning })
     } else {
-      issue = await finishRange(trx, { ...range, ...progress, issue: warning }, expected, verifyDaily)
+      result = await finishRange(trx, { ...range, ...progress, issue: warning }, expected, verifyDaily)
     }
     options.assertAccount()
   })
   options.onEvent?.({ event: 'page_committed', ...event, total, initialExpected, expected, observed, duplicates,
-    received, added: rows.length, issue,
+    received, added: rows.length, ...result,
     ...(skippedPostIds.length > 0 && { skippedPostIds, skipReason: '作者设置了查看权限' }),
-    plannedRanges: issue ? 0 : remaining.length, pageCount,
+    plannedRanges: result.recovery?.count ?? remaining.length, pageCount,
     ...(covered && { coveredStartDate: covered.startDate, coveredEndDate: covered.endDate }) })
 }
 

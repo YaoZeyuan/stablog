@@ -142,6 +142,14 @@ export function plannedPageCount(expected: number, initialExpected?: number | nu
   return initialExpected == null ? pages : Math.min(pages, Math.ceil(initialExpected / SEARCH_PROFILE_PAGE_SIZE) + targetPages)
 }
 
+// 补查要完整覆盖异常时段，不能再从首批推断某几周已抓完。
+// 用户所选日期或缓存边界可能截短任何层级，因此按实际天数选取下一层。
+export function splitAbnormalRange(span: DateSpan): DateRange[] {
+  if (span.startDate === span.endDate) return []
+  const { start, end } = parseSpan(span)
+  return partition(span, end.diff(start, 'day') < 7 ? 'day' : 'segment')
+}
+
 export function splitRange(range: DateRange, pageCount: number, verifyDaily = false): DateRange[] {
   if (range.startDate === range.endDate || range.kind === 'day' || range.kind === 'segment') return []
   if (pageCount === 0 || (!verifyDaily && pageCount <= targetPages)) return []

@@ -1867,6 +1867,12 @@ test('multi-year range trees use actual clipped dates and preserve the year when
   assert.equal(row(2).children[1].textContent, '3 段汇总')
   assert.equal(row(3).children[1].textContent, '按年汇总')
   assert.equal(row(11).children[1].textContent, '按月汇总')
+  assert.equal(row(12).children[1].textContent, '按周汇总')
+  assert.equal(row(13).children[1].textContent, '按天汇总')
+  for (const id of [12, 13]) Object.assign(task.ranges[id - 1], { state: 'split', issue: '重复的微博 ID' })
+  const pending = browser.rangeEntries(task).children
+  assert.equal(pending.find(item => item.dataset.key === '12').children[1].textContent, '按周补查')
+  assert.equal(pending.find(item => item.dataset.key === '13').children[1].textContent, '按天补查')
   assert.equal(row(14).style['--range-depth'], '7')
   assert.equal(row(14).children[0].title, '2018-06-25')
 })

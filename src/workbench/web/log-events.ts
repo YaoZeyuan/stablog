@@ -29,6 +29,7 @@ type LogEvent = {
   page?: number
   received?: number
   reusedRanges?: number
+  recovery?: { unit: 'week' | 'day'; count: number; reason: string }
   total?: number
   pageCount?: number
   initialExpected?: number
@@ -102,7 +103,7 @@ function severity(entry: LogEvent, status: number): Level {
   const ok = entry.result?.ok
   if (entry.error || entry.responseWriteError || status >= 400 || ok === false || ok === 0 || ok === '0' || /_(failed|error)$/.test(name) ||
     entry.status === 'failed' || /^(error|fatal)$/i.test(entry.level)) return 'error'
-  if (entry.issue || entry.problem || name === 'needs_rescan' || name === 'detail_pending' ||
+  if (entry.issue || entry.recovery || entry.problem || name === 'needs_rescan' || name === 'detail_pending' ||
     ['waiting_login', 'waiting_network', 'needs_rescan'].includes(entry.status) ||
     ['login_required', 'unavailable'].includes(entry.state) || /^warn(ing)?$/i.test(entry.level)) return 'warning'
   if (entry.state === 'authenticated' || ['job_complete', 'target_complete', 'page_committed', 'volume_saved', 'response', 'archive_export_completed'].includes(name)) {
@@ -165,7 +166,10 @@ function summarize(entry: LogEvent) {
     const changed = entry.initialExpected != null && entry.total !== entry.initialExpected
     if (changed) description.push(`首页显示 ${entry.initialExpected} 条，最高 ${entry.expected} 条`)
     if (entry.duplicates) description.push(`本页重复 ${entry.duplicates} 条`)
-    if (changed || entry.duplicates || entry.issue) {
+    if (entry.recovery) {
+      description.push(entry.recovery.reason)
+      metric.push(`拆为 ${entry.recovery.count} 个时段`)
+    } else if (changed || entry.duplicates || entry.issue) {
       if (entry.observed != null) description.push(`本段去重后 ${entry.observed} 条`)
       if (!entry.issue && entry.page < entry.pageCount) description.push(`继续抓取至第 ${entry.pageCount} 页`)
     }
@@ -210,7 +214,8 @@ function summarize(entry: LogEvent) {
     if (entry.problem?.problem_count) metric.push(`共 ${entry.problem.problem_count} 个异常时段`)
     description.push('到「任务中心」点击「重新抓取异常时段」')
   }
-  return { level, title: entry.issue ? '时段抓取异常' : title, description: description.join(' · '), metric: metric.join(' · ') }
+  const recovery = entry.recovery && (entry.recovery.unit === 'day' ? '按天补查' : '按周补查')
+  return { level, title: recovery || (entry.issue ? '时段抓取异常' : title), description: description.join(' · '), metric: metric.join(' · ') }
 }
 
 function parseEvent(line: string): LogEvent {

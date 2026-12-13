@@ -33,6 +33,17 @@ function summary(row) {
   return row.children[0].children.map(item => item.textContent).join(' ')
 }
 
+test('时段已自动拆分时，日志展示补查粒度、原因和段数', () => {
+  for (const [unit, title] of [['week', '按周补查'], ['day', '按天补查']]) {
+    const list = container()
+    renderLogEvents(list, events({ ...saved, recovery: { unit, count: 4, reason: '第 2 页存在重复的微博 ID' } }), false)
+    const text = summary(list.children[0])
+    assert.ok(text.includes(title))
+    assert.match(text, /第 2 页存在重复的微博 ID.*拆为 4 个时段/)
+    assert.doesNotMatch(text, /时段抓取异常/)
+  }
+})
+
 test('复用文章时普通日志标明文章与来源微博', () => {
   const list = container()
   renderLogEvents(list, events({ time, event: 'article_reused', postId: '123', resourceId: '456', sourcePostId: '789' }), false)

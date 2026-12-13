@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeFetchRange, planInitialRanges, planYearRanges, splitRange } from '../../dist/workbench/date-range.js'
+import { normalizeFetchRange, planInitialRanges, planYearRanges, splitAbnormalRange, splitRange } from '../../dist/workbench/date-range.js'
 
 function dates(ranges) {
   return ranges.map(({ startDate, endDate }) => [startDate, endDate])
@@ -10,6 +10,20 @@ function leaves(range) {
   const children = splitRange(range, 13)
   return children.length ? children.flatMap(leaves) : [range]
 }
+
+test('异常段按月内周界补查，首尾裁剪，七天以内直接按天，单日终止', () => {
+  const weeks = splitAbnormalRange({ startDate: '2024-02-27', endDate: '2024-03-08' })
+  assert.deepEqual(dates(weeks), [
+    ['2024-02-27', '2024-02-28'], ['2024-02-29', '2024-02-29'],
+    ['2024-03-01', '2024-03-07'], ['2024-03-08', '2024-03-08'],
+  ])
+  assert.ok(weeks.every((r, i) => r.kind === 'segment' && (!i || r.startAt === weeks[i - 1].endAt + 1)))
+  assert.deepEqual(splitAbnormalRange(weeks[1]), [])
+  assert.equal(splitAbnormalRange(weeks[2]).length, 7)
+  const days = splitAbnormalRange({ startDate: '2024-02-28', endDate: '2024-03-01' })
+  assert.equal(days.length, 3)
+  assert.ok(days.every(r => r.kind === 'day' && r.startDate === r.endDate && !splitAbnormalRange(r).length))
+})
 
 test('defaults to all available days through the Beijing day of task creation', () => {
   const midnight = Date.parse('2024-02-29T00:00:00+08:00')

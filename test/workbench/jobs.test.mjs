@@ -286,7 +286,7 @@ test('跨页重复、总数变化、越界微博和其他账号都不能误报�
   assert.equal((await f.db()('total_mblog')).length, 50)
 })
 
-test('半年总数从 544 降到 537，读完 11 页才报告去重后的缺口', async t => {
+test('半年总数从 544 降到 537，读完 11 页后按周补查，保留原始页数且不重计微博', async t => {
   const f = await fixture(t)
   const committed = []
   const jobs = await f.open((_id, event) => {
@@ -294,18 +294,24 @@ test('半年总数从 544 降到 537，读完 11 页才报告去重后的缺口'
   })
   const at = Date.parse('2016-02-29T23:59:59+08:00') / 1000
   const posts = Array.from({ length: 537 }, (_, i) => post(String(i + 1), at))
-  f.pages(({ page }) => response(posts.slice((page - 1) * 50, page * 50), page === 1 ? 544 : 537))
+  f.pages(({ page, startAt, endAt }) => {
+    if (startAt > at || endAt < at) return response([])
+    const first = endAt - startAt > 7 * 86400 && page === 1
+    return response(posts.slice((page - 1) * 50, page * 50), first ? 544 : 537)
+  })
   const { id } = await jobs.create({ ...config, fetchStartDate: '2016-01-01', fetchEndDate: '2016-06-30' })
-  const result = await state(jobs, 'needs_rescan', id)
-  assert.deepEqual(committed.map(e => e.page), Array.from({ length: 11 }, (_, i) => i + 1))
-  assert.ok(committed.slice(0, -1).every(e => !e.issue && e.pageCount === 11))
-  assert.match(committed.at(-1).issue, /第 2 页.*544.*537.*去重后 537/)
+  const result = await state(jobs, 'complete', id)
+  assert.deepEqual(committed.slice(0, 11).map(e => e.page), Array.from({ length: 11 }, (_, i) => i + 1))
+  assert.ok(committed.slice(0, 10).every(e => !e.issue && !e.recovery && e.pageCount === 11))
+  assert.partialDeepStrictEqual(committed[10], { plannedRanges: 30, recovery: { unit: 'week', count: 30 } })
+  assert.match(committed[10].recovery.reason, /第 2 页.*544.*537.*去重后 537/)
   assert.partialDeepStrictEqual(result.targets[0], {
-    reportedPosts: 544, receivedPosts: 537, addedPosts: 537, verifiedPosts: 0, pendingRanges: 1,
+    reportedPosts: 537, receivedPosts: 537, addedPosts: 537, verifiedPosts: 537, pendingRanges: 0, pagesCommitted: 51,
   })
   const { days, ranges } = await dailyReport(f.db(), id, '123', '2016-02')
-  assert.partialDeepStrictEqual(days.at(-1), { status: 'mismatch', observed: 537, expected: null, localCount: 537 })
-  assert.partialDeepStrictEqual(ranges[0], { pages: 11, totalPages: 11, expected: 544, observed: 537 })
+  assert.partialDeepStrictEqual(days.at(-1), { status: 'verified', observed: 537, expected: 537, localCount: 537 })
+  assert.partialDeepStrictEqual(ranges[0], { state: 'merged', pages: 11, totalPages: 11, expected: 537, observed: 537 })
+  assert.deepEqual(await f.db()('backup_seen'), [])
 })
 
 test('半年总数在第 3 页从 545 增至 561，同页和跨页去重后第 12 页补齐', async t => {
@@ -462,7 +468,7 @@ test('跨月 63 条只需两页，首屏不足 50 条也要查下一页并保留
   })
 })
 
-test('按数据量拆分月份和周，子区间总数需与首次查询一致', async t => {
+test('分段未覆盖上级查询的 ID，自动定位到异常日，手动重查只读该日', async t => {
   const f = await fixture(t)
   const jobs = await f.open()
   const startAt = Date.parse('2024-02-01T00:00:00+08:00') / 1000
@@ -489,22 +495,27 @@ test('按数据量拆分月份和周，子区间总数需与首次查询一致',
   f.pages(query => query.startAt === startAt && query.endAt >= midnight ? response(early.slice(0, 50), 651) : response([]))
   const { id } = await jobs.create(dates)
   const held = await state(jobs, 'needs_rescan', id)
-  assert.match(held.error, /分段合计 0 条/)
-  assert.equal(held.targets[0].rangeEnd, '2024-02-29')
+  assert.match(held.error, /上级时段已返回的微博 ID/)
+  assert.equal(held.targets[0].rangeEnd, '2024-02-01')
   const { ranges } = await rangeReport(f.db(), id, '123')
-  const feb = ranges.find(row => row.state === 'mismatch')
-  assert.equal(feb.totalPages, 1)
+  const feb = ranges.find(row => row.endDate === '2024-02-29' && row.state === 'split')
+  const failed = ranges.find(row => row.state === 'mismatch')
+  assert.partialDeepStrictEqual(failed, { startDate: '2024-02-01', endDate: '2024-02-01', kind: 'day' })
   assert.equal(ranges.filter(row => row.parentId === feb.id).length, 5)
   assert.equal(held.targets[0].pendingRanges, 1)
-  assert.equal(held.targets[0].plannedRanges, 2)
+  assert.equal(held.targets[0].plannedRanges, 12)
   await assert.rejects(jobs.retryRange(id, '123', feb.id), { code: 'RANGE_NOT_RETRYABLE' })
   await assert.rejects(jobs.retryRange(id, '123', feb.parentId), { code: 'RANGE_NOT_RETRYABLE' })
+  calls.length = 0
   f.pages(matching)
   await jobs.resume(id)
-  assert.equal((await state(jobs, 'complete', id)).targets[0].verifiedPosts, 651)
+  assert.equal((await state(jobs, 'complete', id)).targets[0].verifiedPosts, 650)
+  assert.equal(calls.length, 13)
+  assert.ok(calls.every(q => q.startAt === startAt && q.endAt === startAt + 86399))
   const restored = (await rangeReport(f.db(), id, '123')).ranges
   assert.equal(restored.find(row => row.id === feb.id).state, 'merged')
   assert.equal(restored.filter(row => row.parentId === feb.id).length, 5)
+  assert.deepEqual(await f.db()('backup_seen'), [])
 })
 
 test('拆分后各段报告总数相符，个别日期实收较少仍能完成且不重复计算父段', async t => {

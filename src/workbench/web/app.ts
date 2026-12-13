@@ -444,11 +444,16 @@ function rangeMethod(range: RangeProgress, children?: RangeProgress[]) {
   if (range.reused) return '沿用历史结果'
   if (range.fromParent) return '首批已覆盖'
   if (children?.length) {
-    if (range.state === 'split') return '已读首批'
     const kind = children[0].kind
+    if (range.state === 'split') {
+      if (range.issue && kind === 'segment') return '按周补查'
+      if (range.issue && kind === 'day') return '按天补查'
+      return '已读首批'
+    }
     if (children.every(child => child.kind === kind)) {
       if (kind === 'year') return '按年汇总'
       if (kind === 'month') return '按月汇总'
+      if (kind === 'segment') return '按周汇总'
       if (kind === 'day') return '按天汇总'
     }
     return `${children.length} 段汇总`

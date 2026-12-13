@@ -351,7 +351,7 @@ test('默认抓取遇到失败页、缺失去重记录和被重查窗口截断�
   }
 })
 
-test('2013 年 5 月总数 332，第 3 页空且总数为零，新任务接续至第 7 页后才判断是否重扫', { timeout: 10000 }, async t => {
+test('总数从 332 降为零，新任务接续第 4 至 7 页后拆周，只对异常周按天补查并复用结果', { timeout: 10000 }, async t => {
   const f = await fixture(t)
   const config = task('2013-05-01', '2013-05-31')
   const reading = Promise.withResolvers()
@@ -370,14 +370,55 @@ test('2013 年 5 月总数 332，第 3 页空且总数为零，新任务接续�
   const [source] = await f.ranges(paused)
   await f.open()
   f.calls.length = 0
-  f.page = ({ page }) => list([post(String(page), '2013-05-01')], 332)
-  const done = await f.run(config, 'needs_rescan')
-  assert.deepEqual(f.calls.map(c => c.page), [4, 5, 6, 7])
-  assert.partialDeepStrictEqual(done.targets[0], { pagesCommitted: 7, receivedPosts: 6, addedPosts: 4, pendingRanges: 1 })
+  const posts = Array.from({ length: 7 }, (_, i) => post(String(i + 1), '2013-05-01'))
+  f.page = ({ page, startAt, endAt }) => {
+    if (endAt === midnight('2013-06-01') - 1 && startAt === midnight('2013-05-01')) return list([posts[page - 1]], 332)
+    if (startAt !== midnight('2013-05-01')) return list()
+    if (endAt >= midnight('2013-05-02')) return list([posts[0], posts[0]])
+    return list(posts)
+  }
+  const done = await f.run(config)
+  assert.deepEqual(f.calls.slice(0, 4).map(c => c.page), [4, 5, 6, 7])
+  assert.deepEqual(f.calls.slice(4, 9), [query('2013-05-29', '2013-05-31'), query('2013-05-22', '2013-05-28'),
+    query('2013-05-15', '2013-05-21'), query('2013-05-08', '2013-05-14'), query('2013-05-01', '2013-05-07')])
+  assert.deepEqual(f.calls.slice(9), posts.map((_, i) => query(`2013-05-0${7 - i}`)))
+  assert.partialDeepStrictEqual(done.targets[0], { pagesCommitted: 19, receivedPosts: 7, addedPosts: 5, pendingRanges: 0 })
   const [range] = await f.ranges(done)
-  assert.partialDeepStrictEqual(range, { pages: 7, totalPages: 7, expected: 332, observed: 6, state: 'mismatch' })
-  assert.match(range.issue, /第 3 页.*332.*变为 0.*去重后 6/)
+  assert.partialDeepStrictEqual(range, { pages: 7, totalPages: 7, expected: 7, observed: 7, state: 'merged' })
+  assert.match(range.issue, /分段合计 7 条.*332/)
   assert.deepEqual(await f.ranges(paused), [source])
+  f.calls.length = 0
+  const cached = await f.run(config)
+  assert.deepEqual(f.calls, [])
+  assert.partialDeepStrictEqual(cached.targets[0], { reusedRanges: 11, receivedPosts: 7, addedPosts: 0 })
+})
+
+test('跳过坏记录后自动补查，限流后保留周和日断点，恢复时不重复读已完成的日期', async t => {
+  const f = await fixture(t)
+  const config = task('2022-08-01', '2022-08-14')
+  const saved = post('1', '2022-08-12')
+  const recovered = post('2', '2022-08-12')
+  const firstWeek = query('2022-08-01', '2022-08-07')
+  const lastWeek = query('2022-08-08', '2022-08-14')
+  const date = query('2022-08-12')
+  f.page = ({ startAt, endAt }) => {
+    if (startAt === date.startAt) throw Object.assign(new Error('限流'), { code: 'WEIBO_RATE_LIMITED' })
+    if (endAt - startAt < 86400) return list()
+    return { ...list([saved], 2), failedItems: [{ postId: '2', field: 'text', issue: '缺少正文' }] }
+  }
+  const paused = await f.run(config, 'waiting_network')
+  assert.deepEqual(f.calls, [query('2022-08-01', '2022-08-14'), lastWeek, query('2022-08-14'), query('2022-08-13'), date])
+  assert.equal((await f.ranges(paused)).filter(r => r.state === 'split').length, 2)
+  await f.open()
+  f.calls.length = 0
+  f.page = ({ startAt }) => startAt === date.startAt ? list([saved, recovered]) : list()
+  await f.jobs.resume(paused.id)
+  const done = await f.wait(paused.id)
+  assert.deepEqual(f.calls, [date, query('2022-08-11'), query('2022-08-10'), query('2022-08-09'), query('2022-08-08'), firstWeek])
+  assert.partialDeepStrictEqual(done.targets[0], {
+    failedListItems: 0, plannedRanges: 8, verifiedRanges: 8, receivedPosts: 2, verifiedPosts: 2, addedPosts: 2,
+  })
+  assert.deepEqual(await f.db('backup_seen'), [])
 })
 
 test('选定日期截断旧页范围时，从所选日期第一页重新查', async t => {

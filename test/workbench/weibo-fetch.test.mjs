@@ -337,7 +337,11 @@ test('无权限和作者限制仅标记文章不可见，同一篇文章只请�
     { code: 120001, msg: '博主设置仅展示半年内的微博', data: { article_version: 2 } },
     { code: 120002, msg: '因作者设置，无法查看该文章', data: { article_version: 2, visible_detail: { isVisible: false, visibleType: 13 } } },
     { code: 120003, msg: '抱歉，因管理员设置，您没有这篇文章的查看权限', data: { article_version: 2, visible_detail: { isVisible: false, visibleType: 11 }, query: {} } },
+    { code: 120004, msg: '博主设置仅展示一年内的微博', data: { article_version: 2 } },
+    { code: '120004', msg: '博主设置仅展示一年内的微博。', data: { article_version: 1 } },
     { code: '120005', msg: '博主设置仅展示三年内的微博', data: { article_version: 2 } },
+    { code: 120006, msg: '博主设置仅展示2024以后的微博', data: { article_version: 2 } },
+    { code: '120006', msg: '博主设置仅展示2018以后的微博', data: { article_version: 2 } },
   ]) {
     const calls = [], events = []
     const client = new FetchCustomer(async url => {
@@ -404,7 +408,11 @@ test('文章权限限制不掩盖登录失效、限流、异常结构和其他�
     { code: '120002', msg: '因作者设置，无法查看该文章', data: { visible_detail: { isVisible: true } } },
     { code: 120001, msg: '服务暂不可用', data: { article_version: 2 } },
     { code: 120003, msg: '抱歉，因管理员设置，您没有这篇文章的查看权限', data: { visible_detail: { isVisible: true } } },
+    { code: 120004, msg: '博主设置仅展示三年内的微博', data: { article_version: 2 } },
+    { code: 120004, msg: '博主设置仅展示一年内的微博', data: { article_version: 2, content: '意外的正文' } },
     { code: 120005, msg: '博主设置仅展示三年内的微博', data: { article_version: 2, content: '意外的正文' } },
+    { code: 120006, msg: '博主设置仅展示24以后的微博', data: { article_version: 2 } },
+    { code: 120006, msg: '博主设置仅展示2024以后的微博', data: {} },
   ]) {
     const events = []
     const client = new FetchCustomer(async url => Response.json(url.searchParams.has('cid') ?
