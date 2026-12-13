@@ -31,12 +31,13 @@ function isArchiveExport(url: URL) {
 
 type Context = {
   get<K extends keyof DiagnosisContext>(key: K): DiagnosisContext[K] | undefined
-  connection: { requestRejection(request: IncomingMessage): number | undefined }
+  connection: { admit(request: IncomingMessage): { peer: object } | { rejection: 401 | 403 | 503 } }
   webServer: {
     register(route: {
       kind: 'prefix'
       path: string
-      handler(request: IncomingMessage, response: ServerResponse): Promise<void>
+      auth: 'required'
+      handler(request: IncomingMessage, response: ServerResponse, peer?: object): Promise<void>
     }): () => void
   }
   effect(setup: () => () => Promise<void>): void
@@ -192,18 +193,22 @@ function json(response: ServerResponse, status: number, payload: unknown) {
   response.end(JSON.stringify(payload))
 }
 
-export function createRoute(service: WorkbenchService, authorize: Context['connection']['requestRejection']) {
-  return async (request: IncomingMessage, response: ServerResponse) => {
+export function createRoute(service: WorkbenchService, connection: Context['connection']) {
+  return async (request: IncomingMessage, response: ServerResponse, peer?: object) => {
     try {
       const { host, origin } = request.headers
-      const peer = request.socket.remoteAddress?.replace(/^::ffff:/, '')
+      const remoteAddress = request.socket.remoteAddress?.replace(/^::ffff:/, '')
       const sameOrigin = origin === undefined || ['http:', 'https:'].some(protocol => origin.toLowerCase() === `${protocol}//${host?.toLowerCase()}`)
-      if (!loopback.test(host || '') || (peer !== '127.0.0.1' && peer !== '::1')
+      if (!loopback.test(host || '') || (remoteAddress !== '127.0.0.1' && remoteAddress !== '::1')
           || !sameOrigin || request.headers['sec-fetch-site'] === 'cross-site') {
         return json(response, 403, { error: '请通过本机 DSH 打开稳部落' })
       }
-      const rejected = authorize(request)
-      if (rejected) return json(response, rejected, { error: '请先登录 DSH' })
+      // DSH 0.3 在分发前完成认证并传入 Peer。0.2.2 的路由只有两个参数，需自行请求认证。
+      if (!peer) {
+        const admission = connection.admit(request)
+        if ('rejection' in admission) return json(response, admission.rejection, { error: 'DSH 未授权本次请求' })
+        if (!admission.peer) return json(response, 503, { error: 'DSH 认证服务暂不可用' })
+      }
 
       const url = new URL(request.url || '/', 'http://127.0.0.1')
       const path = url.pathname
@@ -245,7 +250,8 @@ export function apply(ctx: Context, config: { dataDir?: string } = {}) {
     const unregister = ctx.webServer.register({
       kind: 'prefix',
       path: prefix,
-      handler: createRoute(service, request => ctx.connection.requestRejection(request)),
+      auth: 'required',
+      handler: createRoute(service, ctx.connection),
     })
     void service.start().catch(() => undefined)
     return async () => {

@@ -6,19 +6,9 @@
 
 ## 安装
 
-在 DSH 新建「标准」会话，复制下面整段提示词并发送。若会话未提供 `plugin_manager`，可以换到「创造」会话再试。
+在 DSH 的「插件 → 添加插件」中输入 `stablog-4-weibo@latest`，按提示安装并启用。也可以复制[文档站的安装提示词](https://stablog.yaozeyuan.online/guide/install.html#prompt)发给 DSH。已经安装过的用户请看[更新步骤](website/guide/install.md#update)。
 
-```text
-请在我当前的 DeepSeek Harness 中安装稳部落（微博备份工作台）的 Beta 版。
-用 DSH 自带的 plugin_manager 管理当前 profile。先用 list_bundles 检查 stablog-4-weibo。
-如果还未安装，调用 install_bundle，target 为 stablog-4-weibo@beta，registry 为 https://registry.npmjs.org/。
-如果已安装但未启用，用 set_bundle 为 stablog-4-weibo 设置 enabled=true。
-如果 DSH 请求审批，请让我在 DSH 中确认。安装后检查实际版本和启用状态。
-安装并启用后，告诉我从左下角点「稳部落」。工具提示需要重启时，请告诉我重启。
-如果会话没有插件管理工具，请指引我在「插件 → 添加插件」中输入 stablog-4-weibo@beta。
-```
-
-也可以直接在 DSH 的「插件 → 添加插件」中输入 `stablog-4-weibo@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/boot/plugin-manager/README.zh.md)
+试用 Beta 版时输入 `stablog-4-weibo@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/boot/plugin-manager/README.zh.md)
 
 | 系统 | 本机环境 | 默认数据目录 |
 | --- | --- | --- |
@@ -26,10 +16,10 @@
 | macOS | DSH Desktop 或本机 DSH Web，已安装 Chrome 或 Edge，登录钥匙串可用 | `~/Library/Application Support/stablog` |
 | Linux | 本机 DSH Web，具有图形桌面会话、Chrome、Edge 或 Chromium，以及 `secret-tool` 和可用的 Secret Service 密钥环。Ubuntu / Debian 的工具包名为 `libsecret-tools` | `$XDG_DATA_HOME/stablog`，默认 `~/.local/share/stablog` |
 
-使用 DSH 命令行时，可将 npm 上的 Beta 版本添加到 Web profile。
+使用 DSH 命令行时，可将 npm 上的正式版添加到 Web profile。
 
 ```sh
-dsh plugin --profile web add stablog-4-weibo@beta
+dsh plugin --profile web add stablog-4-weibo@latest
 dsh --profile web
 ```
 

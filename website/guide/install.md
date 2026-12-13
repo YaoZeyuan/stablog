@@ -5,21 +5,24 @@ description: 在 DeepSeek Harness 中安装稳部落，打开工作台并登录�
 
 # 安装与登录
 
-稳部落是运行在你电脑上的 [DeepSeek Harness（DSH）](https://www.deepseek.com/harness/)插件。发送这段话，就能让 DSH 帮你安装。
+稳部落是运行在你电脑上的 [DeepSeek Harness（DSH）](https://www.deepseek.com/harness/)插件。首次安装时，在 DSH 的 **插件 → 添加插件** 中输入 `stablog-4-weibo@latest`，按提示安装并启用。已经安装过的用户请看[更新插件](#update)。
 
+## 让 DSH 帮你安装 {#prompt}
+
+也可以把下面这段话发给 DSH。首次安装通常只需一次插件管理调用，遇到审批时请在 DSH 中确认。
 
 ```text
-请在我当前的 DeepSeek Harness 中安装稳部落（微博备份工作台）。
-用 DSH 自带的 plugin_manager 管理当前 profile。先用 list_bundles 检查 stablog-4-weibo。
-如果还未安装，调用 install_bundle，target 为 stablog-4-weibo，registry 为 https://registry.npmmirror.com。
-如果已安装但未启用，用 set_bundle 为 stablog-4-weibo 设置 enabled=true。
-如果 DSH 请求审批，请让我在 DSH 中确认。安装后检查实际版本和启用状态。
-安装并启用后，告诉我从左下角点「稳部落」。工具提示需要重启时，请告诉我重启。
-如果会话没有插件管理工具，请指引我在「插件 → 添加插件」中输入 stablog-4-weibo。
+请在当前 DSH profile 安装并启用稳部落。仅使用 plugin_manager，直接执行下面的安装请求。
+{"action":"install_bundle","target":"stablog-4-weibo@latest","enabled":true,"registry":"https://registry.npmmirror.com"}
+仅当返回 already-installed 时，调用一次 set_bundle，target 为 stablog-4-weibo，enabled 为 true。保留已有版本。
+需要审批时等我确认。成功后只按返回值报告版本、启用状态和是否提示重启，未提供的字段可省略，然后结束。
+其他错误只报告原始错误和下一步。不要列出所有插件、运行命令、扫描文件、检查兼容性、卸载或升级。
+若没有 plugin_manager，告诉我在「插件 → 添加插件」中输入 stablog-4-weibo@latest，然后结束。
 ```
 
-> 或直接打开 **插件 → 添加插件**，输入 `stablog-4-weibo`。安装完成后，按 DSH 的提示重启，进入会话并展开左侧栏。点击底部的 **稳部落**，即可打开工作台。
+安装后，按提示重启或刷新页面，打开一个 DSH 会话，点击左侧栏底部的 **稳部落**。如果工作台提示「稳部落服务暂不可用」，请先在 **插件** 中核对版本。DSH 0.3.0-rc.1 需要稳部落 4.2.0 或更高版本。
 
+要安装指定版本，先确认它已在 [npm 正式发布](https://www.npmjs.com/package/stablog-4-weibo?activeTab=versions)，再把提示词中的 `stablog-4-weibo@latest` 换成带版本号的包名，例如 `stablog-4-weibo@4.2.0`。如果已装过旧版，请按[更新步骤](#update)操作。
 
 ## 准备本机环境
 
@@ -29,7 +32,7 @@ description: 在 DeepSeek Harness 中安装稳部落，打开工作台并登录�
 | macOS   | 桌面版或本机 Web 版，登录钥匙串可用                                          | Chrome 或 Edge           |
 | Linux   | 本机 Web 版，图形桌面会话，已安装 `secret-tool` 并启用 Secret Service 密钥环 | Chrome、Edge 或 Chromium |
 
-插件适配的 DSH 版本范围是 `>=0.2.2-rc.5 <0.3.0`。如果还没有安装 DSH，先按其项目说明准备本机环境。 [DSH 官方项目](https://github.com/deepseek-ai/deepseek-harness)
+稳部落 4.2.0 支持 DSH 0.3.0-rc.1，同时兼容 0.2.2-rc.5。尚未安装 DSH 时可参考 [DSH 官方项目](https://github.com/deepseek-ai/deepseek-harness)。
 
 
 ## 检查与更新插件 {#update}

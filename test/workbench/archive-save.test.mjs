@@ -2,7 +2,63 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { createRoute } from '../../dist/workbench/host.js'
+import { apply, createRoute, WorkbenchService } from '../../dist/workbench/host.js'
+
+test('DSH 0.3 使用宿主已认证的 Peer，双参数路由调用 admit，拒绝时不读取工作台和档案', async t => {
+  const calls = []
+  for (const method of ['start', 'stop', 'status', 'download']) {
+    t.mock.method(WorkbenchService.prototype, method, (path, response) => {
+      calls.push(method)
+      if (method === 'start' || method === 'stop') return Promise.resolve()
+      if (method === 'download') response.writeHead(200)
+      if (method === 'status') return { state: 'running', url: 'http://127.0.0.1:1234/#secret' }
+    })
+  }
+  let route, dispose, admission
+  const connection = {
+    admit(request) {
+      assert.equal(this, connection)
+      calls.push('admit')
+      return admission
+    },
+  }
+  apply({
+    connection,
+    webServer: { register(options) { route = options; return () => {} } },
+    effect(setup) { dispose = setup() },
+  })
+  t.after(() => dispose())
+  assert.equal(route.auth, 'required')
+  assert.equal(route.kind, 'prefix')
+  assert.equal(route.path, '/stablog')
+  async function request(path, peer, extra = {}) {
+    calls.length = 0
+    let status
+    await route.handler({
+      method: ['start', 'stop'].includes(path) ? 'POST' : 'GET', url: '/stablog/' + path,
+      socket: { remoteAddress: '::1' }, headers: { host: 'localhost:3000', 'x-stablog-control': '1', ...extra },
+    }, { writeHead(code) { status = code }, end() {} }, peer)
+    return [status, ...calls]
+  }
+  for (const [path, expected] of [
+    ['status', ['status']], ['start', ['start', 'status']], ['stop', ['stop', 'status']],
+    ['archives/42/export', ['download']], ['artifacts/job/all', ['download']],
+  ]) {
+    admission = { rejection: 401 }
+    assert.deepEqual(await request(path, {}), [200, ...expected])
+    assert.deepEqual(await request(path, {}, { origin: 'https://example.org' }), [403])
+    assert.deepEqual(await request(path), [401, 'admit'])
+    admission = { peer: {} }
+    assert.deepEqual(await request(path), [200, 'admit', ...expected])
+  }
+  for (const rejection of [403, 503]) {
+    admission = { rejection }
+    assert.deepEqual(await request('status'), [rejection, 'admit'])
+  }
+  admission = {}
+  assert.deepEqual(await request('status'), [503, 'admit'])
+  assert.deepEqual(await request('start', {}, { 'x-stablog-control': undefined }), [404])
+})
 
 test('DSH 只转发授权的档案 JSON 导出路径与可选日期，以及已允许的成品下载路径', async () => {
   const requests = []
@@ -11,7 +67,7 @@ test('DSH 只转发授权的档案 JSON 导出路径与可选日期，以及已�
       requests.push(path)
       response.writeHead(200)
     },
-  }, request => request.headers.denied ? 401 : undefined)
+  }, { admit: request => request.headers.denied ? { rejection: 401 } : { peer: {} } })
   async function request(url, method = 'GET', headers = {}) {
     let status
     await handler({
