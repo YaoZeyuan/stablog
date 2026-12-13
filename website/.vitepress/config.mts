@@ -1,7 +1,19 @@
 import { defineConfig } from 'vitepress'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { unzipSync } from 'fflate'
+import { unzipSync, zipSync } from 'fflate'
+
+const skillName = 'diagnostic-logging'
+const skillPath = `/skills/${skillName}.zip`
+
+function skillZip() {
+  // 只分发可公开的指令、界面信息和脱敏案例，避免打包本地排障材料。
+  const files = ['SKILL.md', 'agents/openai.yaml', 'references/examples.md']
+  return zipSync(Object.fromEntries(files.map(file => {
+    const entry = `${skillName}/${file}`
+    return [entry, readFileSync(new URL(`../../skills/${entry}`, import.meta.url))]
+  })), { mtime: new Date(1980, 0, 1) })
+}
 
 // 在线试读与下载使用同一个静态样书。站点构建无需启动插件或浏览器。
 const bookPath = '/showcase/book/'
@@ -28,6 +40,9 @@ export default defineConfig({
   description: '在 DeepSeek Harness 中备份微博，浏览本地档案，导出可搜索正文的 PDF 或离线 HTML 电子书。',
   appearance: false,
   buildEnd({ outDir }) {
+    const zipPath = join(outDir, skillPath)
+    mkdirSync(dirname(zipPath), { recursive: true })
+    writeFileSync(zipPath, skillZip())
     for (const [name, data] of Object.entries(sampleBook())) {
       const destination = join(outDir, bookPath, name)
       mkdirSync(dirname(destination), { recursive: true })
@@ -36,6 +51,19 @@ export default defineConfig({
   },
   vite: {
     plugins: [{
+      name: 'stablog-skill-download',
+      configureServer(server) {
+        server.middlewares.use((request, response, next) => {
+          if (request.url?.split('?')[0] !== skillPath ||
+            (request.method !== 'GET' && request.method !== 'HEAD')) return next()
+          const bytes = skillZip()
+          response.setHeader('Content-Type', 'application/zip')
+          response.setHeader('Content-Disposition', `attachment; filename="${skillName}.zip"`)
+          response.setHeader('Content-Length', bytes.length)
+          response.end(request.method === 'HEAD' ? undefined : bytes)
+        })
+      },
+    }, {
       name: 'stablog-sample-book',
       configureServer(server) {
         const files = sampleBook()
@@ -60,6 +88,7 @@ export default defineConfig({
       { text: '使用指南', link: '/guide/install', activeMatch: '^/guide/(install|backup|archive)' },
       { text: '排版预览', link: '/preview' },
       { text: '规则与排障', items: reference, activeMatch: '^/guide/(exceptions|rules|faq)' },
+      { text: 'Skills', link: '/skills/' },
       { text: '更新日志', link: '/changelog' },
     ],
     sidebar: {

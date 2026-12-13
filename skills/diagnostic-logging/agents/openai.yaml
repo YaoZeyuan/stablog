@@ -1,0 +1,4 @@
+interface:
+  display_name: "排障日志与故障复盘"
+  short_description: "设计关键链路日志，从脱敏记录还原业务决策并验证故障修复"
+  default_prompt: "请用 $diagnostic-logging 检查当前项目的关键链路，列出日志能证明的事实、缺失的证据和最小验证步骤。"
