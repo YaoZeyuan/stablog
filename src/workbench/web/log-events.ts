@@ -30,12 +30,17 @@ type LogEvent = {
   received?: number
   reusedRanges?: number
   total?: number
+  pageCount?: number
+  initialExpected?: number
+  expected?: number
+  observed?: number
+  duplicates?: number
   added?: number
   accounts?: number
   imported?: number
   skipped?: number
   issue?: string
-  problem?: { uid?: string; start_date?: string; end_date?: string; issue?: string }
+  problem?: { uid?: string; account_uid?: string; start_date?: string; end_date?: string; issue?: string; problem_count?: number }
   config?: { configList?: { uid: string }[]; fetchStartDate?: string; fetchEndDate?: string; isSkipFetch?: boolean }
   httpStatus?: number
   durationMs?: number
@@ -68,7 +73,8 @@ const labels: Record<string, string> = {
   job_created: '任务创建', job_started: '任务开始', job_stopped: '任务停止', job_complete: '任务完成',
   job_status: '任务状态', job_deleted: '任务已删除', job_failed: '任务失败', worker_failed: '执行失败', queue_failed: '队列异常',
   resume_requested: '继续任务', pause_requested: '暂停任务', login_checked: '登录检查',
-  target_started: '开始抓取', target_complete: '抓取结束', needs_rescan: '待核对',
+  target_started: '开始抓取', target_complete: '抓取结束', needs_rescan: '部分时段抓取异常',
+  log_cleanup_failed: '自动清理日志失败', cache_size_failed: '统计缓存占用失败',
   ranges_reused: '沿用历史记录', range_resumed: '接续未读列表页', account_reset: '已清空该博主的档案和旧任务',
   page_started: '抓取列表', page_committed: '列表已保存', detail_started: '获取详情',
   detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文',
@@ -126,7 +132,7 @@ function summarize(entry: LogEvent) {
   const description: string[] = []
   const metric: string[] = []
   const config = entry.config
-  const uid = entry.uid || entry.problem?.uid || params?.get('uid')
+  const uid = entry.uid || entry.problem?.account_uid || entry.problem?.uid || params?.get('uid')
   if (typeof endpoint === 'string') description.push(endpoint.split('/').pop() || endpoint)
   if (uid) description.push('UID ' + uid)
   else if (Array.isArray(config?.configList) && config.configList.length) {
@@ -148,6 +154,13 @@ function summarize(entry: LogEvent) {
   if (name === 'ranges_reused') metric.push(`沿用 ${entry.reusedRanges} 个时段`)
   if (name === 'page_committed') {
     if (!entry.issue && entry.received !== undefined) description.push(`本页 ${entry.received} 条，共 ${entry.total} 条`)
+    const changed = entry.initialExpected != null && entry.total !== entry.initialExpected
+    if (changed) description.push(`首页显示 ${entry.initialExpected} 条，最高 ${entry.expected} 条`)
+    if (entry.duplicates) description.push(`本页重复 ${entry.duplicates} 条`)
+    if (changed || entry.duplicates || entry.issue) {
+      if (entry.observed != null) description.push(`本段去重后 ${entry.observed} 条`)
+      if (!entry.issue && entry.page < entry.pageCount) description.push(`继续抓取至第 ${entry.pageCount} 页`)
+    }
     if (entry.coveredStartDate && entry.coveredEndDate) {
       description.push(`首批已覆盖 ${entry.coveredStartDate} 至 ${entry.coveredEndDate}`)
     }
@@ -179,7 +192,11 @@ function summarize(entry: LogEvent) {
   } else if (error?.reason) description.push(error.reason)
   const message = entry.issue || entry.problem?.issue || entry.responseWriteError || error?.message || entry.message || entry.filename || entry.result?.message
   if (message && name !== 'job_stopped') description.push(String(message))
-  return { level, title: entry.issue ? '待核对' : title, description: description.join(' · '), metric: metric.join(' · ') }
+  if (name === 'needs_rescan') {
+    if (entry.problem?.problem_count) metric.push(`共 ${entry.problem.problem_count} 个异常时段`)
+    description.push('到「任务中心」点击「重新抓取异常时段」')
+  }
+  return { level, title: entry.issue ? '时段抓取异常' : title, description: description.join(' · '), metric: metric.join(' · ') }
 }
 
 function parseEvent(line: string): LogEvent {

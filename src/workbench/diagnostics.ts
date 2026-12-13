@@ -249,6 +249,7 @@ export function createDiagnostics(dataDir: string) {
 
   return {
     record, traceRequest, setDeveloper, report, analyze, environment,
+    clearEvidence() { savedEvidence.clear() },
     get enabled() { return developer },
     async logs(id?: string) {
       const folder = id ? directory(id) : root

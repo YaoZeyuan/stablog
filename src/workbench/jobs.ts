@@ -53,6 +53,7 @@ type JobOptions = {
   runtimeDirectory?: string
   schemaSql: string
   dataDir?: string
+  beforeStart?(): Promise<void>
   onEvent?(jobId: string, event: { event: string;[key: string]: unknown }): void
   requestIntervalMs?: number
 }
@@ -195,7 +196,7 @@ function fetchProblem(error: { code?: string; reason?: string; httpStatus?: numb
   return `${reason}，已保留进度。可点「排查问题」查看原因`
 }
 
-export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderHtml, runtimeDirectory, schemaSql, dataDir, onEvent,
+export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderHtml, runtimeDirectory, schemaSql, dataDir, onEvent, beforeStart,
   requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS }: JobOptions) {
   await prepareArchiveSchema(knex, schemaSql, dataDir)
   // 上个进程遗留的排队任务也要暂停，避免新建或继续其他任务时一起执行。
@@ -204,6 +205,9 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
 
   // SQLite 保存两个队列的待办项。每个阶段只运行一个任务，互不占用对方的名额。
   const workers: Record<JobPhase, Worker> = { fetch: { wake: false }, html: { wake: false } }
+  // 同一任务从抓取队列交给导出队列时不重复检查。单独导出、重试和手动恢复都算一次启动。
+  const handedOff = new Set<string>()
+  let maintenance: Promise<void> | undefined
   let shutdown = false
   let nextRequestAt = 0
 
@@ -278,7 +282,8 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     ])
     return {
       id: job.id, status: job.status, phase: job.phase, config,
-      accountUid: job.account_uid, loginUid: job.login_uid, error: job.error, createdAt: job.created_at, updatedAt: job.updated_at,
+      accountUid: job.account_uid, loginUid: job.login_uid, createdAt: job.created_at, updatedAt: job.updated_at,
+      error: job.status === 'needs_rescan' ? job.error.replace(/可重扫待核对时段。$/, '') : job.error,
       targets: targets.map(target => {
         const [name, ...avatars]: unknown[] = target.profile ? JSON.parse(target.profile) : []
         return {
@@ -424,6 +429,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       task?.controller.abort()
       return job
     })
+    handedOff.delete(id)
     onEvent?.(id, { event: action === 'delete' ? 'job_deleted' : 'pause_requested', phase: job.phase, status: job.status })
   }
 
@@ -476,6 +482,14 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     try {
       signal.throwIfAborted()
       const config = savedConfig(job.config)
+      if (!handedOff.delete(job.id) && beforeStart) {
+        // 两条队列同时启动时共用一次清理。清理出错不能中断备份。
+        maintenance ??= Promise.resolve().then(beforeStart).catch(error => {
+          onEvent?.('service', { event: 'log_cleanup_failed', error })
+        }).finally(() => { maintenance = undefined })
+        await maintenance
+        signal.throwIfAborted()
+      }
       onEvent?.(job.id, { event: 'job_started', phase, config, loginUid: job.login_uid })
       if (phase === 'fetch') {
         const verified = await auth.check()
@@ -504,6 +518,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         await knex.transaction(async database => {
           signal.throwIfAborted()
           await setJob(job.id, { phase: 'html', status: 'queued', export_progress: null }, database)
+          handedOff.add(job.id)
         })
         onEvent?.(job.id, { event: 'html_queued' })
         kick('html')
@@ -518,8 +533,8 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         if (artifacts.length) obsolete.whereNotIn('id', artifacts.map(artifact => artifact.id))
         await obsolete.delete()
         const mismatch = await database('backup_range').where({ job_id: job.id, state: 'mismatch' })
-          .orderBy('end_date', 'desc').first()
-        const error = mismatch ? `${mismatch.start_date} 至 ${mismatch.end_date}，${mismatch.issue}。可重扫待核对时段。` : ''
+          .select('*', database.raw('COUNT(*) OVER () AS problem_count')).orderBy('end_date', 'desc').first()
+        const error = mismatch ? `${mismatch.start_date} 至 ${mismatch.end_date}，${mismatch.issue}。` : ''
         await setJob(job.id, {
           status: mismatch ? 'needs_rescan' : 'complete', error, export_progress: savedProgress(task),
         }, database)
@@ -532,6 +547,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         volumes: artifacts.length, pdfVolumes, markdownVolumes, htmlVolumes: artifacts.length - pdfVolumes - markdownVolumes,
       })
     } catch (error) {
+      handedOff.delete(job.id)
       onEvent?.(job.id, { event: signal.aborted ? 'job_stopped' : 'job_failed', phase, error })
       let status: BackupStatus = 'failed'
       let message = '备份任务失败，请查看运行日志或重试'
@@ -588,6 +604,11 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
   }
 
   return {
+    async hasActiveJobs() {
+      // 删除运行中的任务会先隐藏卡片，两条队列仍可能在释放图片和日志文件。
+      const active = await knex(JOBS).whereIn('status', ACTIVE).first('id')
+      return Boolean(active || workers.fetch.active || workers.html.active)
+    },
     async inspect(id: string) {
       return knex.transaction(async database => {
         const job = await snapshot(await getJob(id, database), database)

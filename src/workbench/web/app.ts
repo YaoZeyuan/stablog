@@ -40,7 +40,8 @@ type Job = {
   exportProgress?: import('../html.js').HtmlProgress
 }
 type JobPage = { page: number; total: number; matched: number; ids: string[] }
-type State = { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string }
+type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null }
+type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string }
 type VersionInfo = {
   current: string
   update?: string
@@ -115,7 +116,7 @@ const statusLabels: Record<string, string> = {
   interrupted: '已中断',
   waiting_login: '等待登录',
   waiting_network: '等待网络',
-  needs_rescan: '待核对',
+  needs_rescan: '部分时段抓取异常',
   complete: '已完成',
   failed: '失败',
 }
@@ -402,7 +403,7 @@ function fillDay(uid: string, date: string) {
 }
 
 const rangeLabels = {
-  pending: '待抓取', verified: '已完成', limited: '有差额', mismatch: '待核对', split: '分段抓取中', merged: '已完成',
+  pending: '待抓取', verified: '已完成', limited: '有差额', mismatch: '抓取异常', split: '分段抓取中', merged: '已完成',
 }
 
 function queryTime(ms: number) {
@@ -584,7 +585,7 @@ function dayState(day: DailyCount) {
 const dayLabels = {
   verified: '已完成', grouped: '已完成 · 按时段核对',
   limited: '已完成 · 有差额', grouped_limited: '已完成 · 所在时段有差额',
-  mismatch: '核对失败', failed: '抓取失败', pending: '待抓取',
+  mismatch: '抓取异常', failed: '抓取失败', pending: '待抓取',
 }
 
 function dayInfo(day: DailyCount) {
@@ -723,9 +724,10 @@ function renderRanges(task: TaskDetails) {
   const count = target ? `已完成 ${target.verifiedRanges} / ${target.plannedRanges} 段` : `共 ${task.ranges.length - probes} 段`
   element('range-count').textContent = count + (target?.reusedRanges ? ` · 沿用 ${target.reusedRanges} 段` : '')
   element('expand-all').hidden = element('collapse-all').hidden = !probes
-  element('range-guide').textContent = probes
-    ? '先读首批微博，再按需细分日期。展开可看明细，汇总时每条微博只算一次。'
-    : canRetryRanges(task) ? '补查只会为所选时段新建任务，保留原任务和导出文件。' : '抓取进度自动更新。'
+  element('range-guide').textContent = task.status === 'needs_rescan'
+    ? '关闭明细后，点「重新抓取异常时段」可一次处理所有异常。点「补查此段」会单独新建任务。'
+    : probes ? '先读首批微博，再按需细分日期。展开可看明细，汇总时每条微博只算一次。'
+      : canRetryRanges(task) ? '补查只会为所选时段新建任务，保留原任务和导出文件。' : '抓取进度自动更新。'
   const latest = task.ranges.reduce((ms, range) => Math.max(ms, range.checkedAt || 0), 0)
   element('range-latest').textContent = latest ? '最近查询 ' + queryTime(latest) : ''
   element('range-table').dataset.retry = String(canRetryRanges(task))
@@ -919,8 +921,8 @@ function jobProgress(target: Target, job: Job) {
   }
   if (target.stage === 'details' && job.status === 'running') item.append(node('p', '正在补全长文和文章'))
   if (target.pendingRanges) {
-    const hint = job.phase === 'html' && canPause.has(job.status) ? '，本任务导出完成后可重扫' : ''
-    item.append(node('p', `${target.pendingRanges} 个时段待核对${hint}`, 'target-issue'))
+    const hint = job.phase === 'html' && canPause.has(job.status) ? '，本任务导出完成后可重新抓取' : ''
+    item.append(node('p', `${target.pendingRanges} 个时段抓取异常${hint}`, 'target-issue'))
   }
   if (target.stage === 'complete' && !target.pendingRanges) {
     if (onlyRetry) {
@@ -1154,7 +1156,7 @@ function jobItem(job: Job) {
     }))
   }
   if (canResume.has(job.status)) {
-    const resumeLabel = job.status === 'needs_rescan' ? '重扫待核对时段' : job.status === 'failed' ? '重试任务' : '继续'
+    const resumeLabel = job.status === 'needs_rescan' ? '重新抓取异常时段' : job.status === 'failed' ? '重试任务' : '继续'
     actions.append(action(resumeLabel, async () => {
       // 任务可能在首次登录前暂停，此后用户还可能导入新档案。只列出尚未清理的博主。
       if (job.config.fetchMode === 'rebuild') {
@@ -1356,6 +1358,86 @@ function updateQueryHint() {
     : '所选日期内优先用本地记录，自动续抓。各时段从上次查询日往前一个月起重查。'
 }
 
+const cacheDialog = element<HTMLDialogElement>('cache-dialog')
+const openCache = element<HTMLButtonElement>('open-cache')
+const clearCache = element<HTMLButtonElement>('clear-cache')
+const confirmCache = element<HTMLButtonElement>('confirm-cache')
+const cancelCache = element<HTMLButtonElement>('cancel-cache')
+const closeCache = element<HTMLButtonElement>('close-cache')
+let clearingCache = false
+
+function cacheSize(bytes: number) {
+  if (!bytes) return '0 GB'
+  const gb = bytes / 1024 ** 3
+  return gb < 0.01 ? '< 0.01 GB' : gb.toFixed(2) + ' GB'
+}
+
+function displayCache({ cacheBytes, logBytes }: CacheUsage) {
+  const usage = cacheBytes === null ? '正在统计…' : cacheBytes === undefined ? '暂时无法统计' : '当前占用 ' + cacheSize(cacheBytes)
+  element('cache-usage').textContent = '（' + usage + '）'
+  element('cache-files-size').textContent = cacheBytes != null && logBytes != null ? cacheSize(cacheBytes - logBytes) : '—'
+  element('cache-logs-size').textContent = logBytes != null ? cacheSize(logBytes) : '—'
+}
+
+function cacheMessage(text: string, error = false) {
+  const message = element('cache-message')
+  message.hidden = !text
+  message.textContent = text
+  message.dataset.error = String(error)
+}
+
+function promptClearCache(confirming: boolean) {
+  element('cache-actions').hidden = confirming
+  element('cache-confirmation').hidden = element('cache-warning').hidden = !confirming
+  element('cache-policy').hidden = confirming
+  element('cache-title').textContent = confirming ? '清空缓存和日志？' : '缓存与日志'
+  cacheMessage('')
+  if (confirming) cancelCache.focus()
+}
+
+element('view-cache').addEventListener('click', () => {
+  promptClearCache(false)
+  cacheDialog.showModal()
+})
+closeCache.addEventListener('click', () => cacheDialog.close())
+cacheDialog.addEventListener('cancel', event => { if (clearingCache) event.preventDefault() })
+clearCache.addEventListener('click', () => promptClearCache(true))
+cancelCache.addEventListener('click', () => {
+  promptClearCache(false)
+  clearCache.focus()
+})
+openCache.addEventListener('click', async () => {
+  openCache.disabled = true
+  try {
+    await post('/api/cache/open')
+    cacheMessage('已请求打开缓存文件夹。日志保存在单独的目录中。')
+  } catch (error) {
+    cacheMessage(error instanceof Error ? error.message : String(error), true)
+  } finally {
+    openCache.disabled = false
+  }
+})
+confirmCache.addEventListener('click', async () => {
+  if (!cacheDialog.open || element('cache-confirmation').hidden || confirmCache.disabled) return
+  clearingCache = closeCache.disabled = cancelCache.disabled = confirmCache.disabled = true
+  confirmCache.textContent = '正在清空…'
+  cacheMessage('')
+  try {
+    const result = await post('/api/cache/clear', { confirmed: true })
+    displayCache(await result.json() as CacheUsage)
+    resetLog()
+    promptClearCache(false)
+    cacheMessage('已清空缓存和日志。本地档案和导出文件已保留。')
+    openCache.focus()
+  } catch (error) {
+    cacheMessage(error instanceof Error ? error.message : String(error), true)
+  } finally {
+    clearingCache = closeCache.disabled = cancelCache.disabled = false
+    confirmCache.disabled = clearCache.disabled
+    confirmCache.textContent = '确认清空缓存和日志'
+  }
+})
+
 async function refreshState(force = false) {
   if (statePending && !force) return
   let path = '/api/state'
@@ -1370,6 +1452,11 @@ async function refreshState(force = false) {
     const state = await request
     if (statePending !== request) return
     element('current-version').textContent = 'v' + state.version
+    if (!clearingCache) displayCache(state)
+    const busy = state.jobs.some(job => canPause.has(job.status))
+    element('cache-busy').hidden = !busy
+    clearCache.disabled = busy
+    confirmCache.disabled = busy || clearingCache
     updateAuth(state.auth)
     intervalHint = state.requestIntervalMs > 0 ? `请求间隔至少 ${state.requestIntervalMs / 1000} 秒。` : ''
     updateQueryHint()
@@ -2691,4 +2778,5 @@ if (validSession) {
 } else {
   showNotice('请从 DSH 打开稳部落工作台。', true)
   login.disabled = createJob.disabled = refreshLog.disabled = autoRefreshLog.disabled = checkVersion.disabled = true
+  element<HTMLButtonElement>('view-cache').disabled = true
 }

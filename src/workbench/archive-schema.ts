@@ -11,6 +11,10 @@ async function upgradeAccountColumns(db: Knex) {
     WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite_%'`)
   if (!fields.length) return false
   const has = (table: string, col: string) => fields.some(f => f.table_name === table && f.name === col)
+  if (!has('backup_range', 'initial_expected')) {
+    // 由 init.sql 重建带新状态文案的只读视图，历史任务和抓取记录不变。
+    await db.raw('DROP VIEW IF EXISTS backup_range_overview')
+  }
   for (const table of ['total_user', 'total_mblog', 'backup_target', 'backup_range',
     'backup_day', 'backup_detail', 'backup_detail_progress']) {
     const old = table.startsWith('total_') ? 'author_uid' : 'uid'
@@ -93,6 +97,9 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
       END`)
     if (!await db.schema.hasColumn('backup_job', 'export_progress')) {
       await db.schema.alterTable('backup_job', table => table.text('export_progress'))
+    }
+    if (!await db.schema.hasColumn('backup_range', 'initial_expected')) {
+      await db.schema.alterTable('backup_range', table => table.integer('initial_expected'))
     }
     if (!await db.schema.hasColumn('backup_range', 'observed')) {
       await db.schema.alterTable('backup_range', table => table.integer('observed').notNullable().defaultTo(0))

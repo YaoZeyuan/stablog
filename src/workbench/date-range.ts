@@ -1,4 +1,5 @@
 import dayjs from 'dayjs'
+import { SEARCH_PROFILE_PAGE_SIZE } from '../api/weibo-response.js'
 import { weiboDay, weiboDayStart } from '../library/weibo-date.js'
 
 const earliestDate = '2009-09-01'
@@ -133,6 +134,13 @@ export function datesInPeriod(span: DateSpan, period: string): string[] {
 
 // 50 个位置一页。目标是控制单段重扫成本，并非微博的分页上限。
 const targetPages = 12
+
+// 总数变化时按最高值翻页。最多比首页计划多读一段，避免末页不断后移。
+// 单日和周段可能无法再拆，首页计划本身不受 12 页限制。
+export function plannedPageCount(expected: number, initialExpected?: number | null) {
+  const pages = Math.ceil(expected / SEARCH_PROFILE_PAGE_SIZE)
+  return initialExpected == null ? pages : Math.min(pages, Math.ceil(initialExpected / SEARCH_PROFILE_PAGE_SIZE) + targetPages)
+}
 
 export function splitRange(range: DateRange, pageCount: number, verifyDaily = false): DateRange[] {
   if (range.startDate === range.endDate || range.kind === 'day' || range.kind === 'segment') return []

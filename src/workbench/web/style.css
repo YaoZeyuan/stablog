@@ -234,7 +234,10 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .volume-options fieldset { background: var(--surface); border-radius: 9px; margin-top: 9px; padding: 11px 12px }
 .volume-options .volume-limit:first-child { margin-top: 0 }
 .volume-options .date-hint { margin: 9px 0 0 }
-#create-job { min-height: 41px; font-size: 14px; font-weight: 600; margin-top: 3px }
+.backup-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; margin-top: 3px }
+.backup-actions button { min-height: 41px; font-size: 14px; font-weight: 600 }
+#cache-usage { color: var(--muted); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums }
+@media (max-width: 540px) { .backup-actions { grid-template-columns: minmax(0, 1fr); gap: 8px } }
 
 /* Task list */
 .task-board { min-width: 0 }
@@ -542,10 +545,18 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 #export-json-count { padding: 2px 9px; border-radius: 12px; background: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums }
 #json-options { padding: 0 }
 #json-options .log-note { margin: 10px 0 0 }
-#version-dialog, #pdf-browser-dialog, #delete-job-dialog, #rebuild-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
-:is(#version-dialog, #pdf-browser-dialog, #delete-job-dialog, #rebuild-dialog) .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
+#version-dialog, #pdf-browser-dialog, #delete-job-dialog, #rebuild-dialog, #cache-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }
+:is(#version-dialog, #pdf-browser-dialog, #delete-job-dialog, #rebuild-dialog, #cache-dialog) .dialog-actions { margin-top: 20px; gap: 8px; flex-wrap: wrap }
+.cache-sizes { margin: 0 0 14px; padding: 12px 14px; border-radius: 9px; background: var(--surface) }
+.cache-sizes div { display: flex; justify-content: space-between; gap: 8px }
+.cache-sizes div + div { margin-top: 6px }
+.cache-sizes dd { margin: 0; color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums }
+#cache-dialog p + p { margin-top: 9px }
+#cache-dialog .dialog-actions { justify-content: space-between }
+#clear-cache, #cache-message[data-error="true"] { color: var(--error) }
+#cache-message { color: var(--accent) }
 #delete-job-summary { color: var(--muted) }
-#confirm-delete-job, #confirm-rebuild { background: var(--error); color: var(--card) }
+#confirm-delete-job, #confirm-rebuild, #confirm-cache { background: var(--error); color: var(--card) }
 #rebuild-targets { margin: 12px 0; max-height: 22vh; overflow: auto; white-space: pre-line; font-weight: 600 }
 #rebuild-message { margin-top: 10px; font-size: 13px; color: var(--muted) }
 #pdf-browser-message { margin-top: 12px; color: var(--muted) }

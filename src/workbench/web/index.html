@@ -78,7 +78,7 @@
               <p id="fetch-hint" class="date-hint"></p>
               <label class="check">
                 <input type="checkbox" name="fetchMode" value="rebuild" id="fetch-rebuild" autocomplete="off" aria-controls="rebuild-hint" aria-describedby="rebuild-hint">
-                <span>清空缓存，重新抓取</span>
+                <span>清空缓存，重新抓取<span class="date-hint">（会删除所选账号的本地档案）</span></span>
               </label>
               <div id="rebuild-hint" hidden>
                 <strong>将永久删除所填账号的本地档案和抓取记录。</strong>
@@ -157,7 +157,13 @@
             </details>
           </div>
         </div>
-        <button type="submit" id="create-job"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>创建备份任务</button>
+        <div class="backup-actions">
+          <button type="submit" id="create-job"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>创建备份任务</button>
+          <button type="button" class="secondary" id="view-cache" aria-haspopup="dialog" aria-controls="cache-dialog">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></svg>
+            <span>查看缓存<span id="cache-usage">（正在统计…）</span></span>
+          </button>
+        </div>
       </form>
 
       <section class="task-board" id="running-jobs" aria-labelledby="running-heading" hidden>
@@ -435,6 +441,29 @@
         <p id="day-issue" hidden></p>
       </div>
       <button type="button" id="fill-day" class="secondary">填入抓取日期</button>
+    </div>
+  </dialog>
+  <dialog id="cache-dialog" aria-labelledby="cache-title" aria-describedby="cache-description">
+    <div class="panel-heading">
+      <h2 id="cache-title">缓存与日志</h2>
+      <button type="button" id="close-cache" class="text-action" autofocus>关闭</button>
+    </div>
+    <dl class="cache-sizes">
+      <div><dt>缓存文件</dt><dd id="cache-files-size">—</dd></div>
+      <div><dt>运行日志与诊断文件</dt><dd id="cache-logs-size">—</dd></div>
+    </dl>
+    <p id="cache-description">清空会删除所有账号的图片缓存、临时文件和日志。已备份的微博、任务记录和导出文件都会保留。</p>
+    <p class="date-hint" id="cache-policy">任务启动时自动清理 7 天前的日志。日志超过 10 GB 时，只保留最近 24 小时的日志。</p>
+    <p id="cache-busy" class="date-hint" hidden>有任务正在排队或运行，请在任务结束后清空。</p>
+    <p id="cache-warning" class="job-error" hidden>清空后无法撤销。图片需要重新下载，已失效的图片可能无法找回。</p>
+    <p id="cache-message" role="status" hidden></p>
+    <div class="dialog-actions" id="cache-actions">
+      <button type="button" id="open-cache" class="secondary">打开缓存所在文件夹</button>
+      <button type="button" id="clear-cache" class="secondary">清空缓存</button>
+    </div>
+    <div class="dialog-actions" id="cache-confirmation" hidden>
+      <button type="button" id="cancel-cache" class="secondary">取消</button>
+      <button type="button" id="confirm-cache">确认清空缓存和日志</button>
     </div>
   </dialog>
   <dialog id="rebuild-dialog" aria-labelledby="rebuild-title" aria-describedby="rebuild-targets rebuild-warning rebuild-message">

@@ -34,7 +34,7 @@ export async function resetAccount(trx: Knex, key: { job_id: string; account_uid
       const issue = await trx('backup_range').where({ job_id: job.id, state: 'mismatch' }).orderBy('end_date', 'desc').first()
       await row.update({
         ...changes, status: issue ? 'needs_rescan' : 'complete',
-        error: issue ? `${issue.start_date} 至 ${issue.end_date}，${issue.issue}。可重扫待核对时段。` : '',
+        error: issue ? `${issue.start_date} 至 ${issue.end_date}，${issue.issue}。` : '',
       })
     } else {
       await row.update(changes)

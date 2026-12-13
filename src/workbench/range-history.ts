@@ -1,8 +1,7 @@
 import dayjs from 'dayjs'
 import type { Knex } from 'knex'
-import { SEARCH_PROFILE_PAGE_SIZE } from '../api/weibo-response.js'
 import { weiboDay } from '../library/weibo-date.js'
-import { planInitialRanges, rangeBounds, type DateRange } from './date-range.js'
+import { planInitialRanges, plannedPageCount, rangeBounds, type DateRange } from './date-range.js'
 
 type Key = { job_id: string; account_uid: string }
 type Span = Pick<DateRange, 'startDate' | 'endDate'>
@@ -17,6 +16,7 @@ type Source = Key & {
   end_date: string
   state: string
   next_page: number
+  initial_expected: number | null
   expected: number | null
   observed: number
   issue: string
@@ -53,7 +53,7 @@ async function history(db: Knex, key: Key, span: Span) {
 // 跨任务接页要求查询边界完全相同，已提交的 ID 和每日计数也必须完整。
 async function canContinuePage(db: Knex, source: Source, part: Span, days: Day[]) {
   if (part.startDate !== source.start_date || part.endDate !== source.end_date ||
-      !source.expected || source.next_page > Math.ceil(source.expected / SEARCH_PROFILE_PAGE_SIZE) ||
+      !source.expected || source.next_page > plannedPageCount(source.expected, source.initial_expected) ||
       days.reduce((n, day) => n + day.observed, 0) !== source.observed) return false
   const seen = await db('backup_seen').where({ range_id: source.id, account_uid: source.account_uid })
     .count({ count: '*' }).first()
@@ -151,6 +151,7 @@ export async function saveHistory(db: Knex, key: Key, cached: Cached[]) {
       return {
         ...key, kind: source.kind, start_date: startDate, end_date: endDate,
         next_page: source.state === 'pending' ? source.next_page : 1,
+        initial_expected: full ? source.initial_expected : null,
         expected, observed: stats.reduce((n, day) => n + day.observed, 0), state: source.state,
         issue: full ? source.issue : source.state === 'limited' ? '原时段仅能读取部分可见微博。' : '',
       }

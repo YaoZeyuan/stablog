@@ -64,6 +64,18 @@ test('event list puts the latest record first and keeps all original data availa
   assert.equal(previous.children[1].textContent, old)
 })
 
+test('日志区分翻页时的数量变化和结算后的异常时段，说明恢复入口', () => {
+  const list = container()
+  renderLogEvents(list, events(
+    { ...saved, total: 537, initialExpected: 544, expected: 544, observed: 99, received: 50, pageCount: 11 },
+    { time, event: 'needs_rescan', problem: { account_uid: '42', issue: '列表缺失', problem_count: 3 } },
+  ), false)
+  const [result, page] = list.children
+  assert.match(summary(result), /部分时段抓取异常.*UID 42.*任务中心.*重新抓取异常时段.*共 3 个异常时段/)
+  assert.equal(page.dataset.level, 'success')
+  assert.match(summary(page), /首页显示 544 条.*本段去重后 99 条.*继续抓取至第 11 页/)
+})
+
 test('运行日志标出首批已覆盖的日期', () => {
   const list = container()
   renderLogEvents(list, events({ ...saved, page: 1, startDate: '2024-01-01', endDate: '2024-12-31',

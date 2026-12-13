@@ -11,6 +11,7 @@ import { createArchivePreview } from './archive-preview.js'
 import { locateArchivePage, searchArchive } from './archive-search.js'
 import { countArchiveExport, exportArchive, importArchive } from './archive-transfer.js'
 import { sendArtifact, sendAllArtifacts } from './artifact-download.js'
+import { createCache } from './cache.js'
 import { createDiagnostics } from './diagnostics.js'
 import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
 import { requestDiagnosis } from './diagnosis-ipc.js'
@@ -19,6 +20,7 @@ import { renderHtml } from './html.js'
 import { createJobs, DEFAULT_REQUEST_INTERVAL_MS } from './jobs.js'
 import { resolveWeiboTargets } from './weibo-targets.js'
 import { createVersionCheck } from './version-check.js'
+import { pruneLogs } from './log-retention.js'
 
 const require = createRequire(import.meta.url)
 const directory = fileURLToPath(new URL('../', import.meta.url))
@@ -95,7 +97,9 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   try {
     const config = require('../config/path.js').default
     const archiveDatabase = require('../config/database.js').default.uri
-    await Promise.all(config.allPathList.map((path: string) => mkdir(path, { recursive: true })))
+    const cache = createCache(dataDir, config, error => diagnostics.record('service', { event: 'cache_size_failed', error }))
+    await cache.prepare()
+    await mkdir(config.outputPath, { recursive: true })
     const preview = createArchivePreview(config.resourcePath, config.imgCachePath, session)
     const Fetcher = require('../command/fetch/customer.js').default as typeof import('../command/fetch/customer.js').default
     const logger = require('../library/logger.js').default as typeof import('../library/logger.js').default
@@ -103,11 +107,16 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
     const jobs = await createJobs({
       knex, auth, dataDir, runtimeDirectory: directory, requestIntervalMs,
       avatarUrl: preview.jobAvatar,
+      beforeStart: () => pruneLogs(dataDir),
       renderHtml: options => logger.forJob(
         (level, message) => diagnostics.record(options.jobId, { event: 'html_log', level, message }),
         () => renderHtml(options),
       ),
-      onEvent: diagnostics.record,
+      onEvent(id, event) {
+        diagnostics.record(id, event)
+        if (['job_complete', 'needs_rescan', 'job_stopped'].includes(event.event)
+          || event.event === 'job_status' && event.status !== 'paused' && event.status !== 'interrupted') cache.refresh()
+      },
       createFetcher: id => new Fetcher((url, init) => auth.request(url, init), diagnostics.traceRequest(id)),
       schemaSql: await readFile(join(directory, 'command/init.sql'), 'utf8'),
     })
@@ -131,7 +140,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           })
           return response.end(await readFile(new URL(file, web)))
         }
-        if (await preview.serve(path, request, response)) return
+        const servePreview = () => preview.serve(path, request, response)
+        if (await (path.startsWith('/archive-images/') ? cache.use(servePreview) : servePreview())) return
         if (!hasSession(request, session) || request.headers['sec-fetch-site'] === 'cross-site') {
           throw new HttpError(403, '请通过 DSH 打开稳部落')
         }
@@ -141,7 +151,23 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             ? await jobs.page(integer(params.get('jobPage'), 1, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
               params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
             : { jobs: await jobs.list() }
-          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version })
+          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, ...cache.usage })
+        }
+        if (method === 'POST' && path === '/api/cache/open') {
+          if (url.search || request.headers['transfer-encoding'] || Number(request.headers['content-length'])) {
+            throw new HttpError(400, '打开缓存目录不接受参数')
+          }
+          await cache.open()
+          return json(response, { opened: true })
+        }
+        if (method === 'POST' && path === '/api/cache/clear') {
+          const body = await readJson(request, 256)
+          if (url.search || body?.confirmed !== true || Object.keys(body).length !== 1) {
+            throw new HttpError(400, '请确认清空缓存和日志')
+          }
+          const usage = await cache.clear(jobs.hasActiveJobs)
+          diagnostics.clearEvidence()
+          return json(response, usage)
         }
         if (method === 'GET' && path === '/api/pdf/browser') {
           return json(response, { available: await hasPdfBrowser() })
@@ -165,7 +191,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
 
         if (method === 'POST' && path === '/api/jobs') {
           const task = await resolveWeiboTargets(await readJson(request), auth)
-          return json(response, await jobs.create(task), 201)
+          return json(response, await cache.use(() => jobs.create(task)), 201)
         }
         const daily = /^\/api\/jobs\/([a-f0-9-]{36})\/daily\/(\d{1,25})$/.exec(path)
         if (method === 'GET' && daily) {
@@ -182,12 +208,16 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         if (method === 'POST' && ranges?.[3]) {
           const rangeId = integer(ranges[3], 0, 1, Number.MAX_SAFE_INTEGER)
-          return json(response, await jobs.retryRange(ranges[1], ranges[2], rangeId), 201)
+          return json(response, await cache.use(() => jobs.retryRange(ranges[1], ranges[2], rangeId)), 201)
         }
         const job = /^\/api\/jobs\/([a-zA-Z0-9_-]{1,100})\/(resume|pause|retry-details|delete)$/.exec(path)
         if (method === 'POST' && job?.[2] === 'delete') return json(response, await jobs.remove(job[1]))
-        if (method === 'POST' && job?.[2] === 'retry-details') return json(response, await jobs.retryDetails(job[1]), 201)
-        if (method === 'POST' && job) return json(response, await (job[2] === 'resume' ? jobs.resume(job[1]) : jobs.pause(job[1])))
+        if (method === 'POST' && job?.[2] === 'retry-details') {
+          return json(response, await cache.use(() => jobs.retryDetails(job[1])), 201)
+        }
+        if (method === 'POST' && job) {
+          return json(response, await (job[2] === 'resume' ? cache.use(() => jobs.resume(job[1])) : jobs.pause(job[1])))
+        }
         const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)
         if (method === 'GET' && artifact) {
           if (artifact[2] === 'all') {
@@ -241,11 +271,13 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         const diagnosis = /^\/api\/diagnostics\/(service|[a-f0-9-]{36})\/(report|analyze)$/.exec(path)
         if (method === 'POST' && diagnosis) {
           if (!diagnostics.enabled) throw new HttpError(403, '请先开启开发者模式')
-          const id = diagnosis[1]
-          const job = id === 'service' ? undefined : await jobs.inspect(id)
-          const report = await diagnostics.report(id, job, auth.status())
-          if (diagnosis[2] === 'report') return json(response, report)
-          return json(response, { text: await diagnostics.analyze(id, report.prompt, requestDiagnosis) })
+          return await cache.use(async () => {
+            const id = diagnosis[1]
+            const job = id === 'service' ? undefined : await jobs.inspect(id)
+            const report = await diagnostics.report(id, job, auth.status())
+            if (diagnosis[2] === 'report') return json(response, report)
+            return json(response, { text: await diagnostics.analyze(id, report.prompt, requestDiagnosis) })
+          })
         }
         const archive = /^\/api\/archives\/(\d{1,25})(\/preview|\/search)?$/.exec(path)
         if (archive && method === 'GET') {
@@ -305,6 +337,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('无法启动稳部落监听端口')
     port = address.port
+    cache.refresh()
     let closing: Promise<void>
     return {
       port,
@@ -312,7 +345,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         closing ??= (async () => {
           diagnostics.dispose()
           const closed = new Promise<void>(resolve => server.close(() => resolve()))
-          await Promise.allSettled([jobs.shutdown(), auth.dispose(), initialLoginCheck, closed])
+          await Promise.allSettled([jobs.shutdown(), auth.dispose(), initialLoginCheck, closed, cache.dispose()])
           await knex.destroy()
           lease.close()
         })()

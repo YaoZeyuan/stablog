@@ -182,17 +182,17 @@ test('首批跨过多年后中断，新任务按已存的三年边界续查，�
   assert.partialDeepStrictEqual(next.targets[0], { reusedRanges: 1, verifiedPosts: 2 })
 })
 
-test('时间乱序、置顶、同秒或只返回一条时不能跳过后面的月份', async t => {
+test('时间乱序、置顶、同秒、重复或只返回一条时不能跳过后面的月份', async t => {
   const f = await fixture(t)
   const feb = post('1', '2024-02-01')
   const jan = post('2', '2024-01-01')
-  const samples = [[feb, jan, post('3', '2024-01-15')], [{ ...feb, isTop: 1 }, jan], [feb, post('4', '2024-02-01')], [feb]]
+  const samples = [[feb, jan, post('3', '2024-01-15')], [{ ...feb, isTop: 1 }, jan], [feb, post('4', '2024-02-01')], [feb, feb, jan], [feb]]
   for (const posts of samples) {
     f.login += '1'
     f.calls.length = 0
     f.page = ({ startAt, endAt }) => {
       if (startAt >= midnight('2024-07-01')) return list()
-      return list(posts, endAt >= midnight('2024-07-01') ? 601 : posts.length)
+      return endAt >= midnight('2024-07-01') ? list(posts, 601) : list([...new Set(posts)])
     }
     const job = await f.run(task('2024-01-01', '2024-12-31'))
     assert.deepEqual(f.calls[1], query('2024-07-01', '2024-12-31'))
@@ -349,6 +349,35 @@ test('默认抓取遇到失败页、缺失去重记录和被重查窗口截断�
   for (const day of ['2022-02-02', '2023-01-01', '2025-08-01', '2025-09-01', '2025-09-30']) {
     assert.equal(f.calls.filter(c => c.startAt <= midnight(day) && c.endAt >= midnight(day)).length, 1, day)
   }
+})
+
+test('2013 年 5 月总数 332，第 3 页空且总数为零，新任务接续至第 7 页后才判断是否重扫', { timeout: 10000 }, async t => {
+  const f = await fixture(t)
+  const config = task('2013-05-01', '2013-05-31')
+  const reading = Promise.withResolvers()
+  f.page = async ({ page }, { signal }) => {
+    if (page < 3) return list([post(String(page), '2013-05-01')], 332)
+    if (page === 3) return list([], 0)
+    reading.resolve()
+    await delay(5000, undefined, { signal })
+    assert.fail('第 4 页应被暂停')
+  }
+  const { id } = await f.jobs.create(config)
+  await reading.promise
+  await f.jobs.pause(id)
+  const paused = await f.wait(id, 'paused')
+  assert.partialDeepStrictEqual(paused.targets[0], { nextPage: 4, endPage: 7, reportedPosts: 332, receivedPosts: 2 })
+  const [source] = await f.ranges(paused)
+  await f.open()
+  f.calls.length = 0
+  f.page = ({ page }) => list([post(String(page), '2013-05-01')], 332)
+  const done = await f.run(config, 'needs_rescan')
+  assert.deepEqual(f.calls.map(c => c.page), [4, 5, 6, 7])
+  assert.partialDeepStrictEqual(done.targets[0], { pagesCommitted: 7, receivedPosts: 6, addedPosts: 4, pendingRanges: 1 })
+  const [range] = await f.ranges(done)
+  assert.partialDeepStrictEqual(range, { pages: 7, totalPages: 7, expected: 332, observed: 6, state: 'mismatch' })
+  assert.match(range.issue, /第 3 页.*332.*变为 0.*去重后 6/)
+  assert.deepEqual(await f.ranges(paused), [source])
 })
 
 test('选定日期截断旧页范围时，从所选日期第一页重新查', async t => {

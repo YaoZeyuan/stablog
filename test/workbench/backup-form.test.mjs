@@ -467,6 +467,56 @@ test('默认在所选日期内自动续抓，只有清空重抓锁定全部日�
   assert.deepEqual(browser.taskConfig(), standard)
 })
 
+test('查看缓存展示缓存与日志的合计和明细，打开文件夹不清理，确认后才清空', async () => {
+  const { browser, field } = await loadForm()
+  const calls = []
+  const dialog = field('cache-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  field('cancel-cache').focus = field('clear-cache').focus = field('open-cache').focus = () => {}
+  browser.resetLog = () => calls.push('reset')
+  browser.post = async (url, data) => {
+    calls.push([url, data?.confirmed])
+    return Response.json({ cacheBytes: 0, logBytes: 0 })
+  }
+  browser.displayCache({ cacheBytes: null })
+  assert.match(field('cache-usage').textContent, /正在统计/)
+  browser.displayCache({ cacheBytes: 1.25 * 1024 ** 3, logBytes: 0.25 * 1024 ** 3 })
+  assert.equal(field('cache-usage').textContent, '（当前占用 1.25 GB）')
+  assert.equal(field('cache-files-size').textContent, '1.00 GB')
+  assert.equal(field('cache-logs-size').textContent, '0.25 GB')
+  field('view-cache').click()
+  assert.equal(dialog.open, true)
+  assert.equal(field('cache-confirmation').hidden, true)
+  await field('open-cache').click()
+  field('clear-cache').click()
+  assert.equal(field('cache-confirmation').hidden, false)
+  field('cancel-cache').click()
+  await field('confirm-cache').click()
+  assert.deepEqual(calls, [['/api/cache/open', undefined]])
+  field('clear-cache').click()
+  await field('confirm-cache').click()
+  assert.deepEqual(calls.slice(1), [['/api/cache/clear', true], 'reset'])
+  assert.equal(field('cache-usage').textContent, '（当前占用 0 GB）')
+  assert.match(field('cache-message').textContent, /已清空/)
+  field('clear-cache').click()
+  browser.post = async () => { throw new Error('缓存正在使用中') }
+  await field('confirm-cache').click()
+  assert.match(field('cache-message').textContent, /缓存正在使用中/)
+  assert.equal(field('cache-message').dataset.error, 'true')
+})
+
+test('任务卡明确提示异常时段，保留原任务的重新抓取入口', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const job = {
+    id: 'task', config: browser.taskConfig(), phase: 'html', status: 'needs_rescan',
+    targets: [{ uid: '123', stage: 'complete', pendingRanges: 3 }], artifacts: [],
+  }
+  const card = browser.jobItem(job)
+  assert.equal(browser.jobStatus(job), '部分时段抓取异常')
+  assert.ok(card.children.at(-1).children.some(button => button.textContent === '重新抓取异常时段'))
+})
+
 test('任务卡仍能显示旧版断点续传和清空重抓任务', async () => {
   const { browser } = await loadForm()
   enableMarkup(browser)

@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS backup_range (
   end_date TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'pending',
   next_page INTEGER NOT NULL DEFAULT 1,
+  initial_expected INTEGER,
   expected INTEGER,
   observed INTEGER NOT NULL DEFAULT 0,
   issue TEXT NOT NULL DEFAULT '',
@@ -165,7 +166,7 @@ SELECT r.account_uid, CASE WHEN json_valid(u.raw_json) THEN json_extract(u.raw_j
        CASE WHEN c.failure <> '' THEN '抓取失败' WHEN c.reused = 1 THEN '沿用历史结果'
          WHEN r.state = 'verified' THEN '已完成' WHEN r.state = 'limited' THEN '已完成，有差额'
          WHEN r.state = 'merged' THEN '分段汇总' WHEN r.state = 'split' THEN '分段抓取中'
-         WHEN r.state = 'mismatch' THEN '待核对' WHEN r.next_page > 1 THEN '尚未读完'
+         WHEN r.state = 'mismatch' THEN '抓取异常' WHEN r.next_page > 1 THEN '尚未读完'
          ELSE '待抓取' END AS status,
        r.expected, r.observed,
        datetime(c.checked_at / 1000, 'unixepoch', '+8 hours') AS checked_at_beijing,
