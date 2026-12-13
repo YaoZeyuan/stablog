@@ -46,6 +46,7 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP、Markdown 和 PDF，沿用
   const origin = 'http://127.0.0.1:6135'
   const status = { state: 'running', url: origin + '/#' + 'a'.repeat(64) }
   const host = 'http://localhost:3000'
+  const jsonFilename = '档案甲-42-从2026-11-03_08-30-00到2026-12-01_10-20-00-共36条-v1.0.0-稳部落数据导出记录.json'
   const saves = [], replies = [], reads = []
   const source = { postMessage(reply, target) { replies.push([{ ...reply }, target]) } }
   let client, render, mount, listener
@@ -54,6 +55,9 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP、Markdown 和 PDF，沿用
     navigator: { userActivation: { isActive: true } },
     async fetch(url, options) {
       reads.push([url.href, options.credentials])
+      if (url.pathname === '/stablog/archives/42/export' && !url.search) {
+        return new Response('file', { headers: { 'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(jsonFilename) } })
+      }
       return new Response('file')
     },
     window: {
@@ -115,7 +119,7 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP、Markdown 和 PDF，沿用
   await send({ ...md, requestId: 'md-fallback', filename: '纯文本.zip' })
   await send({ type: 'stablog:save', requestId: 'pdf', jobId: 'job', id: '42-1-pdf', filename: '第 1 卷.pdf' })
   fileActions.canSaveAs = false
-  await send({ type: 'stablog:save-json', requestId: 'json-2', uid: '42', filename: '全部.json' })
+  await send({ type: 'stablog:save-json', requestId: 'json-2', uid: '42' })
   await send({ type: 'stablog:save', requestId: 'zip', jobId: 'job', id: 'book', filename: '备份.zip' })
   await send({ ...md, requestId: 'md-2', filename: '长'.repeat(216) + '.md' })
   await send({ type: 'stablog:save', requestId: 'pdf-2', jobId: 'job', id: '42-2-pdf', filename: '长'.repeat(216) + '.pdf' })
@@ -125,7 +129,7 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP、Markdown 和 PDF，沿用
     [host + '/stablog/artifacts/job/42-1-md', md.filename, 'saveAs', 'file'],
     [host + '/stablog/artifacts/job/42-1-md', '稳部落电子书.md', 'saveAs', 'file'],
     [host + '/stablog/artifacts/job/42-1-pdf', '第 1 卷.pdf', 'saveAs', 'file'],
-    [path, '全部.json', 'download', 'file'],
+    [path, jsonFilename, 'download', 'file'],
     [host + '/stablog/artifacts/job/book', '备份.zip', 'download', 'file'],
     [host + '/stablog/artifacts/job/42-1-md', '长'.repeat(197) + '.md', 'download', 'file'],
     [host + '/stablog/artifacts/job/42-2-pdf', '长'.repeat(196) + '.pdf', 'download', 'file'],

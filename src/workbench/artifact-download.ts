@@ -24,9 +24,10 @@ async function fileInfo(directory: string, artifact: Artifact) {
   return { path, size: info.size }
 }
 
-function headers(filename: string) {
+export function downloadHeaders(filename: string) {
   return {
     'Content-Type': filename.endsWith('.pdf') ? 'application/pdf'
+      : filename.endsWith('.json') ? 'application/json; charset=utf-8'
       : filename.endsWith('.md') ? 'text/markdown; charset=utf-8' : 'application/zip',
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, char => '%' + char.charCodeAt(0).toString(16))}`,
     'Cache-Control': 'no-store',
@@ -36,7 +37,7 @@ function headers(filename: string) {
 
 export async function sendArtifact(response: ServerResponse, root: string, jobId: string, artifact: Artifact) {
   const file = await fileInfo(join(await realpath(root), jobId), artifact)
-  response.writeHead(200, { ...headers(artifact.filename), 'Content-Length': file.size })
+  response.writeHead(200, { ...downloadHeaders(artifact.filename), 'Content-Length': file.size })
   await pipeline(createReadStream(file.path), response)
 }
 
@@ -75,7 +76,7 @@ export async function sendAllArtifacts(response: ServerResponse, root: string, j
   const controller = new AbortController()
   const cancel = () => controller.abort()
   response.once('close', cancel)
-  response.writeHead(200, headers('稳部落-全部分卷.zip'))
+  response.writeHead(200, downloadHeaders('稳部落-全部分卷.zip'))
   const writing = pipeline(archive, response)
   try {
     archive.on('warning', error => archive.destroy(error))

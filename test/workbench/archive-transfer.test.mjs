@@ -108,25 +108,54 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
     const response = await get('/' + uid + '/export' + query)
     assert.equal(response.status, 200)
     assert.match(response.headers.get('content-type'), /^application\/json\b/i)
-    assert.match(response.headers.get('content-disposition'), /^attachment;.*\.json/i)
+    const disposition = response.headers.get('content-disposition')
+    assert.match(disposition, /^attachment;/i)
+    const encoded = /;\s*filename\*=UTF-8''([^;]+)/i.exec(disposition)
+    assert.ok(encoded, '提供 UTF-8 编码的 JSON 下载名')
+    const filename = decodeURIComponent(encoded[1])
+    assert.match(filename, /\.json$/)
     const data = await response.json()
     assert.equal(data.version, '1.0.0')
     assert.deepEqual(Object.keys(data.export_data), [uid])
     const group = data.export_data[uid]
     assert.equal(String(group.info.id), uid)
     assert.equal(group.total_export_mblog_count, group.record_list.length)
-    return data
+    return { data, filename }
   }
 
   await t.test('默认导出当前账号全部记录，保留超出数字安全精度的微博 ID', async () => {
-    const all = await download(alice.id)
+    const { data: all, filename } = await download(alice.id)
+    assert.equal(filename, '档案甲-1000000001-从2024-02-28_23-59-59到2024-03-01_00-00-00-共4条-v1.0.0-稳部落数据导出记录.json')
     assert.equal(all.export_data[alice.id].total_export_mblog_count, 4)
-    const second = await download(bob.id)
+    const { data: second } = await download(bob.id)
     assert.deepEqual(second.export_data[bob.id].record_list.map(post => post.idstr).sort(), otherPosts.map(post => post.idstr))
   })
 
+  await t.test('文件名使用实际首末发布时间并转义特殊昵称，正文保留所选日期和原昵称', async () => {
+    const user = { id: '1000000003', screen_name: '甲/乙:丙?"\r\n' }
+    const item = { ...first, id: '650002', user, created_timestamp_at: start + 12 * 3600 + 34 * 60 + 56 }
+    assert.equal((await upload(archive({ [user.id]: account(user, [item]) }))).status, 200)
+    const { data, filename } = await download(user.id, '?from=2024-01-01&to=2024-12-31')
+    assert.equal(filename, '甲／乙：丙？〃-1000000003-从2024-02-29_12-34-56到2024-02-29_12-34-56-共1条-v1.0.0-稳部落数据导出记录.json')
+    const group = data.export_data[user.id]
+    assert.equal(group.info.screen_name, user.screen_name)
+    assert.equal(group.start_at_str, '2024-01-01 00:00:00')
+    assert.equal(group.end_at_str, '2024-12-31 23:59:59')
+  })
+
+  await t.test('超长昵称只截短昵称，仍保留完整的 UID、时间、条数、版本及扩展名', async () => {
+    const user = { id: '1000000004', screen_name: '🌙夜色'.repeat(80) }
+    const item = { ...first, id: '650003', user }
+    assert.equal((await upload(archive({ [user.id]: account(user, [item]) }))).status, 200)
+    const { filename } = await download(user.id)
+    assert.ok(filename.startsWith('🌙夜色'))
+    assert.ok(Buffer.byteLength(filename) <= 255 && filename.length <= 200)
+    assert.ok(filename.endsWith('-1000000004-从2024-02-29_00-00-00到2024-02-29_00-00-00-共1条-v1.0.0-稳部落数据导出记录.json'))
+  })
+
   await t.test('按北京时间包含起止日，日期可单独指定，导出内容可再次导入', async () => {
-    const data = await download(alice.id, '?from=2024-02-29&to=2024-02-29')
+    const { data, filename } = await download(alice.id, '?from=2024-02-29&to=2024-02-29')
+    assert.equal(filename, '档案甲-1000000001-从2024-02-29_00-00-00到2024-02-29_23-59-59-共2条-v1.0.0-稳部落数据导出记录.json')
     const group = data.export_data[alice.id]
     assert.equal(group.info.screen_name, alice.screen_name)
     assert.equal(group.start_at, start)
@@ -145,8 +174,12 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
     await checkImport(JSON.stringify(data), 1, 1, 1)
     const restored = await (await get('/' + alice.id)).json()
     assert.equal(restored.posts.find(post => post.id === first.id)?.text, first.text)
-    for (const [query, expected] of [['?from=2024-03-01', after], ['?to=2024-02-28', before]]) {
-      const part = await download(alice.id, query)
+    for (const [query, expected, time] of [
+      ['?from=2024-03-01', after, '2024-03-01_00-00-00'],
+      ['?to=2024-02-28', before, '2024-02-28_23-59-59'],
+    ]) {
+      const { data: part, filename } = await download(alice.id, query)
+      assert.equal(filename, `档案甲-1000000001-从${time}到${time}-共1条-v1.0.0-稳部落数据导出记录.json`)
       assert.deepEqual(part.export_data[alice.id].record_list.map(post => post.id), [expected.id])
     }
     assert.equal((await get('/' + alice.id + '/export?from=2024-03-02')).status, 404)
@@ -172,7 +205,7 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
     }
     const body = archive({ [alice.id]: account(alice, [item, item]) })
     await checkImport(body, 1, 1, 1)
-    const data = await download(alice.id)
+    const { data } = await download(alice.id)
     const post = data.export_data[alice.id].record_list.find(record => record.id === item.id)
     assert.equal(post.article.content, item.article.content)
     assert.equal(post.retweeted_status.user.id, bob.id)

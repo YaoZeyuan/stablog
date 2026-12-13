@@ -210,17 +210,30 @@ type Loader = {
                 const json = request.type === 'stablog:save-json'
                 const format = /^\d+-\d+-(pdf|md)$/.exec(request.id)?.[1]
                 const extension = json ? '.json' : format ? '.' + format : '.zip'
-                const name = typeof request.filename === 'string' ? request.filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') : ''
-                const stem = name.toLowerCase().endsWith(extension) ? name.slice(0, -extension.length) : ''
-                const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension
+                const transfer = new AbortController()
                 let result
                 try {
+                  // JSON 的时间范围和条数由导出快照决定。保存对话框和文件内容共用同一次响应。
+                  const archive = json ? await fetch(download, {
+                    signal: AbortSignal.any([transfer.signal, abort.signal]), credentials: 'same-origin',
+                  }) : undefined
+                  if (archive && !archive.ok) throw new Error('无法读取导出文件')
+                  const encoded = archive?.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+                  const suggested = encoded ? decodeURIComponent(encoded) : request.filename
+                  const name = typeof suggested === 'string' ? suggested.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') : ''
+                  const stem = name.toLowerCase().endsWith(extension) ? name.slice(0, -extension.length) : ''
+                  const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension
                   const streamed = !json && (request.id === 'all' || format === 'pdf') && event.isTrusted && context.fileActions.canSaveAs
                     ? await saveStream(download, filename, abort.signal) : undefined
                   result = streamed ?? await context.fileActions.save({
                     url: download.href,
                     name: filename,
                     async read(signal) {
+                      if (archive) {
+                        signal.throwIfAborted()
+                        signal.addEventListener('abort', () => transfer.abort(), { once: true, signal: transfer.signal })
+                        return archive.blob()
+                      }
                       const response = await fetch(download, { signal: AbortSignal.any([signal, abort.signal]), credentials: 'same-origin' })
                       if (!response.ok) throw new Error('无法读取导出文件')
                       return response.blob()
@@ -228,6 +241,9 @@ type Loader = {
                   }, context.fileActions.canSaveAs ? 'saveAs' : 'download')
                 } catch {
                   result = { status: 'error', message: '保存失败，可以重试' }
+                } finally {
+                  // 用户取消另存为时，及时释放服务端持有的临时档案。
+                  transfer.abort()
                 }
                 if (!abort.signal.aborted) {
                   frame.current?.contentWindow?.postMessage({ ...result, type: 'stablog:save-result', requestId: request.requestId }, origin)

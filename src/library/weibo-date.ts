@@ -15,6 +15,10 @@ export function weiboTime(unixSeconds: number) {
   return dayjs.utc(unixSeconds * 1000).add(beijingOffsetHours, 'hour').format('HH:mm')
 }
 
+export function weiboFileTime(unixSeconds: number) {
+  return dayjs.utc(unixSeconds * 1000).add(beijingOffsetHours, 'hour').format('YYYY-MM-DD_HH-mm-ss')
+}
+
 export function weiboDayStart(date: string) {
   return dayjs.utc(date).subtract(beijingOffsetHours, 'hour').unix()
 }

@@ -992,8 +992,24 @@ test('空档案可直接导入 JSON，自动打开导入账号，按日期保存
   assert.equal(dialog.open, false)
   assert.deepEqual(saves, [{
     type: 'stablog:save-json', uid: '456', from: '2024-02-29', to: '2024-02-29',
-    filename: '稳部落-456-2024-02-29至2024-02-29.json',
   }])
+})
+
+test('浏览器直接下载 JSON 使用本次导出响应中的完整文件名，只读取一次档案', async () => {
+  const { browser } = await loadForm()
+  const filename = '档案甲-456-从2024-02-29_00-00-00到2024-03-01_00-00-00-共5条-v1.0.0-稳部落数据导出记录.json'
+  const requests = [], saved = []
+  browser.window.parent = browser.window
+  browser.window.setTimeout = callback => callback()
+  browser.document.body = { append() {} }
+  browser.document.createElement = () => ({ click() { saved.push(this.download) }, remove() {} })
+  browser.fetch = async path => {
+    requests.push(path)
+    return Response.json({}, { headers: { 'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(filename) } })
+  }
+  await browser.saveArchive({ type: 'stablog:save-json', uid: '456', from: '', to: '' })
+  assert.deepEqual(requests, ['/api/archives/456/export?from=&to='])
+  assert.deepEqual(saved, [filename])
 })
 
 test('archive anchors require a real user gesture and open safely outside the preview', async () => {

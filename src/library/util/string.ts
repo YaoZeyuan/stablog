@@ -5,10 +5,14 @@ class StringUtil {
         const count = total === undefined ? '' : `(共${pad(total)}卷)`
         const label = format === 'html' ? 'HTML-' : format === 'md' ? '纯文本-' : ''
         const suffix = `(${uid})-微博整理-${label}第${pad(number)}卷${count}-${posts}条-(${first}~${last})`
-        // 为扩展名保留空间，过长的昵称也不能挤掉 UID、卷号或日期。
+        return this.authorFilename(name, suffix, 4)
+    }
+
+    // 文件系统限制 UTF-8 字节数，DSH 限制字符数。只截短昵称，保留完整的档案信息。
+    static authorFilename(name: string, suffix: string, reserved = 0) {
         let author = ''
-        for (const char of this.encodeFilename(name).replace(/[\x00-\x1f]/g, '')) {
-            if (Buffer.byteLength(author + char + suffix) > 251 || author.length + char.length + suffix.length > 196) break
+        for (const char of this.encodeFilename(name).replace(/[\x00-\x1f\ud800-\udfff]/gu, '')) {
+            if (Buffer.byteLength(author + char + suffix) + reserved > 255 || author.length + char.length + suffix.length + reserved > 200) break
             author += char
         }
         return author + suffix

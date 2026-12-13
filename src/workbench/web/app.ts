@@ -1859,12 +1859,10 @@ async function exportArchiveFile() {
     exportError.hidden = false
     return
   }
-  const range = from || to ? `-${from || '最早'}至${to || '最新'}` : ''
-  const filename = `稳部落-${uid}${range}.json`
   saveJson.disabled = true
   saveJson.textContent = '正在保存…'
   try {
-    await saveArchive({ type: 'stablog:save-json', uid, from, to, filename })
+    await saveArchive({ type: 'stablog:save-json', uid, from, to })
     exportDialog.close()
   } catch (error) {
     exportError.textContent = error instanceof Error ? error.message : '保存失败，请重试。'
@@ -1876,7 +1874,7 @@ async function exportArchiveFile() {
 }
 
 type SaveRequest = (Artifact & { type: 'stablog:save'; jobId: string })
-  | { type: 'stablog:save-json'; uid: string; from: string; to: string; filename: string }
+  | { type: 'stablog:save-json'; uid: string; from: string; to: string }
 type SaveResult = { status: string; message?: string }
 const expandedDownloads = new Set<string>()
 const savingFiles = new Map<string, HTMLButtonElement>()
@@ -1996,11 +1994,15 @@ async function saveArchive(request: SaveRequest) {
       return
     }
   }
-  const file = await (await route(target)).blob()
+  const response = await route(target)
+  const encoded = response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  const filename = request.type === 'stablog:save' ? request.filename
+    : encoded ? decodeURIComponent(encoded) : `稳部落-${request.uid}.json`
+  const file = await response.blob()
   const url = URL.createObjectURL(file)
   const anchor = node('a')
   anchor.href = url
-  anchor.download = request.filename
+  anchor.download = filename
   document.body.append(anchor)
   anchor.click()
   anchor.remove()

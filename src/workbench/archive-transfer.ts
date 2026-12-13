@@ -1,12 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createRequire } from 'node:module'
 import { pipeline } from 'node:stream/promises'
 import { JSONParser, TokenizerError, TokenParserError } from '@streamparser/json'
 import BetterSqlite from 'better-sqlite3'
 import { z } from 'zod'
 import { archiveRow } from '../command/fetch/customer.js'
-import { weiboDay, weiboDayStart } from '../library/weibo-date.js'
+import { weiboDay, weiboDayStart, weiboFileTime } from '../library/weibo-date.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
+import { downloadHeaders } from './artifact-download.js'
 
+const { default: StringUtil } = createRequire(import.meta.url)('../library/util/string.js') as typeof import('../library/util/string.js')
 const version = '1.0.0'
 const idPattern = /^\d{1,25}$/
 
@@ -169,8 +172,9 @@ export async function exportArchive(filename: string, uid: string, params: URLSe
     if (!total) throw new TransferError('所选日期范围内没有微博', 404)
     const start = from || weiboDay(first)
     const end = to || weiboDay(last)
+    const author = JSON.parse(profile.raw_json)
     const info = {
-      info: JSON.parse(profile.raw_json),
+      info: author,
       start_at: weiboDayStart(start), end_at: weiboDayStart(end) + 86399,
       start_at_str: start + ' 00:00:00', end_at_str: end + ' 23:59:59',
       total_export_mblog_count: total,
@@ -184,12 +188,11 @@ export async function exportArchive(filename: string, uid: string, params: URLSe
       }
       yield '\n]}}}\n'
     }
-    response.writeHead(200, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Disposition': `attachment; filename="stablog-${uid}-${start}-${end}.json"`,
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    })
+    // 旧版文件名取实际首末微博的发布时间，JSON 内仍保留用户选择的起止日期。
+    const name = typeof author?.screen_name === 'string' ? author.screen_name.trim() : ''
+    const range = `从${weiboFileTime(first)}到${weiboFileTime(last)}`
+    const suffix = `-${uid}-${range}-共${total}条-v${version}-稳部落数据导出记录.json`
+    response.writeHead(200, downloadHeaders(StringUtil.authorFilename(name || '稳部落', suffix)))
     await pipeline(parts(), response)
   } finally {
     db.close()
