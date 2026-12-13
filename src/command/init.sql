@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS archive_search (
 CREATE INDEX IF NOT EXISTS archived_quote ON total_mblog(json_extract(raw_json, '$.retweeted_status.id'))
   WHERE is_retweet = 1 AND json_extract(raw_json, '$.retweeted_status.longTextLoaded') = 1;
 
+-- is_article covers only the outer post. Include possible article sources at any repost depth.
+CREATE INDEX IF NOT EXISTS archived_article_posts ON total_mblog(account_uid, id)
+  WHERE instr(raw_json, '"article"') > 0;
+
 CREATE TABLE IF NOT EXISTS pending_detail (
   account_uid TEXT NOT NULL,
   post_id TEXT PRIMARY KEY REFERENCES total_mblog(id) ON DELETE CASCADE

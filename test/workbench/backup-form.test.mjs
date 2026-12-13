@@ -13,6 +13,7 @@ async function loadForm() {
   const start = field('fetch-start')
   const end = field('fetch-end')
   start.min = '2009-09-01'
+  field('fetch-rebuild').checked = false
   const presets = ['all', 'week', 'month', 'year'].map(range => Object.assign(field('preset-' + range), {
     dataset: { range }, setAttribute(name, value) { this[name] = value },
   }))
@@ -427,59 +428,59 @@ test('浏览器检测失败可显式切换为仅导出 HTML，过期结果不会
   assert.equal(opens, 3)
 })
 
-test('重新抓取和断点续传互斥，展示执行说明，锁定全部日期，退出后还原之前选择', async () => {
+test('默认在所选日期内自动续抓，只有清空重抓锁定全部日期，退出后还原之前选择', async () => {
   const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
-  assert.doesNotMatch(markup, /逐日核对|只补抓已记录的失败项|自定义导出设置/)
-  const modes = markup.match(/<div class="fetch-modes">([^]*?)<\/div>/)[1]
-  assert.match(modes, /id="fetch-resume"[^]*?断点续传[^]*?id="fetch-rebuild"[^]*?清空缓存，重新抓取/)
-  assert.match(markup, /清空缓存，重新抓取[^]*?永久删除[^]*?图片缓存/)
-  assert.match(markup, /断点续传[^]*?尚未覆盖[^]*?长文和文章[^]*?上一个月 1 日[^]*?重叠日期只查一次/)
+  assert.doesNotMatch(markup, /逐日核对|只补抓已记录的失败项|自定义导出设置|fetch-resume|resume-hint|断点续传/)
+  assert.match(markup, /id="fetch-rebuild"[^]*?清空缓存，重新抓取[^]*?永久删除[^]*?图片缓存/)
   const { browser, start, end, field } = await loadForm()
   browser.updateDateRange('week')
   const standard = browser.taskConfig()
   assert.equal('fetchMode' in standard, false)
   assert.equal(standard.verifyDaily, false)
+  const hint = field('fetch-hint').textContent
+  assert.match(hint, /所选日期[^]*?本地记录[^]*?自动续抓[^]*?往前一个月/)
+  changeBackupOption(field, 'fetch-rebuild', true)
+  assert.equal(field('rebuild-hint').hidden, false)
+  assert.ok(start.disabled && end.disabled && field('preset-week').disabled)
+  assert.equal(field('preset-all')['aria-pressed'], 'true')
+  assert.equal(start.value, '2009-09-01')
+  assert.equal(end.value, '2024-03-01')
+  const config = browser.taskConfig()
+  assert.equal(config.fetchMode, 'rebuild')
+  assert.equal(config.fetchStartDate, start.value)
+  assert.equal(config.fetchEndDate, end.value)
+  assert.equal(config.verifyDaily || config.onlyRetry || config.isSkipFetch, false)
+  assert.equal(config.outputStartAtMs, standard.outputStartAtMs)
+  assert.equal(config.outputEndAtMs, standard.outputEndAtMs)
+  assert.equal('rebuildConfirmed' in config, false)
+  changeBackupOption(field, 'fetch-rebuild', false)
+  assert.equal(field('rebuild-hint').hidden, true)
+  assert.equal(field('fetch-hint').textContent, hint)
+  assert.equal(start.disabled || end.disabled || field('preset-week').disabled, false)
+  assert.deepEqual(browser.taskConfig(), standard)
+  changeBackupOption(field, 'fetch-rebuild', true)
+  changeBackupOption(field, 'offline', true)
+  assert.equal(field('fetch-settings').disabled, true)
+  assert.equal(field('fetch-rebuild').checked, false)
+  assert.equal(browser.taskConfig().fetchMode, undefined)
+  changeBackupOption(field, 'offline', false)
+  assert.deepEqual(browser.taskConfig(), standard)
+})
+
+test('任务卡仍能显示旧版断点续传和清空重抓任务', async () => {
+  const { browser } = await loadForm()
   enableMarkup(browser)
-  for (const [mode, label] of [['rebuild', '清空缓存，重新抓取'], ['resume', '断点续传'], ['rebuild', '清空缓存，重新抓取']]) {
-    changeBackupOption(field, 'fetch-' + mode, true)
-    const other = mode === 'rebuild' ? 'resume' : 'rebuild'
-    assert.equal(field('fetch-' + other).checked, false)
-    assert.equal(field(other + '-hint').hidden, true)
-    assert.equal(field(mode + '-hint').hidden, false)
-    assert.ok(start.disabled && end.disabled && field('preset-week').disabled)
-    assert.equal(field('preset-all')['aria-pressed'], 'true')
-    assert.equal(start.value, '2009-09-01')
-    assert.equal(end.value, '2024-03-01')
-    const config = browser.taskConfig()
-    assert.equal(config.fetchMode, mode)
-    assert.equal(config.fetchStartDate, start.value)
-    assert.equal(config.fetchEndDate, end.value)
-    assert.equal(config.verifyDaily || config.onlyRetry || config.isSkipFetch, false)
-    assert.equal(config.outputStartAtMs, standard.outputStartAtMs)
-    assert.equal(config.outputEndAtMs, standard.outputEndAtMs)
-    assert.equal('rebuildConfirmed' in config, false)
+  for (const [fetchMode, label] of [['rebuild', '清空缓存，重新抓取'], ['resume', '断点续传']]) {
     const card = browser.jobItem({
-      id: 'task', config, phase: 'fetch', status: 'queued', targets: [{ uid: '123', stage: 'pending' }], artifacts: [],
+      id: 'task', config: { ...browser.taskConfig(), fetchMode }, phase: 'fetch', status: 'queued',
+      targets: [{ uid: '123', stage: 'pending' }], artifacts: [],
     })
     assert.ok(card.children[0].children[1].children[1].textContent.startsWith(label))
     assert.ok(card.children.at(-1).children.some(button => button.textContent === '任务明细'))
   }
-  changeBackupOption(field, 'fetch-rebuild', false)
-  assert.equal(start.disabled || end.disabled || field('preset-week').disabled, false)
-  assert.equal(start.value, standard.fetchStartDate)
-  assert.equal(end.value, standard.fetchEndDate)
-  for (const mode of ['rebuild', 'resume']) {
-    changeBackupOption(field, 'fetch-' + mode, true)
-    changeBackupOption(field, 'offline', true)
-    assert.equal(field('fetch-settings').disabled, true)
-    assert.equal(field('fetch-' + mode).checked, false)
-    assert.equal(browser.taskConfig().fetchMode, undefined)
-    changeBackupOption(field, 'offline', false)
-    assert.equal(browser.taskConfig().fetchMode, undefined)
-  }
 })
 
-test('清库确认只对本次所列目标生效，取消和 Esc 不提交，断点续传无需确认', async () => {
+test('清库确认只对本次所列目标生效，取消和 Esc 不提交，普通抓取无需确认', async () => {
   const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
   assert.match(markup, /<dialog id="rebuild-dialog"[^]*?旧任务和下载入口[^]*?导入[^]*?不可见[^]*?图片缓存、导出文件和日志[^]*?value="cancel"[^>]*autofocus[^]*?value="confirm"/)
   const { browser, field } = await loadForm()
@@ -510,10 +511,9 @@ test('清库确认只对本次所列目标生效，取消和 Esc 不提交，断
   assert.equal(calls[0][0], '/api/jobs')
   assert.equal(calls[0][1].fetchMode, 'rebuild')
   assert.equal(calls[0][1].rebuildConfirmed, true)
-  changeBackupOption(field, 'fetch-resume', true)
   await browser.createBackup(browser.taskConfig())
   assert.equal(opens, 3)
-  assert.equal(calls[1][1].fetchMode, 'resume')
+  assert.equal('fetchMode' in calls[1][1], false)
   assert.equal('rebuildConfirmed' in calls[1][1], false)
 })
 

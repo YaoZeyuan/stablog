@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import fetchModule from '../../dist/command/fetch/customer.js'
 import databaseModule from '../../dist/library/knex.js'
 import { createJobs } from '../../dist/workbench/jobs.js'
 import { PdfBrowserError } from '../../dist/workbench/system-browser.js'
@@ -93,11 +94,11 @@ async function fixture(t) {
     await rmdir(dir)
   })
   return {
-    async open() {
+    async open(onEvent) {
       await close()
       db = createDatabase(path)
       jobs = await createJobs({
-        knex: db, schemaSql, requestIntervalMs: 0,
+        knex: db, schemaSql, requestIntervalMs: 0, onEvent,
         auth: { status: () => identity, check: async () => identity, requireLogin: () => { identity = { state: 'login_required' } } },
         createFetcher: () => ({
           fetchWorkbenchUser: async uid => ({ user: { account_uid: uid, raw_json: '{}' } }),
@@ -574,6 +575,74 @@ test('跨任务复用转发中已补全的原文，摘要变更后重新读取',
   assert.deepEqual(calls, ['1234', '1234'])
   const rows = await f.db()('total_mblog').orderBy('id').pluck('raw_json')
   assert.deepEqual(rows.map(json => JSON.parse(json).retweeted_status.text), ['第一版全文', '第一版全文', '第二版全文'])
+})
+
+test('同一博主的转发、原微博和重启后的新任务按文章 ID 共用正文，保留各自的微博内容', async t => {
+  const f = await fixture(t)
+  const id = '2309404736166309265587'
+  const page = { type: 'article', object_id: '1022:' + id }
+  const article = { object_id: '1022:' + id, title: '北京真大', content: '<p>完整正文</p>' }
+  const calls = []
+  const reused = []
+  const fetcher = new fetchModule.default(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json({ code: '100000', data: article })
+  })
+  f.details((p, options) => fetcher.fetchDetail('123', p, options))
+  let jobs = await f.open((_jobId, event) => {
+    if (event.event === 'article_reused') reused.push([event.postId, event.detailPostId, event.resourceId])
+  })
+  f.pages(() => response([
+    { ...post('11'), text: '转发评论', retweeted_status: { ...post('33'), page_info: page } },
+    { ...post('22'), text: '分享', page_info: { type: 'article', page_url: 'https://weibo.com/ttarticle/p/show?id=' + id } },
+  ]))
+  const job = await jobs.create(config)
+  const done = await state(jobs, 'complete', job.id)
+  assert.deepEqual(done.targets[0].article, { total: 2, completed: 2, failed: 0 })
+  assert.deepEqual(reused, [['22', '22', id]])
+  jobs = await f.open()
+  f.pages(() => response([{ ...post('33'), text: '原博', page_info: page }]))
+  const next = await jobs.create({ ...config, verifyDaily: true })
+  assert.equal((await state(jobs, 'complete', next.id)).pendingErrors, 0)
+  assert.deepEqual(calls, [id])
+  const rows = (await f.db()('total_mblog').orderBy('id').pluck('raw_json')).map(json => JSON.parse(json))
+  assert.deepEqual(rows.map(p => p.text), ['转发评论', '分享', '原博'])
+  assert.equal(rows[0].article, undefined)
+  assert.deepEqual(rows.map(p => p.article ?? p.retweeted_status.article), [article, article, article])
+})
+
+test('文章缓存识别旧版链接，隔离不同博主，跳过空正文、无权限和删除记录', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const id = '1001603870474080811584'
+  const link = { type: 'article', page_url: 'https://weibo.com/p/' + id }
+  const other = { type: 'article', object_id: '1022:2309404080000000000001' }
+  const article = { title: '同标题', content: '旧版正文' }
+  for (const [uid, entry] of [
+    ['123', { ...post('01'), page_info: link, article }],
+    ['456', { ...post('02'), page_info: other, article }],
+    ['123', { ...post('03'), page_info: other, article: { ...article, content: '  ' } }],
+    ['123', { ...post('04'), page_info: other, articleUnavailable: true }],
+    ['123', { ...post('05'), page_info: other, articleDeleted: true }],
+  ]) {
+    const { complete, ...data } = fetchModule.archiveRow(uid, entry)
+    await f.db()('total_mblog').insert(data)
+  }
+  const calls = []
+  const fetcher = new fetchModule.default(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json({ code: '100000', data: { title: '同标题', content: '另一篇正文' } })
+  })
+  f.details((p, options) => fetcher.fetchDetail('123', p, options))
+  f.pages(() => response([{
+    ...post('11'), page_info: other, retweeted_status: { ...post('12'), page_info: link },
+  }]))
+  const job = await jobs.create(config)
+  assert.equal((await state(jobs, 'complete', job.id)).pendingErrors, 0)
+  assert.deepEqual(calls, ['2309404080000000000001'])
+  const saved = JSON.parse((await f.db()('total_mblog').where('id', '11').first()).raw_json)
+  assert.deepEqual(saved.retweeted_status.article, article)
+  assert.equal(saved.article.content, '另一篇正文')
 })
 
 test('写入详情补抓记录失败时同时回滚微博和断点', async t => {

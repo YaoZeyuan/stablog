@@ -76,28 +76,13 @@
                 <label class="field"><span>结束日期</span><input type="date" id="fetch-end" name="fetchEndDate" required></label>
               </div>
               <p id="fetch-hint" class="date-hint"></p>
-              <div class="fetch-modes">
-                <label class="check">
-                  <input type="checkbox" name="fetchMode" value="resume" id="fetch-resume" autocomplete="off" aria-controls="resume-hint" aria-describedby="resume-hint">
-                  <span>断点续传</span>
-                </label>
-                <label class="check">
-                  <input type="checkbox" name="fetchMode" value="rebuild" id="fetch-rebuild" autocomplete="off" aria-controls="rebuild-hint" aria-describedby="rebuild-hint">
-                  <span>清空缓存，重新抓取</span>
-                </label>
-              </div>
-              <div id="rebuild-hint" class="fetch-hint" hidden>
+              <label class="check">
+                <input type="checkbox" name="fetchMode" value="rebuild" id="fetch-rebuild" autocomplete="off" aria-controls="rebuild-hint" aria-describedby="rebuild-hint">
+                <span>清空缓存，重新抓取</span>
+              </label>
+              <div id="rebuild-hint" hidden>
                 <strong>将永久删除所填账号的本地档案和抓取记录。</strong>
                 核对登录和账号后，移除旧任务和下载入口，再从 2009 年 9 月 1 日抓到今天。磁盘上的图片缓存、导出文件和日志会保留。建议先导出 JSON 备份。
-              </div>
-              <div id="resume-hint" class="fetch-hint" hidden>
-                <strong>保留本地档案，按账号合并补抓范围。</strong>
-                <ol>
-                  <li>查找全部日期中尚未覆盖或抓取失败的时段，补抓微博列表。</li>
-                  <li>接着抓取未完成的内容，补齐失败或中断的长文和文章。</li>
-                  <li>从上次实际查询的上一个月 1 日起，重查到今天并补全详情。例如上次在 2025 年 10 月查询，就从 2025 年 9 月 1 日重查。</li>
-                </ol>
-                重叠日期只查一次，旧任务保持原状。
               </div>
             </fieldset>
           </div>

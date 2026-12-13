@@ -33,6 +33,12 @@ function summary(row) {
   return row.children[0].children.map(item => item.textContent).join(' ')
 }
 
+test('复用文章时普通日志标明文章与来源微博', () => {
+  const list = container()
+  renderLogEvents(list, events({ time, event: 'article_reused', postId: '123', resourceId: '456', sourcePostId: '789' }), false)
+  assert.match(summary(list.children[0]), /复用本地文章.*微博 123 · 文章 456 · 来自微博 789/)
+})
+
 test('文章权限提示可在普通日志中查看，不进入异常筛选', () => {
   const list = container()
   const log = events({ time, event: 'article_unavailable', postId: '123', code: '110133', message: '抱歉，你没有这篇文章的查看权限' })

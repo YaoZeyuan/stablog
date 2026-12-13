@@ -1,3 +1,4 @@
+import { defaultTreeAdapter as tree, parseFragment } from 'parse5'
 import { z } from 'zod'
 import { isSummary } from '../library/weibo-long-text.js'
 import type { TypeMblog, TypeWeiboArticleRecord, TypeWeiboUserInfo } from '../type/namespace/weibo.js'
@@ -165,6 +166,8 @@ const deletedArticle = z.object({
   data: z.strictObject({}).nullish(),
 })
 
+const timeLimitedArticle = z.strictObject({ article_version: z.int().positive() })
+const hiddenArticle = z.object({ visible_detail: z.object({ isVisible: z.literal(false) }) })
 const restrictedArticle = z.union([
   z.object({
     code: z.literal([110133, '110133']),
@@ -172,19 +175,50 @@ const restrictedArticle = z.union([
     data: z.array(z.unknown()).length(0),
   }),
   z.object({
+    code: z.literal([120001, '120001']),
+    msg: z.string().trim().regex(/^博主设置仅展示半年内的微博[。!！]?$/),
+    data: timeLimitedArticle,
+  }),
+  z.object({
     code: z.literal([120002, '120002']),
     msg: z.string().trim().regex(/^因作者设置[，,]无法查看该文章[。!！]?$/),
-    data: z.object({ visible_detail: z.object({ isVisible: z.literal(false) }) }),
+    data: hiddenArticle,
+  }),
+  z.object({
+    code: z.literal([120003, '120003']),
+    msg: z.string().trim().regex(/^抱歉[，,]因管理员设置[，,]您没有这篇文章的查看权限[。!！]?$/),
+    data: hiddenArticle,
+  }),
+  z.object({
+    code: z.literal([120005, '120005']),
+    msg: z.string().trim().regex(/^博主设置仅展示三年内的微博[。!！]?$/),
+    data: timeLimitedArticle,
   }),
 ])
 
-function articlePayload(schema: z.ZodType<TypeWeiboArticleRecord>) {
+// 旧版 articleshow 在外层返回成功，权限提示只出现在 HTML 的正文区。
+// 限定空标题和整段提示，正常文章提到错误码或标题异常时不按权限处理。
+const legacyRestrictedArticle = z.object({
+  code: z.literal([100000, '100000']),
+  data: z.object({ title: z.null(), article: z.string() }),
+}).refine(({ data }) => {
+  const blocks = parseFragment(data.article).childNodes.filter(tree.isElementNode)
+    .filter(node => node.attrs.some(attr => attr.name === 'class' && attr.value.split(/\s+/).includes('WBA_content')))
+  if (blocks.length !== 1 || blocks[0].childNodes.length !== 1) return false
+  const text = blocks[0].childNodes[0]
+  return tree.isTextNode(text) && /^因作者设置[，,]无法查看该文章\s*[(（]120002[)）]$/.test(text.value.trim())
+})
+
+function articlePayload(schema: z.ZodType<TypeWeiboArticleRecord>, legacy = false) {
   return {
     parse(body: unknown) {
       if (deletedArticle.safeParse(body).success) return { state: 'deleted' as const }
       const restricted = restrictedArticle.safeParse(body)
       if (restricted.success) {
         return { state: 'unavailable' as const, code: restricted.data.code, message: restricted.data.msg }
+      }
+      if (legacy && legacyRestrictedArticle.safeParse(body).success) {
+        return { state: 'unavailable' as const, code: '120002', message: '因作者设置，无法查看该文章' }
       }
       return { state: 'available' as const, article: schema.parse(body) }
     },
@@ -210,4 +244,4 @@ export const legacyArticleResponse = articlePayload(z.object({
   ...data,
   content: data.article,
   cover_img: { image: { url: data.config.image ?? '' } },
-})))
+})), true)

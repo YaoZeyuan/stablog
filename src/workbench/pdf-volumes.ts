@@ -126,6 +126,7 @@ export class PdfVolumes {
     this.signal?.throwIfAborted()
     const file = join(this.staging, this.account.authorUid + '-batch-' + (++this.sequence) + '.pdf')
     await writeFile(file, batch.bytes, { signal: this.signal, flag: 'wx' })
+    // 临时 PDF 已包含本卷实际选用的图片和浏览器的编码开销，不再累加原图或压缩缓存的大小。
     const estimate = batch.bytes.byteLength / batch.posts.length
     const imageFiles: BatchImageFiles = {}
     for (const [id, names] of Object.entries(batch.imageFiles ?? {})) {

@@ -190,13 +190,10 @@ legend span { float: right; color: var(--muted); font-size: 12px; font-weight: 4
 }
 .date-hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.6 }
 #fetch-hint { margin: 7px 0 0 }
-.fetch-modes { display: flex; align-items: center; justify-content: space-between; gap: 10px }
-.fetch-hint {
+#rebuild-hint {
   margin: 8px 0 0; padding: 9px 12px; border-radius: 8px;
-  color: var(--accent); background: var(--soft); font-size: 13px; line-height: 1.65;
+  color: var(--error); background: var(--error-bg); font-size: 13px; line-height: 1.65;
 }
-.fetch-hint ol { margin: 4px 0; padding-left: 1.5em }
-#rebuild-hint { color: var(--error); background: var(--error-bg) }
 #fetch-rebuild { accent-color: var(--error) }
 #fetch-settings input[type="date"]:disabled { background: var(--surface); color: var(--muted); opacity: 1 }
 fieldset .check { margin-top: 11px }

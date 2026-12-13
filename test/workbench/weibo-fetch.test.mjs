@@ -240,7 +240,10 @@ test('无权限和作者限制仅标记文章不可见，同一篇文章只请�
   const page_info = { type: 'article', page_url: 'https://card.weibo.com/article/m/show/id/' + id }
   for (const body of [
     { code: '110133', msg: '抱歉，你没有这篇文章的查看权限', data: [] },
+    { code: 120001, msg: '博主设置仅展示半年内的微博', data: { article_version: 2 } },
     { code: 120002, msg: '因作者设置，无法查看该文章', data: { article_version: 2, visible_detail: { isVisible: false, visibleType: 13 } } },
+    { code: 120003, msg: '抱歉，因管理员设置，您没有这篇文章的查看权限', data: { article_version: 2, visible_detail: { isVisible: false, visibleType: 11 }, query: {} } },
+    { code: '120005', msg: '博主设置仅展示三年内的微博', data: { article_version: 2 } },
   ]) {
     const calls = [], events = []
     const client = new FetchCustomer(async url => {
@@ -268,6 +271,32 @@ test('无权限和作者限制仅标记文章不可见，同一篇文章只请�
   }
 })
 
+test('旧版文章返回成功但正文区只有 120002 权限提示时，保留分享且不记失败', async () => {
+  const id = '1001603853762379791477'
+  const post = () => ({ id: '1', user: { id: uid }, text: '推荐阅读', page_info: { type: 'article', object_id: '1022:' + id } })
+  const notice = '因作者设置，无法查看该文章(120002)'
+  const html = '<div class="header">作者</div><div class="WBA_content clearfix">\n\t' + notice + '</div><div class="link"></div>'
+  const body = { code: '100000', msg: 'ok', data: { title: null, article: html, config: {} } }
+  const events = []
+  const run = () => new fetchModule.default(async () => Response.json(body)).fetchDetail(uid, post(), {
+    ...options, onEvent: event => events.push(event),
+  })
+  const row = await run()
+  assert.equal(row.complete, true)
+  assert.deepEqual(JSON.parse(row.raw_json), { ...post(), articleUnavailable: true })
+  assert.deepEqual(events, [{ event: 'article_unavailable', uid, postId: '1', detailPostId: '1',
+    resourceId: id, code: '120002', message: '因作者设置，无法查看该文章' }])
+  for (const article of [html.replace('WBA_content', 'footer'), html.replace(notice, '引用' + notice),
+    html.replace('120002', '120003'), '<div>正常正文</div>']) {
+    body.data.article = article
+    assert.equal((await run()).complete, false)
+    assert.equal(events.at(-1).event, 'detail_failed')
+  }
+  body.data.title = '常见错误码'
+  body.data.article = html
+  assert.equal(JSON.parse((await run()).raw_json).article.content, html)
+})
+
 test('文章权限限制不掩盖登录失效、限流、异常结构和其他文章错误', async () => {
   const post = () => ({ id: '1', user: { id: uid }, text: '分享',
     page_info: { type: 'article', object_id: '1022:2309404080000000000001' } })
@@ -279,6 +308,9 @@ test('文章权限限制不掩盖登录失效、限流、异常结构和其他�
     { code: '110133', msg: '服务暂不可用', data: [] },
     { code: '100000', msg: '抱歉，你没有这篇文章的查看权限', data: [] },
     { code: '120002', msg: '因作者设置，无法查看该文章', data: { visible_detail: { isVisible: true } } },
+    { code: 120001, msg: '服务暂不可用', data: { article_version: 2 } },
+    { code: 120003, msg: '抱歉，因管理员设置，您没有这篇文章的查看权限', data: { visible_detail: { isVisible: true } } },
+    { code: 120005, msg: '博主设置仅展示三年内的微博', data: { article_version: 2, content: '意外的正文' } },
   ]) {
     const events = []
     const client = new FetchCustomer(async url => Response.json(url.searchParams.has('cid') ?

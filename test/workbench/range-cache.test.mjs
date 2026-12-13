@@ -259,7 +259,7 @@ test('北京时间 4 月 1 日零点查询的空段，复用 2 月 29 日并从 
   assert.partialDeepStrictEqual(days[0], { date: '2024-02-29', status: 'verified', expected: 0, observed: 0 })
 })
 
-test('断点续传按同一登录人和博主最近查询的北京时间回溯到上月初，同时补历史空缺、失败和详情', async t => {
+test('兼容旧版断点续传，按同一登录人和博主最近查询的北京时间回溯到上月初，同时补历史空缺、失败和详情', async t => {
   const f = await fixture(t)
   f.page = () => list([{ ...post('1', '2018-12-20'), isLongText: true, text: '摘要' }])
   const early = await f.run(task('2009-09-01', '2018-12-30'))
@@ -304,17 +304,19 @@ async function pauseBeforeSecondPage(f, config, first) {
   return f.wait(id, 'paused')
 }
 
-test('断点续传保留原任务，接续已提交的页码、去重集合和每日统计', async t => {
+test('默认在选定日期内接续已提交的页码和每日统计，同时按时段回溯一个月', async t => {
   const f = await fixture(t)
+  const recent = await f.run(task('2022-01-03', '2022-01-05'))
+  await f.setCheckTime(recent, Date.parse('2022-02-05T12:00:00+08:00'))
   const paused = await pauseBeforeSecondPage(f, task('2022-01-01', '2022-01-02'), post('1', '2022-01-02'))
+  await f.setCheckTime(paused, Date.parse('2022-02-10T12:00:00+08:00'))
   const [source] = await f.ranges(paused)
   await f.open()
   f.calls.length = 0
   f.page = ({ page }) => page === 2 ? list([post('2', '2022-01-01')], 51) : list()
-  const next = await f.run({ ...task('2022-01-01'), fetchMode: 'resume' })
-  const original = query('2022-01-01', '2022-01-02')
-  assert.deepEqual(f.calls.filter(c => c.startAt <= original.endAt && c.endAt >= original.startAt), [
-    { ...original, page: 2 },
+  const next = await f.run(task('2022-01-01', '2022-01-05'))
+  assert.deepEqual(f.calls.toSorted((a, b) => a.startAt - b.startAt), [
+    { ...query('2022-01-01', '2022-01-02'), page: 2 }, query('2022-01-05'),
   ])
   assert.equal(next.targets[0].pagesCommitted, f.calls.length + 1)
   const range = (await f.ranges(next)).find(row => row.startDate === source.startDate)
@@ -326,7 +328,7 @@ test('断点续传保留原任务，接续已提交的页码、去重集合和�
   assert.deepEqual(await f.db('backup_seen').select('range_id', 'post_id'), [{ range_id: source.id, post_id: '1' }])
 })
 
-test('断点续传遇到失败页、缺失去重记录和被重查窗口截断的时段，从第一页重新查', async t => {
+test('默认抓取遇到失败页、缺失去重记录和被重查窗口截断的时段，从第一页重新查', async t => {
   const f = await fixture(t)
   f.page = ({ page }) => {
     if (page === 1) return list([post('1', '2022-02-02')], 51)
@@ -341,11 +343,21 @@ test('断点续传遇到失败页、缺失去重记录和被重查窗口截断�
   await f.setCheckTime(clipped, Date.parse('2025-10-20T12:00:00+08:00'))
   f.calls.length = 0
   f.page = () => list()
-  await f.run({ ...task('2022-01-01'), fetchMode: 'resume' })
+  await f.run(task('2022-01-01', '2025-09-30'))
   assert.ok(f.calls.every(c => c.page === 1))
+  assert.ok(f.calls.some(c => c.startAt <= midnight('2025-08-01') && c.endAt >= midnight('2025-09-30')))
   for (const day of ['2022-02-02', '2023-01-01', '2025-08-01', '2025-09-01', '2025-09-30']) {
     assert.equal(f.calls.filter(c => c.startAt <= midnight(day) && c.endAt >= midnight(day)).length, 1, day)
   }
+})
+
+test('选定日期截断旧页范围时，从所选日期第一页重新查', async t => {
+  const f = await fixture(t)
+  await pauseBeforeSecondPage(f, task('2022-01-01', '2022-01-03'), post('1', '2022-01-03'))
+  f.calls.length = 0
+  f.page = () => list([post('1', '2022-01-03')])
+  await f.run(task('2022-01-02', '2022-01-03'))
+  assert.deepEqual(f.calls, [query('2022-01-02', '2022-01-03')])
 })
 
 test('缓存按登录账号和目标账号隔离，逐日核对与单段补查始终访问列表', async t => {
@@ -411,7 +423,7 @@ test('续抓第二页保留首页的查询时间，翻完后沿用数量差额�
   assert.partialDeepStrictEqual(cached, { checkedAt, state: 'limited', reused: true, pages: 0, expected: 51, observed: 2 })
 })
 
-test('请求失败、核对冲突和第二页中断后，新任务不会跳过未完成的列表', { timeout: 15000 }, async t => {
+test('请求失败和核对冲突时重新查，服务中断后新任务自动接续第二页', { timeout: 15000 }, async t => {
   const f = await fixture(t)
   const config = task('2022-11-03')
   const firstPage = post('1', '2022-11-03')
@@ -439,9 +451,9 @@ test('请求失败、核对冲突和第二页中断后，新任务不会跳过�
   assert.equal(interrupted.targets[0].pagesCommitted, 1)
   assert.equal((await dailyReport(f.db, interrupted.id, '123', '2022')).days[0].status, 'pending')
   await f.open()
-  f.page = () => list([firstPage, post('2', '2022-11-03')])
+  f.page = () => list([post('2', '2022-11-03')], 51)
   const fresh = await f.run(config)
-  assert.deepEqual(f.calls.map(call => call.page), [1, 1, 1, 2, 1])
+  assert.deepEqual(f.calls.map(call => call.page), [1, 1, 1, 2, 2])
   assert.partialDeepStrictEqual(fresh.targets[0], { reusedRanges: 0, addedPosts: 1, verifiedPosts: 2 })
 })
 

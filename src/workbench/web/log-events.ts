@@ -20,6 +20,8 @@ type LogEvent = {
   loginUid?: string
   accountUid?: string
   postId?: string
+  resourceId?: string
+  sourcePostId?: string
   startDate?: string
   endDate?: string
   coveredStartDate?: string
@@ -70,6 +72,7 @@ const labels: Record<string, string> = {
   ranges_reused: '沿用历史记录', range_resumed: '接续未读列表页', account_reset: '已清空该博主的档案和旧任务',
   page_started: '抓取列表', page_committed: '列表已保存', detail_started: '获取详情',
   detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文',
+  article_reused: '复用本地文章',
   longtext_unavailable: '全文不可见，保留列表正文', article_deleted: '原文章已删除，保留微博正文',
   article_unavailable: '文章不可见，保留微博正文',
   request: '发出请求', response: '收到响应',
@@ -133,6 +136,10 @@ function summarize(entry: LogEvent) {
   const resourceId = params?.get('id') || params?.get('cid')
   if (entry.postId) description.push('微博 ' + entry.postId)
   else if (resourceId) description.push((url?.pathname.includes('/article/') ? '文章 ' : '微博 ') + resourceId)
+  if (name === 'article_reused') {
+    if (entry.resourceId) description.push('文章 ' + entry.resourceId)
+    if (entry.sourcePostId) description.push('来自微博 ' + entry.sourcePostId)
+  }
   const start = entry.startDate || entry.problem?.start_date || config?.fetchStartDate || queryDate(params?.get('starttime'))
   const end = entry.endDate || entry.problem?.end_date || config?.fetchEndDate || queryDate(params?.get('endtime'))
   if (start && !config?.isSkipFetch) description.push(end && start !== end ? start + ' 至 ' + end : start)

@@ -31,7 +31,8 @@ type Job = {
   createdAt: number
   status: string
   phase: 'fetch' | 'html'
-  config: ReturnType<typeof taskConfig> & { retryDetailOf?: string }
+  // 旧任务仍可能带有单独的断点续传模式。
+  config: Omit<ReturnType<typeof taskConfig>, 'fetchMode'> & { fetchMode?: 'rebuild' | 'resume'; retryDetailOf?: string }
   pendingErrors: number
   error?: string
   targets: Target[]
@@ -172,7 +173,6 @@ const retryPdfBrowser = element<HTMLButtonElement>('retry-pdf-browser')
 const pdfHint = element('pdf-hint')
 const defaultPdfHint = pdfHint.textContent
 const fetchRebuild = element<HTMLInputElement>('fetch-rebuild')
-const fetchResume = element<HTMLInputElement>('fetch-resume')
 const rebuildDialog = element<HTMLDialogElement>('rebuild-dialog')
 let savedDates: { start: string; end: string } | undefined
 let calendarDay: { uid: string; date: string } | undefined
@@ -386,7 +386,7 @@ function dateRange(start: string, end: string) {
 function fillDay(uid: string, date: string) {
   dailyDialog.close()
   if (view !== 'config') document.querySelector<HTMLButtonElement>('nav [data-view="config"]').click()
-  offline.checked = fetchResume.checked = fetchRebuild.checked = false
+  offline.checked = fetchRebuild.checked = false
   updateFormOptions()
   targetsField.value = uid
   calendarDay = { uid, date }
@@ -1337,25 +1337,19 @@ confirmDeleteJob.addEventListener('click', async () => {
   await refreshState(true).catch(onError)
 })
 
-function selectedFetchMode(): 'rebuild' | 'resume' | undefined {
-  if (offline.checked) return
-  if (fetchResume.checked) return 'resume'
-  if (fetchRebuild.checked) return 'rebuild'
-}
-
 // 日历只授权重新检查该博主的这一天。改动账号、日期或模式后恢复普通抓取。
 function verifyCalendarDay() {
-  return !!calendarDay && !offline.checked && !selectedFetchMode() && targetsField.value.trim() === calendarDay.uid
+  return !!calendarDay && !offline.checked && !fetchRebuild.checked && targetsField.value.trim() === calendarDay.uid
     && fetchStart.value === calendarDay.date && fetchEnd.value === calendarDay.date
 }
 
 let intervalHint = ''
 function updateQueryHint() {
   if (!verifyCalendarDay()) calendarDay = undefined
-  element('fetch-hint').textContent = selectedFetchMode()
+  element('fetch-hint').textContent = fetchRebuild.checked
     ? '已锁定全部日期。可在「高级选项」单独设置导出日期。' + intervalHint
     : calendarDay ? '重新查询选中这一天的微博，保留本地档案。' + intervalHint
-    : '默认沿用已查完的历史时段，从上次查询往前一个月起重查。'
+    : '所选日期内优先用本地记录，自动续抓。各时段从上次查询日往前一个月起重查。'
 }
 
 async function refreshState(force = false) {
@@ -1390,7 +1384,7 @@ function updateDateRange(preset?: string) {
   const starts: Record<string, string> = {
     all: fetchStart.min, week: daysAgo(6), month: daysAgo(29), year: today.slice(0, 4) + '-01-01',
   }
-  const locked = !!selectedFetchMode()
+  const locked = fetchRebuild.checked
   if (locked) preset = 'all'
   fetchStart.disabled = fetchEnd.disabled = locked
   if (preset) {
@@ -1415,8 +1409,8 @@ function dateMs(value: string, end = false) {
 }
 
 function taskConfig() {
-  const fetchMode = selectedFetchMode()
-  if (fetchMode) updateDateRange('all')
+  const rebuild = !offline.checked && fetchRebuild.checked
+  if (rebuild) updateDateRange('all')
   const values = new FormData(form)
   const get = (name: string) => String(values.get(name) ?? '')
   const withPdf = values.has('exportPdf')
@@ -1438,9 +1432,9 @@ function taskConfig() {
   }
   return {
     configList: targets.map(uid => ({ uid })),
-    ...(fetchMode && { fetchMode }),
-    fetchStartDate: fetchMode ? fetchStart.value : get('fetchStartDate') || undefined,
-    fetchEndDate: fetchMode ? fetchEnd.value : get('fetchEndDate') || undefined,
+    ...(rebuild && { fetchMode: 'rebuild' as const }),
+    fetchStartDate: rebuild ? fetchStart.value : get('fetchStartDate') || undefined,
+    fetchEndDate: rebuild ? fetchEnd.value : get('fetchEndDate') || undefined,
     outputStartAtMs,
     outputEndAtMs,
     exportPdf: withPdf,
@@ -2525,7 +2519,7 @@ function confirmRebuild(targets: { uid: string }[]) {
   })
 }
 
-async function createBackup(config: Job['config']) {
+async function createBackup(config: ReturnType<typeof taskConfig>) {
   // 若刚勾选就提交，等待同一次本机检测，避免重复请求或静默跳过 PDF。
   if (config.exportPdf && !await (pdfReady ??= checkPdfBrowser())) return
   if (config.fetchMode === 'rebuild') {
@@ -2539,8 +2533,7 @@ async function createBackup(config: Job['config']) {
     await post('/api/jobs', config)
   }
   resetJobFilter()
-  const message = config.fetchMode === 'rebuild' ? '已创建重新抓取任务'
-    : config.fetchMode === 'resume' ? '已创建断点续传任务' : '备份任务已创建'
+  const message = config.fetchMode === 'rebuild' ? '已创建重新抓取任务' : '备份任务已创建'
   showNotice(message + '，可在任务中心查看进度和保存文件。')
   await refreshState(true)
 }
@@ -2548,17 +2541,13 @@ form.addEventListener('submit', event => {
   event.preventDefault()
   void run(createJob, () => createBackup(taskConfig()))
 })
-function updateFormOptions(event?: Event) {
+function updateFormOptions() {
   element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked
   element('fetch-settings').hidden = offline.checked
-  if (offline.checked) fetchRebuild.checked = fetchResume.checked = false
-  else if (event?.target === fetchRebuild && fetchRebuild.checked) fetchResume.checked = false
-  else if (event?.target === fetchResume && fetchResume.checked) fetchRebuild.checked = false
-  const mode = selectedFetchMode()
-  element('rebuild-hint').hidden = mode !== 'rebuild'
-  element('resume-hint').hidden = mode !== 'resume'
-  if (mode && !savedDates) savedDates = { start: fetchStart.value, end: fetchEnd.value }
-  if (!mode && savedDates) {
+  if (offline.checked) fetchRebuild.checked = false
+  element('rebuild-hint').hidden = !fetchRebuild.checked
+  if (fetchRebuild.checked && !savedDates) savedDates = { start: fetchStart.value, end: fetchEnd.value }
+  if (!fetchRebuild.checked && savedDates) {
     fetchStart.value = savedDates.start
     fetchEnd.value = savedDates.end
     savedDates = undefined

@@ -7,6 +7,7 @@ import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 import { detailProgress, recordDetails, registerDetails } from './detail-progress.js'
 import { resetAccount } from './account-reset.js'
+import { ArticleCache } from './article-cache.js'
 import { datesInPeriod, planDailyRanges, planInitialRanges, rangeBounds, splitRange, trimCoveredRanges, type DateRange } from './date-range.js'
 import { planWithHistory, saveHistory } from './range-history.js'
 
@@ -513,7 +514,7 @@ async function reuseLongText(db: Knex, post: TypeMblog, options: FetchOptions) {
 
 async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskConfig, fetcher: WorkbenchFetcher, options: FetchOptions) {
   const { job_id, account_uid: uid } = target
-  // 断点续传覆盖全部日期，也补其他任务中断时留下的详情。任务卡重试只处理原任务登记的微博。
+  // 默认补齐所选日期内其他任务未完成的详情。任务卡重试只处理原任务登记的微博。
   let cursor = ''
   while (true) {
     options.assertAccount()
@@ -526,6 +527,7 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
     await registerDetails(db, job_id, uid, missing.map(row => JSON.parse(row.raw_json)))
     cursor = missing.at(-1).post_id
   }
+  const articles = new ArticleCache(db, uid)
   cursor = ''
   while (true) {
     const pending = await pendingDetails(db, config, job_id)
@@ -537,6 +539,7 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
       options.onEvent?.({ event: 'detail_started', uid, postId: record.post_id })
       const post: TypeMblog = JSON.parse(record.raw_json)
       await reuseLongText(db, post, options)
+      await articles.reuse(post, options)
       const row = await fetcher.fetchDetail(uid, post, {
         ...options,
         async savePartial(partial) {
@@ -550,14 +553,16 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
         },
       })
       options.assertAccount()
+      const saved: TypeMblog = JSON.parse(row.raw_json)
       await db.transaction(async trx => {
         await trx('total_mblog').where({ id: record.post_id }).update({ raw_json: row.raw_json, is_article: row.is_article })
-        await recordDetails(trx, job_id, uid, JSON.parse(row.raw_json))
+        await recordDetails(trx, job_id, uid, saved)
         if (row.complete) {
           await trx('pending_detail').where({ post_id: record.post_id }).delete()
           await trx('backup_target').where({ job_id, account_uid: uid }).increment('details_completed')
         }
       })
+      articles.remember(saved)
       if (!row.complete) options.onEvent?.({ event: 'detail_pending', uid, postId: record.post_id })
       cursor = record.post_id
     }

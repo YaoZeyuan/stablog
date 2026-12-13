@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib'
+import sharp from 'sharp'
 import { renderHtml } from '../../dist/workbench/html.js'
 import { printablePosts } from '../../dist/workbench/pdf.js'
 import { hasPdfBrowser } from '../../dist/workbench/system-browser.js'
@@ -346,6 +349,50 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.equal(saved.filter(name => name.endsWith('.pdf')).length, 2)
     assert.ok(saved.every(name => name === 'pdf-images' || /\.(pdf|jsonl)$/.test(name)))
     assert.equal((await readdir(join(dirname(files[0].archivePath), 'pdf-images'))).length, 2)
+  })
+
+  await t.test('PDF 预估使用实际打印批次，自动压缩和原图即使同名也不会混用', { skip }, async t => {
+    const author = { ...user, id: '82' }
+    const url = 'https://wx1.sinaimg.cn/large/size-estimate.jpg'
+    const filename = createHash('md5').update(url).digest('hex') + '.jpg'
+    const original = await sharp({ create: {
+      width: 3600, height: 600, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 45 },
+    } }).jpeg({ quality: 98 }).toBuffer()
+    assert.ok(original.length > 300_000)
+    const fetch = t.mock.method(globalThis, 'fetch', async () =>
+      new Response(original, { headers: { 'content-type': 'image/jpeg' } }))
+    await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
+    await knex('total_mblog').insert({
+      id: '820', account_uid: author.id, post_publish_at: start,
+      raw_json: JSON.stringify({ id: '820', user: author, created_timestamp_at: start,
+        text: '同名 JPEG', pics: [{ pid: 'estimate', large: { url } }] }),
+    })
+    const { htmlOutputPath, imgCachePath } = require('../../dist/config/path.js').default
+    const estimates = {}
+    const compressed = join(imgCachePath, 'compaction', filename)
+    for (const variant of ['auto', 'raw', 'cached']) {
+      const mode = variant === 'raw' ? 'raw' : 'auto'
+      const jobId = 'pdf-size-' + variant
+      const before = variant === 'cached' ? (await stat(compressed)).mtimeMs : undefined
+      const [pdf] = await renderHtml({
+        jobId, config: { ...config, configList: [{ uid: author.id }], imageQuilty: mode, exportHtml: false },
+        onProgress({ pdfPart }) {
+          if (!pdfPart?.posts || pdfPart.writing) return
+          const batch = join(htmlOutputPath, jobId, '.pending', '82-batch-1.pdf')
+          assert.equal(pdfPart.estimatedBytes, statSync(batch).size)
+          estimates[variant] = pdfPart.estimatedBytes
+        },
+      })
+      const index = JSON.parse(await readFile(join(dirname(pdf.archivePath), 'pdf-images', basename(pdf.archivePath, '.pdf') + '.json'), 'utf8'))
+      const selected = mode === 'auto' ? 'imgPool/compaction/' + filename : 'imgPool/' + filename
+      assert.ok(index.images.some(entry => entry.files.includes(selected)))
+      if (variant === 'cached') assert.equal((await stat(compressed)).mtimeMs, before)
+    }
+    assert.equal(fetch.mock.callCount(), 1)
+    assert.equal((await stat(join(imgCachePath, filename))).size, original.length)
+    assert.ok((await stat(compressed)).size < original.length)
+    assert.ok(estimates.auto < estimates.raw)
+    assert.ok(estimates.cached < estimates.raw)
   })
 
   await t.test('超长单条微博允许跨页，续页仍有文字层', { skip }, async () => {

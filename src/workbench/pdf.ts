@@ -114,7 +114,8 @@ function localImagePath(url: URL | null) {
   if (url?.origin === origin && /^\/image\/[\w.-]+\.[a-z0-9]+$/i.test(url.pathname)) return url.pathname.slice(1)
 }
 
-// 输入大小只用于限制 Chromium 单次加载量。内嵌图片已计入 HTML 字节，同一卷中的文件只查一次大小。
+// 输入大小只用于限制 Chromium 单次加载量。按本卷 image 目录的实际文件计量，
+// 自动压缩后的 JPEG 与原图可能同名，不能按文件名回图片池取大小。内嵌图片已计入 HTML。
 async function* cardBatches(directory: string, skip: number, order: BackupTaskConfig['postAtOrderBy'], signal?: AbortSignal) {
   const html = join(directory, 'html')
   const days = (await readdir(html)).filter(name => /^\d{4}-\d{2}-\d{2}\.html$/.test(name)).sort()

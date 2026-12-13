@@ -104,7 +104,7 @@ export function articleResolved(post: TypeMblog) {
   return !!post.article || post.articleDeleted === true || post.articleUnavailable === true
 }
 
-function savedArticleId(post: TypeMblog, root: TypeMblog) {
+export function savedArticleId(post: TypeMblog, root: TypeMblog) {
   return numericId(post.article?.object_id) || articleId(post, root)
     || numericId(post.page_info?.object_id) || numericId(post.page_info?.page_id)
 }

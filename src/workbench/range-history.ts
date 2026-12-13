@@ -60,7 +60,7 @@ async function canContinuePage(db: Knex, source: Source, part: Span, days: Day[]
   return Number(seen.count) === source.observed
 }
 
-export async function planWithHistory(db: Knex, key: Key, span: Span, resume = false) {
+export async function planWithHistory(db: Knex, key: Key, span: Span, legacyResume = false) {
   const rows = await history(db, key, span)
   const fresh: DateRange[] = []
   const cached: Cached[] = []
@@ -68,8 +68,8 @@ export async function planWithHistory(db: Knex, key: Key, span: Span, resume = f
 
   const first = dayNumber(span.startDate)
   const length = dayNumber(span.endDate) - first + 1
-  // 断点续传对整个账号使用同一条分界线。只有真正取到列表的时段才有 checked_at。
-  const latest = resume ? rows.reduce((last, row) => Math.max(last, row.checked_at ?? 0), 0) : 0
+  // 旧版断点续传按账号统一回溯到上月初。默认任务按每个时段的实查日期往前一个月。
+  const latest = legacyResume ? rows.reduce((last, row) => Math.max(last, row.checked_at ?? 0), 0) : 0
   const refreshFrom = latest ? historyEnd(latest, true) - first : undefined
   const coverage = new Array<Source | undefined>(length)
   const byId = new Map(rows.map(row => [row.id, row]))
@@ -88,7 +88,8 @@ export async function planWithHistory(db: Knex, key: Key, span: Span, resume = f
     const start = Math.max(0, dayNumber(row.start_date) - first)
     const end = Math.min(length, dayNumber(row.end_date) + 1 - first)
     const cutoff = row.checked_at ? refreshFrom ?? historyEnd(row.checked_at) - first : start
-    const continuation = resume && row.state === 'pending' && row.next_page > 1
+    // 自动接续历史页码。跨入重查窗口的未完时段从头查，避免拆成两段重复请求首页。
+    const continuation = row.state === 'pending' && row.next_page > 1 && end <= cutoff
     const reusable = !row.failure && (continuation || ['verified', 'limited', 'split'].includes(row.state))
     coverage.fill(undefined, start, end)
     if (reusable && start < cutoff) coverage.fill(row, start, Math.min(end, cutoff))
