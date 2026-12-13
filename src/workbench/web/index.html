@@ -126,7 +126,7 @@
               <fieldset id="pdf-limits" aria-label="PDF 拆分设置">
                 <label class="volume-limit">
                   <span>每卷 PDF 体积上限（MB）<small>100–5,000 MB</small></span>
-                  <input type="number" id="pdf-volume-size" name="pdfVolumeSizeMb" min="100" max="5000" step="1" value="500" required>
+                  <input type="number" id="pdf-volume-size" name="pdfVolumeSizeMb" min="100" max="5000" step="1" value="250" required>
                 </label>
                 <label class="volume-limit">
                   <span>每卷 PDF 最多包含微博数</span>
@@ -153,15 +153,17 @@
                 <label class="field"><span>导出结束日期</span><input type="date" name="outputTo"></label>
                 <label class="field" id="image-quality">
                   <span>图片清晰度</span>
-                  <select name="images">
-                    <option value="default">标准</option><option value="hd">高清</option>
-                    <option value="raw">原图</option><option value="none">无图</option>
+                  <select name="images" id="image-mode" aria-describedby="image-hint">
+                    <option value="auto">自动</option>
+                    <option value="raw">原图</option>
+                    <option value="none">无图</option>
                   </select>
                 </label>
                 <label class="field">
                   <span>发布时间排序</span>
                   <select name="order"><option value="asc">从旧到新</option><option value="desc">从新到旧</option></select>
                 </label>
+                <p id="image-hint" class="date-hint" aria-live="polite"></p>
               </div>
               <div class="export-filters">
                 <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创微博</span></label>

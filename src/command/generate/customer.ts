@@ -12,7 +12,7 @@ import path from 'path'
 import { createHash } from 'node:crypto'
 
 const MaxPostsPerVolume = 5000
-const HtmlArchiveVersion = 11
+const HtmlArchiveVersion = 12
 
 export type HtmlVolume = {
   authorUid: string
@@ -48,7 +48,7 @@ export class GenerateCustomer extends Base {
   }
 
   async execute({ config, signal, onPage, onImages, writeMarkdown, prepareVolume, writeVolume }: GenerateArguments) {
-    this.imageQuilty = config.imageQuilty
+    this.imageQuilty = config.imageQuilty === 'none' || config.imageQuilty === 'raw' ? config.imageQuilty : 'auto'
     this.signal = signal
     this.onImages = onImages
     const queue: { volume: HtmlVolume; pages: string[]; images: VolumeImages; volumeCount: number }[] = []

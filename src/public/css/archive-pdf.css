@@ -17,14 +17,10 @@ html, body#archive-preview {
 #archive-preview .m-avatar-box { align-items: center; padding: 5px 0 0; margin: 0; gap: 14px; break-after: avoid }
 #archive-preview .m-avatar-box .m-img-box,
 #archive-preview .m-avatar-box .m-img-box img { width: 54px; height: 54px }
-#archive-preview .m-text-box h3 { color: #333; font-size: 23px; line-height: 32px; font-weight: 400; gap: 12px }
+#archive-preview .m-text-box h3 { color: #333; font-size: 23px; line-height: 32px; font-weight: 400 }
 #archive-preview .m-text-box h4 { color: #939393; font-size: 18px; line-height: 26px; margin-top: 2px; column-gap: 6px }
-/* 纸面昵称统一用图集末格的七级皇冠作装饰，保留账号的真实会员信息。 */
+/* 仅在 PDF 隐藏会员皇冠，保留头像上的认证标记。 */
 #archive-preview .m-icon-vip { display: none }
-#archive-preview .m-text-box h3::after {
-  content: ""; flex: none; font-size: 24px; width: 1em; height: 1em; margin-inline: 3px; transform: scaleX(1.25);
-  background: url("../image/sprite.svg") no-repeat -1em -55em / 3em 57em;
-}
 #archive-preview button, #archive-preview .weibo-markdown-actions,
 #archive-preview .weibo-markdown-source, #archive-preview .weibo-markdown-switch { display: none }
 #archive-preview .weibo-main { margin: 26px 0 0 }

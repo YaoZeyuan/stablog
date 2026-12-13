@@ -132,15 +132,15 @@ test('摘要、原文、长文和文章共享预览与离线表情，纯文本�
   assert.ok(textOnly.includes('<strong>文章[手套]</strong>'))
   assert.equal(network.mock.callCount(), 0)
 
-  generator.imageQuilty = 'hd'
+  generator.imageQuilty = 'raw'
   const exported = await generator.processContent(page)
   const local = faces(exported)
   assert.deepEqual(local.map(image => image.alt), bundled.map(image => image.alt))
-  assert.ok(local.every(image => image.src === '../image/emotion-' + basename(emotionUrl(image.alt))))
+  assert.ok(local.every(image => image.src === '../image/emotion-' + basename(emotionUrl(image.alt)).replace(/\.gif$/, '.jpg')))
   const png = await readFile(join(dir, 'image', basename(local[0].src)))
-  const gif = await readFile(join(dir, 'image', basename(local.at(-1).src)))
+  const frame = await readFile(join(dir, 'image', basename(local.at(-1).src)))
   assert.equal(png.toString('hex', 0, 8), '89504e470d0a1a0a')
-  assert.match(gif.toString('ascii', 0, 6), /^GIF8[79]a$/)
+  assert.equal(frame.readUInt16BE(), 0xffd8)
   assert.equal(network.mock.callCount(), 0)
   assert.doesNotMatch(exported, /sinajs\.cn|\/emotions\//)
   assert.ok(exported.includes('[失效表情]'))

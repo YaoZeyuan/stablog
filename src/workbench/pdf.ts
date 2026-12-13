@@ -8,6 +8,7 @@ import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import { imageElements } from '../library/archive-image-markup.js'
 import { sanitizePreviewBody } from './archive-preview.js'
 import { folioMarker } from './pdf-document.js'
+import { batchImageFiles, imageMarker, type BatchImageFiles } from './pdf-image-index.js'
 import { launchPdfBrowser } from './system-browser.js'
 
 const pageWidth = 642
@@ -21,6 +22,7 @@ const styles = ['normalize', 'markdown', 'customer', 'archive-preview', 'archive
 export interface PrintedBatch {
   bytes: Uint8Array
   posts: { date: string; pages: number }[]
+  imageFiles?: BatchImageFiles
 }
 
 type PrintCard = { date: string; html: string }
@@ -168,13 +170,18 @@ async function* cardBatches(directory: string, skip: number, order: BackupTaskCo
 }
 
 async function layout(page: Page, title: string) {
-  return page.evaluate(async ({ title, width, maxHeight, marker }) => {
+  return page.evaluate(async ({ title, width, maxHeight, marker, imageMarker }) => {
     document.title = title
     const cards = Array.from(document.querySelectorAll<HTMLElement>('.container > [data-post-id]'))
     for (const image of document.images) image.loading = 'eager'
     await Promise.all(Array.from(document.images, async image => {
       try {
         await image.decode()
+        // 只标记已经解码的本地图片。缺图时仍使用原来的描述，HTML 文件不变。
+        const url = new URL(image.src)
+        if (url.origin === location.origin && url.pathname.startsWith('/image/')) {
+          image.alt = imageMarker + url.pathname.slice('/image/'.length)
+        }
       } catch {
         if (image.matches('.wb-emoticon, .icon-link')) {
           image.replaceWith(image.alt)
@@ -223,7 +230,7 @@ async function layout(page: Page, title: string) {
     document.head.append(rules)
     cards.forEach((card, index) => { card.style.page = 'post' + index })
     return heights.map(height => height > maxHeight)
-  }, { title, width: pageWidth, maxHeight: maxPageHeight, marker: folioMarker })
+  }, { title, width: pageWidth, maxHeight: maxPageHeight, marker: folioMarker, imageMarker })
 }
 
 // 在同一份已排版的 DOM 内隔离超长微博。图片避断和字体取整会改变分页，页数以实际 PDF 为准。
@@ -253,7 +260,8 @@ async function* printBatch(page: Page, title: string, cards: PrintCard[], signal
     }
     const bytes = await page.pdf({ preferCSSPageSize: true, printBackground: true, tagged: true })
     signal?.throwIfAborted()
-    const pages = (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount()
+    const pdf = await PDFDocument.load(bytes, { updateMetadata: false })
+    const pages = pdf.getPageCount()
     signal?.throwIfAborted()
     if (end - start > 1 && pages !== end - start) {
       // 批次页数意外变化时二分重印，避免把续页误算给下一天。
@@ -262,7 +270,10 @@ async function* printBatch(page: Page, title: string, cards: PrintCard[], signal
       continue
     }
     if (!pages) throw new Error(`PDF 排版异常，${cards[start].date} 的微博未生成任何页面`)
-    yield { bytes, posts: cards.slice(start, end).map(({ date }) => ({ date, pages: end - start === 1 ? pages : 1 })) }
+    yield {
+      bytes, imageFiles: batchImageFiles(pdf),
+      posts: cards.slice(start, end).map(({ date }) => ({ date, pages: end - start === 1 ? pages : 1 })),
+    }
   }
 }
 
@@ -313,9 +324,6 @@ export class PdfExporter {
           } })
         }
         const image = request.resourceType() === 'image' && localImagePath(url)
-        if (image === 'image/sprite.svg') {
-          return route.fulfill({ contentType: 'image/svg+xml', body: await readFile(new URL('../public/image/sprite.svg', import.meta.url)) })
-        }
         if (image) return route.fulfill({ path: join(directory, image) }).catch(() => route.abort())
         return route.abort()
       })

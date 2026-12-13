@@ -924,13 +924,37 @@ test('新建和跳过抓取均默认仅 PDF，格式至少选一种，分卷名�
     const { id } = await jobs.create({ ...config, isSkipFetch, volumeSplitCount: 99999 })
     const result = await state(jobs, 'complete', id)
     assert.deepEqual(result.artifacts, [{ id: '123-1-pdf', filename }])
-    assert.equal(result.config.pdfVolumeSizeMb, 500)
+    assert.equal(result.config.pdfVolumeSizeMb, 250)
     assert.equal(result.config.exportHtml, false)
     jobs = await f.open()
     assert.equal((await jobs.getArtifact(id, '123-1-pdf')).filename, filename)
     assert.equal((await jobs.listArtifacts(id))[0].filename, filename)
     await assert.rejects(jobs.getArtifact(id, '123-1'), { status: 404 })
   }
+})
+
+test('图片模式默认自动，保留原图或无图的选择，旧模式回退到自动，纯文本始终无图', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const offline = { ...config, isSkipFetch: true }
+  let rendered
+  f.html(async (_signal, _report, { config }) => { rendered = config.imageQuilty })
+  for (const [input, expected] of [
+    [{}, 'auto'], [{ imageQuilty: 'auto' }, 'auto'],
+    [{ imageQuilty: 'raw', exportHtml: true, exportPdf: false }, 'raw'],
+    [{ imageQuilty: 'none', exportHtml: true }, 'none'],
+    [{ imageQuilty: 'default' }, 'auto'], [{ imageQuilty: 'hd' }, 'auto'],
+    [{ imageQuilty: 'raw', exportPdf: false, exportMarkdown: true }, 'none'],
+  ]) {
+    const job = await jobs.create({ ...offline, ...input })
+    assert.equal(job.config.imageQuilty, expected)
+    await state(jobs, 'complete', job.id)
+    assert.equal(rendered, expected)
+  }
+  const old = await jobs.create({ ...offline, imageQuilty: 'raw' })
+  await state(jobs, 'complete', old.id)
+  await f.db()('backup_job').where({ id: old.id }).update({ config: JSON.stringify({ ...old.config, imageQuilty: 'hd' }) })
+  assert.equal((await jobs.inspect(old.id)).config.imageQuilty, 'auto')
 })
 
 test('任务按年默认 5000 MB，指定的上限优先，超出范围时拒绝创建', async t => {

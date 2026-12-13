@@ -161,6 +161,8 @@ const offline = element<HTMLInputElement>('offline')
 const exportPdf = element<HTMLInputElement>('export-pdf')
 const exportMarkdown = element<HTMLInputElement>('export-markdown')
 const exportHtml = element<HTMLInputElement>('export-html')
+const imageMode = element<HTMLSelectElement>('image-mode')
+const imageHint = element('image-hint')
 const splitYear = element<HTMLInputElement>('split-year')
 const pdfVolumeSize = element<HTMLInputElement>('pdf-volume-size')
 const pdfLimits = element<HTMLFieldSetElement>('pdf-limits')
@@ -1064,7 +1066,8 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
       } else {
         const limit = job.config.pdfVolumePostCount
         const size = (part.estimatedBytes / 1_000_000).toFixed(1)
-        stats.append(node('span', `${volume} · ${part.posts}${limit ? ' / ' + limit : ''} 条 · 预估 ${size} MB（上限 ${job.config.pdfVolumeSizeMb ?? 500} MB）`))
+        const sizeLimit = job.config.pdfVolumeSizeMb ?? defaultPdfSize(job.config.volumeSplitBy === 'year')
+        stats.append(node('span', `${volume} · ${part.posts}${limit ? ' / ' + limit : ''} 条 · 预估 ${size} MB（上限 ${sizeLimit} MB）`))
         if (!pdfVolumes) stats.append(node('span', '每卷生成后即可单独保存'))
       }
     }
@@ -1445,7 +1448,7 @@ function taskConfig() {
     exportHtml: withHtml,
     pdfVolumeSizeMb: withPdf ? Number(get('pdfVolumeSizeMb') || defaultPdfSize(splitYear.checked)) : undefined,
     pdfVolumePostCount: withPdf && pdfPostLimit ? Number(pdfPostLimit) : undefined,
-    imageQuilty: get('images'),
+    imageQuilty: withPdf || withHtml ? get('images') || 'auto' : 'none',
     postAtOrderBy: get('order'),
     volumeSplitBy: values.has('volumeSplitBy') ? 'year' : 'single',
     volumeSplitCount: withHtml ? Number(get('volumeSplitCount') || 5000) : undefined,
@@ -2436,12 +2439,20 @@ function resetPdfCheck() {
   pdfHint.textContent = defaultPdfHint
 }
 
+function updateImageHint() {
+  imageHint.textContent = imageMode.value === 'none'
+    ? '不下载或导出微博图片。'
+    : imageMode.value === 'raw'
+      ? '保留原图，GIF 仅导出首帧。'
+      : '超过 300 KB 的图片按 JPEG 质量 90 压缩，宽度最多 2048 像素。GIF 仅导出首帧。保留原图缓存。'
+}
+
 function updateExportFormats() {
   pdfLimits.disabled = pdfLimits.hidden = !exportPdf.checked
   htmlLimits.disabled = htmlLimits.hidden = !exportHtml.checked
   const illustrated = exportPdf.checked || exportHtml.checked
   element('markdown-hint').hidden = !exportMarkdown.checked
-  element('image-quality').hidden = exportMarkdown.checked && !illustrated
+  imageMode.disabled = element('image-quality').hidden = imageHint.hidden = !illustrated
   exportPdf.setCustomValidity(illustrated || exportMarkdown.checked ? '' : '请至少选择一种导出格式')
 }
 
@@ -2480,6 +2491,8 @@ splitYear.addEventListener('change', () => {
     pdfVolumeSize.value = defaultPdfSize(splitYear.checked)
   }
 })
+imageMode.addEventListener('change', updateImageHint)
+updateImageHint()
 exportHtml.addEventListener('change', updateExportFormats)
 exportMarkdown.addEventListener('change', updateExportFormats)
 exportPdf.addEventListener('change', () => {

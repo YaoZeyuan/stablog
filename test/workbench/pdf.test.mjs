@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib'
 import { renderHtml } from '../../dist/workbench/html.js'
@@ -27,6 +27,7 @@ function fixture(index) {
   const id = String(42000 + index)
   const post = { id, mid: id, user, created_timestamp_at: timestamp, text: '今日随笔 ' + index }
   if (index === 0) {
+    post.user = { ...user, mbrank: 7 }
     post.reposts_count = post.comments_count = post.attitudes_count = 123456789
     post.text = '<a href="https://weibo.com/42/abc">今日随笔 0</a>'
   }
@@ -154,7 +155,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
   })
 
   const config = {
-    configList: [{ uid: user.id }], imageQuilty: 'default', postAtOrderBy: 'asc', volumeSplitBy: 'single',
+    configList: [{ uid: user.id }], imageQuilty: 'auto', postAtOrderBy: 'asc', volumeSplitBy: 'single',
     outputStartAtMs: start * 1000, outputEndAtMs: (start + 3 * day - 1) * 1000, exportPdf: true, exportHtml: true,
   }
   await t.test('不勾选 PDF 时只生成 ZIP', async () => {
@@ -237,6 +238,19 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const [short, markdown, quoted] = pages
     // 在最终 PDF 里核对字号，防止打印样式重新被网页模板的固定小字号覆盖。
     const content = pageCommands(short)
+    // 这条会员微博没有配图，唯一的图像是默认头像。
+    const draws = [...content.matchAll(/\/(\S+)\s+Do\b/g)]
+    assert.equal(draws.length, 1, '保留默认头像，不额外绘制会员皇冠')
+    const objects = short.node.Resources().lookup(PDFName.of('XObject'), PDFDict)
+    const avatarImage = objects.lookup(PDFName.of(draws[0][1]), PDFRawStream)
+    assert.equal(avatarImage.dict.get(PDFName.of('Subtype')), PDFName.of('Image'))
+    const index = JSON.parse(await readFile(join(dirname(pdf.archivePath), 'pdf-images', basename(pdf.archivePath, '.pdf') + '.json'), 'utf8'))
+    assert.equal(index.pdf, basename(pdf.archivePath))
+    const avatars = index.images.filter(entry => entry.files.includes('imgPool/compaction/default-avatar.jpg'))
+    assert.ok(new Set(avatars.map(entry => entry.batch)).size >= 2, '两个打印批次都应能查到默认头像')
+    assert.deepEqual([...new Set(avatars.map(entry => entry.object))], [objects.get(PDFName.of(draws[0][1])).objectNumber])
+    assert.ok(index.images.some(entry => entry.files.some(name => name.endsWith('.png'))), '浏览器重编码后的 PNG 也能关联文件名')
+    assert.ok(!bytes.includes(Buffer.from('archive-image:')), '排版标记不进入成品')
     assert.match(content, /\s23 Tf\b/, '昵称为 23 px')
     assert.match(content, /\s26 Tf\b/, '正文为 26 px')
     assert.match(content, /\s18 Tf\b/, '日期为 18 px')
@@ -330,7 +344,8 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.partialDeepStrictEqual(progress.at(-1), { pages: 0, stage: 'complete', pdfVolumes: 2, reusedPdfs: 2 })
     const saved = await readdir(dirname(files[0].archivePath))
     assert.equal(saved.filter(name => name.endsWith('.pdf')).length, 2)
-    assert.ok(saved.every(name => /\.(pdf|jsonl)$/.test(name)))
+    assert.ok(saved.every(name => name === 'pdf-images' || /\.(pdf|jsonl)$/.test(name)))
+    assert.equal((await readdir(join(dirname(files[0].archivePath), 'pdf-images'))).length, 2)
   })
 
   await t.test('超长单条微博允许跨页，续页仍有文字层', { skip }, async () => {

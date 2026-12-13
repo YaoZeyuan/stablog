@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream, PDFString, PDFWriter, rgb, StandardFonts, type PDFPage,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, PDFString, PDFWriter, rgb, StandardFonts,
+  type PDFObject, type PDFPage,
   appendBezierCurve, closePath, concatTransformationMatrix, fill, lineTo, moveTo, popGraphicsState, pushGraphicsState, setFillingColor,
 } from 'pdf-lib'
+import type { BatchImageFiles, VolumeImages } from './pdf-image-index.js'
 
 type DateEntry = { label: string; firstPage: number; children: Map<string, DateEntry> }
 
@@ -119,16 +122,79 @@ class BatchStream extends PDFStream {
   getContentsSize() { return this.length }
 }
 
-export async function copyBatchPages(pdf: PDFDocument, file: string, indices: number[], signal?: AbortSignal) {
+// 同一头像在不同打印批次中会有不同的 PDF 对象编号。只合并 Chromium 输出的普通位图，
+// 带蒙版、特殊解码参数或其他未知属性的图片保持独立。色彩配置按内容比较，不能比较引用编号。
+const imageKeys = new Set(['Type', 'Subtype', 'Width', 'Height', 'BitsPerComponent', 'ColorTransform', 'ColorSpace', 'Filter', 'Length'].map(PDFName.of))
+const iccKeys = new Set(['N', 'Filter', 'Length'].map(PDFName.of))
+
+function imageParameters(stream: PDFRawStream) {
+  const { dict } = stream
+  const encoding = dict.get(PDFName.of('Filter'))
+  if ((encoding !== PDFName.of('DCTDecode') && encoding !== PDFName.of('FlateDecode'))
+    || dict.keys().some(key => !imageKeys.has(key))) return
+  const shape = ['Width', 'Height', 'BitsPerComponent', 'ColorTransform'].map(name => dict.get(PDFName.of(name)))
+  if (shape.some((value, i) => !(value instanceof PDFNumber) && (i !== 3 || value !== undefined))) return
+
+  const space = dict.get(PDFName.of('ColorSpace'))
+  let color: string
+  if (space instanceof PDFName && ['/DeviceRGB', '/DeviceGray', '/DeviceCMYK'].includes(space.toString())) {
+    color = space.toString()
+  } else if (space instanceof PDFArray && space.size() === 2 && space.get(0) === PDFName.of('ICCBased')) {
+    const profile = space.lookup(1)
+    if (!(profile instanceof PDFRawStream) || profile.dict.keys().some(key => !iccKeys.has(key))) return
+    const components = profile.dict.get(PDFName.of('N'))
+    const filter = profile.dict.get(PDFName.of('Filter'))
+    if (!(components instanceof PDFNumber) || (filter && filter !== PDFName.of('FlateDecode'))) return
+    color = `${components}:${filter}:${createHash('sha256').update(profile.contents).digest('hex')}`
+  } else return
+  return encoding.toString() + ':' + shape.join(',') + ':' + color
+}
+
+// 仅遍历新复制的直接对象，间接引用在外层按编号逐一处理，避免沿页面树循环或回扫整卷。
+function remapImages(object: PDFObject, aliases: Map<PDFRef, PDFRef>) {
+  if (object instanceof PDFRef) return aliases.get(object) ?? object
+  if (object instanceof PDFStream) remapImages(object.dict, aliases)
+  if (object instanceof PDFDict) {
+    for (const [key, value] of object.entries()) object.set(key, remapImages(value, aliases))
+  } else if (object instanceof PDFArray) {
+    for (let i = 0; i < object.size(); i++) object.set(i, remapImages(object.get(i), aliases))
+  }
+  return object
+}
+
+export async function copyBatchPages(pdf: PDFDocument, file: string, indices: number[], images: VolumeImages,
+  files: BatchImageFiles, signal?: AbortSignal) {
   const bytes = await readFile(file, { signal })
   const source = await PDFDocument.load(bytes, { updateMetadata: false })
   const { context } = pdf
   const previous = context.largestObjectNumber
+  // copyPages 会重编号，但原始流仍是同一文件的 Buffer 切片。按起始偏移关联批次内的原编号。
+  const sourceIds = new Map<number, number>()
+  for (const [ref, obj] of source.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFRawStream && obj.contents.buffer === bytes.buffer && obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) {
+      sourceIds.set(obj.contents.byteOffset, ref.objectNumber)
+    }
+  }
   for (const page of await pdf.copyPages(source, indices)) pdf.addPage(page)
-  // 只处理本批次新增且可定位到原文件的流。独立生成的内容仍由 pdf-lib 保存。
+  const aliases = new Map<PDFRef, PDFRef>()
   for (let n = previous + 1; n <= context.largestObjectNumber; n++) {
     const ref = PDFRef.of(n)
     const stream = context.lookup(ref)
+    if (!(stream instanceof PDFRawStream) || stream.contents.buffer !== bytes.buffer) continue
+    const sourceId = sourceIds.get(stream.contents.byteOffset)
+    if (sourceId === undefined) continue
+    const first = images.add(file, sourceId, files[sourceId] ?? [], ref, stream, imageParameters(stream))
+    if (first) aliases.set(ref, first)
+  }
+  // 只处理本批次新增且可定位到原文件的流。独立生成的内容仍由 pdf-lib 保存。
+  for (let n = previous + 1; n <= context.largestObjectNumber; n++) {
+    const ref = PDFRef.of(n)
+    if (aliases.has(ref)) {
+      context.delete(ref)
+      continue
+    }
+    const stream = context.lookup(ref)
+    if (aliases.size) remapImages(stream, aliases)
     if (!(stream instanceof PDFRawStream) || stream.contents.buffer !== bytes.buffer) continue
     const start = stream.contents.byteOffset - bytes.byteOffset
     const length = stream.contents.byteLength

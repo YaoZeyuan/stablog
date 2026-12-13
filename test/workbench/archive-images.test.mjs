@@ -114,7 +114,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const progress = []
   const options = {
     jobId: 'archive-images', onProgress: snapshot => progress.push(snapshot),
-    config: { exportPdf: false, exportHtml: true, configList: [{ uid: user.id }], imageQuilty: 'default', outputStartAtMs: 0,
+    config: { exportPdf: false, exportHtml: true, configList: [{ uid: user.id }], imageQuilty: 'auto', outputStartAtMs: 0,
       outputEndAtMs: (timestamp + 1) * 1000, postAtOrderBy: 'asc', volumeSplitBy: 'single' },
   }
   const artifacts = await renderHtml(options)
@@ -137,8 +137,11 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const resolveAsset = reference => posix.normalize(posix.join(posix.dirname(page), reference))
   const imgTags = Array.from(html.matchAll(/<img\b[^>]*>/gi), match => match[0])
   const imgSources = imgTags.map(tag => attribute(tag, 'src'))
-  assert.equal(imgSources.filter(source => source === inlineImage).length, 1)
-  const localSources = imgSources.filter(source => source !== inlineImage)
+  assert.ok(!html.includes(inlineImage))
+  const localSources = imgSources
+  const converted = imgSources.find(source => source.includes('inline-'))
+  assert.match(converted, /\.jpg$/)
+  assert.equal(files.get(resolveAsset(converted)).readUInt16BE(), 0xffd8)
   for (const source of localSources) {
     assert.match(source ?? '', /^\.\.\/image\//)
     assert.ok(files.has(resolveAsset(source)), `ZIP entry is missing for ${source}`)
@@ -157,9 +160,10 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const responsiveSource = attribute(responsive, 'src')
   assert.deepEqual(files.get(resolveAsset(responsiveSource)), image)
 
-  const fallback = '../image/default-avatar.gif'
+  const fallback = '../image/default-avatar.jpg'
   assert.equal(localSources.filter(source => source === fallback).length, 2)
-  assert.match(files.get(resolveAsset(fallback)).toString('ascii', 0, 6), /^GIF8[79]a$/)
+  assert.equal(files.get(resolveAsset(fallback)).readUInt16BE(), 0xffd8)
+  assert.ok(![...files.keys()].some(filename => filename.endsWith('.gif')))
   const avatars = imgTags.filter(tag => attribute(tag, 'alt') === '').map(tag => attribute(tag, 'src')).filter(src => src !== fallback)
   assert.equal(avatars.length, 2)
   assert.equal(avatars[0], avatars[1])
@@ -242,6 +246,61 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.ok(peak <= ImageConcurrency, `unexpected peak of ${peak} requests`)
   })
 
+  await t.test('同名大图跨卷复用，首个地址过期时可用后续卷中的其他签名或域名', async t => {
+    const { default: Generator } = require('../../dist/command/generate/base.js')
+    const generator = new Generator()
+    const expired = 'https://wx1.sinaimg.cn/large/alias.jpg?token=expired'
+    const valid = 'https://wx2.sinaimg.cn/large/alias.jpg?token=valid'
+    const pages = [`<img src="${expired}">`, `<a href="${valid}">查看图片</a><img src="${valid}">`]
+    const queued = pages.map(content => {
+      const images = new Map()
+      assert.equal(generator.collectImages(content, images), 1)
+      return images
+    })
+    const calls = []
+    t.mock.method(globalThis, 'fetch', async url => {
+      calls.push(String(url))
+      return String(url) === valid ? new Response(image) : new Response('', { status: 403 })
+    })
+    const counts = []
+    generator.onImages = snapshot => counts.push(snapshot)
+    await generator.withImageDownloads(queued, async waitFor => {
+      for (const [i, content] of pages.entries()) {
+        await waitFor(i)
+        generator.workingDirectory = join(dataDir, 'same-photo-' + i)
+        generator.prepareResources(false)
+        await generator.prepareVolumeImages(queued[i])
+        const html = await generator.processContent(content)
+        const file = createHash('md5').update(valid).digest('hex') + '.jpg'
+        assert.ok(html.includes(`src="../image/${file}"`))
+        assert.deepEqual(await readFile(join(generator.htmlCacheImgPath, file)), image)
+      }
+    })
+    assert.deepEqual(calls, [expired, valid])
+    assert.deepEqual(counts, [{ total: 1, downloaded: 1, cached: 0, failed: 0 }])
+  })
+
+  await t.test('同名头像按裁切路径独立回退，静态图标和外站图片不与配图合并', async t => {
+    const { default: Generator } = require('../../dist/command/generate/base.js')
+    const generator = new Generator()
+    generator.workingDirectory = join(dataDir, 'avatar-crops')
+    generator.prepareResources(false)
+    const avatar = n => `https://tvax2.sinaimg.cn/crop.0.0.628.628.${n}/identical.jpg`
+    const urls = [avatar(180), avatar(50), 'https://wx1.sinaimg.cn/large/identical.jpg',
+      'https://h5.sinaimg.cn/upload/identical.jpg', 'https://example.com/identical.jpg']
+    const calls = []
+    t.mock.method(globalThis, 'fetch', async url => {
+      calls.push(String(url))
+      return String(url) === avatar(1024) ? new Response('', { status: 404 }) : new Response(image)
+    })
+    const html = await generator.processContent(
+      `<img src="${avatar(1024)}" data-avatar-large="${avatar(180)}" data-archive-avatar="true">` +
+      urls.slice(1).map(url => `<img src="${url}">`).join(''))
+    assert.deepEqual(calls.toSorted(), [...urls, avatar(1024)].sort())
+    assert.deepEqual([...html.matchAll(/<img\b[^>]*>/g)].map(tag => attribute(tag[0], 'src')),
+      urls.map(url => '../image/' + createHash('md5').update(url).digest('hex') + '.jpg'))
+  })
+
   await t.test('跨日期遵守图片并发上限，首批只要空出一个位置就开始下一张', async t => {
     const { default: Generator, ImageConcurrency } = require('../../dist/command/generate/base.js')
     assert.ok(Number.isSafeInteger(ImageConcurrency) && ImageConcurrency > 0)
@@ -303,7 +362,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     const [archive] = await renderHtml({ jobId: 'midnight', config, onProgress: options.onProgress })
     assert.equal(progress.at(-1).total, 0)
     progress.length = 0
-    await renderHtml({ jobId: 'two-volumes', config: { ...config, volumeSplitBy: 'year', imageQuilty: 'default' },
+    await renderHtml({ jobId: 'two-volumes', config: { ...config, volumeSplitBy: 'year', imageQuilty: 'auto' },
       onProgress: options.onProgress })
     assert.deepEqual(progress.at(-1), {
       stage: 'complete', pages: 2, total: 7, downloaded: 0, cached: 5, failed: 2,
@@ -342,7 +401,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.doesNotMatch(markdown, /sinaimg|video\.weibo|<img|data:image/)
     const beforeText = requests.length
     const textFiles = await renderHtml({ jobId: 'plain-text', onProgress: options.onProgress,
-      config: { ...descending, exportHtml: false, volumeSplitBy: 'year', imageQuilty: 'default' } })
+      config: { ...descending, exportHtml: false, volumeSplitBy: 'year', imageQuilty: 'auto' } })
     assert.equal(requests.length, beforeText)
     assert.deepEqual(textFiles.map(item => item.filename), [
       '合成账号(42)-微博整理-纯文本-第001卷(共002卷)-4条-(2025-01-01~2025-01-01).md',

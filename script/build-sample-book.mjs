@@ -128,7 +128,7 @@ try {
   await new GenerateCustomer().execute({
     config: {
       configList: [{ uid: author.id }], outputStartAtMs: 0, outputEndAtMs: Date.parse('2027-01-01T00:00:00+08:00'),
-      exportHtml: true, exportPdf: false, volumeSplitBy: 'single', postAtOrderBy: 'desc', imageQuilty: 'default',
+      exportHtml: true, exportPdf: false, volumeSplitBy: 'single', postAtOrderBy: 'desc', imageQuilty: 'auto',
     },
     onPage() { pages++ },
     onImages({ failed }) { assert.equal(failed, 0, '样书中有图片未成功保存') },

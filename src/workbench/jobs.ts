@@ -99,6 +99,11 @@ function integerOption(value: unknown, defaultValue: number | undefined, min: nu
   return number
 }
 
+function imageMode(value: unknown, withImages: boolean): BackupTaskConfig['imageQuilty'] {
+  if (!withImages || value === 'none') return 'none'
+  return value === 'raw' ? 'raw' : 'auto'
+}
+
 function normalizeConfig(input: NewTask): BackupTaskConfig {
   const targets = Array.isArray(input?.configList) ? input.configList : []
   if (targets.length === 0 || targets.length > 100) {
@@ -145,7 +150,7 @@ function normalizeConfig(input: NewTask): BackupTaskConfig {
     verifyDaily: input.isSkipFetch !== true && input.onlyRetry !== true && input.verifyDaily === true,
     outputStartAtMs: startDate,
     outputEndAtMs: integerOption(input.outputEndAtMs, undefined, startDate),
-    imageQuilty: ['none', 'default', 'raw', 'hd'].includes(input.imageQuilty) ? input.imageQuilty : 'default',
+    imageQuilty: imageMode(input.imageQuilty, exportPdf || exportHtml),
     postAtOrderBy: input.postAtOrderBy === 'desc' ? 'desc' : 'asc',
     volumeSplitBy,
     volumeSplitCount: exportHtml ? integerOption(input.volumeSplitCount, 5000, 1, 5000) : 5000,
@@ -167,6 +172,7 @@ function savedConfig(json: string): BackupTaskConfig {
   config.exportHtml ??= true
   config.exportPdf = config.exportPdf === true
   config.exportMarkdown = config.exportMarkdown === true
+  config.imageQuilty = imageMode(config.imageQuilty, config.exportPdf || config.exportHtml)
   return config
 }
 

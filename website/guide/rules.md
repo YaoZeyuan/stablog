@@ -111,9 +111,34 @@ description: 了解微博列表如何分页、分段和按 ID 去重，哪些数
 
 本地预览通过工作台读取新浪图床图片。`127.0.0.1` 开头的图片地址只对当前服务登记过的图片有效。重启服务或浏览大量图片后，旧地址可能失效。重新打开档案页即可获取当前地址。要把图片和正文一起带走，请保存带图 PDF 或 HTML。
 
-预览和导出共用本机缓存，按图片地址查找。域名、路径或查询参数变了，同一画面可能重新下载。新浪图床请求会带上微博来源信息，所以直接在浏览器打开原地址的结果可能不同。[哪些图片错误会重试？](./exceptions#images)
+预览和导出共用本机原图缓存，按图片地址查找。新浪图床请求会带上微博来源信息，所以直接在浏览器打开原地址的结果可能不同。[哪些图片错误会重试？](./exceptions#images)
 
-**标准、高清、原图**目前对微博原生配图采用相同的选址顺序，优先取微博提供的大图地址。切换这三档不保证提高分辨率，也不会在下载失败后自动换一档。选择 **无图** 才会省去配图下载。
+### 导出时如何处理图片？ {#export-images}
+
+**自动**和**原图**都使用微博大图。对于微博配图，工作台会将 `/mw690/`、`/thumbnail/` 等常见尺寸路径换成 `/large/`。同一次导出中，新浪图床的同名配图即使域名或查询参数不同，也会复用已下载的原件和已有的压缩件。其他站点的图片按地址区分。
+
+| 图片清晰度 | PDF 和 HTML 中的处理方式 |
+| --- | --- |
+| 自动（默认） | 超过 300 KB（300,000 字节）的位图转为 JPEG。其余静态图片保留原件 |
+| 原图 | 静态图片直接使用原件 |
+| 无图 | 不下载也不导出图片 |
+
+两种带图模式都只取 GIF 的第一帧转为 JPEG，大小不限。转为 JPEG 时质量设为 90，宽度超过 2048 像素才等比缩小。长图不另设高度上限，压缩后也不要求小于 300 KB。
+
+原件保存在 `imgPool` 中，压缩件保存在 `imgPool/compaction` 中。例如 `abc.gif` 对应 `compaction/abc.jpg`。再次导出可复用压缩件，本地预览仍使用原件。
+
+### 怎么确认 PDF 中的头像是否重复保存？ {#pdf-images}
+
+合卷时，同一卷内内容、尺寸和色彩设置一致的普通图片可以共用一份数据。不同裁切尺寸的头像即使同名，也会分别核对。每卷的图片索引保存在数据目录的 `稳部落输出的电子书/<任务 ID>/pdf-images/` 下，文件名与本机分卷对应，扩展名为 `.json`。索引只留在本机。
+
+在索引的 `images` 中搜索图片文件名。多条记录的 `object` 相同，就表示它们在该卷中只保存了一份。不同卷的编号相互独立。
+
+| 字段 | 含义 |
+| --- | --- |
+| `batch` 和 `sourceObject` | 临时打印批次的文件名和批次内的图片对象编号 |
+| `object` | 合卷后的 PDF 图片对象编号 |
+| `files` | 对应的原图、压缩件或电子书内的图片路径。浏览器没有提供明确对应关系时为空数组 |
+| `sha256` | PDF 内嵌图片数据的摘要。浏览器可能重新编码图片，摘要可能与磁盘原件不同 |
 
 ## 为什么分卷没装满就换卷？ {#volumes}
 
@@ -131,5 +156,5 @@ PDF 先分批排版，再合成可下载的分卷。每批最多 80 条微博，
 - [历史和断点复用](https://github.com/YaoZeyuan/stablog/blob/master/src/workbench/range-history.ts) · [账号重建](https://github.com/YaoZeyuan/stablog/blob/master/src/workbench/account-reset.ts) · [清理范围和恢复测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/account-reset.test.mjs)
 - [日期划分](https://github.com/YaoZeyuan/stablog/blob/master/src/workbench/date-range.ts) · [分段核对](https://github.com/YaoZeyuan/stablog/blob/master/src/workbench/range-scan.ts) · [历史复用测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/range-cache.test.mjs)
 - [请求路径](https://github.com/YaoZeyuan/stablog/blob/master/src/api/weibo.ts) · [文章识别](https://github.com/YaoZeyuan/stablog/blob/master/src/library/weibo-detail.ts) · [导出筛选与 HTML 分卷](https://github.com/YaoZeyuan/stablog/blob/master/src/command/generate/customer.ts)
-- [图片缓存](https://github.com/YaoZeyuan/stablog/blob/master/src/library/archive-image-cache.ts) · [PDF 分卷测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/pdf-volumes.test.mjs) · [纯文本导出](https://github.com/YaoZeyuan/stablog/blob/master/src/library/weibo-markdown-export.ts)
+- [图片缓存](https://github.com/YaoZeyuan/stablog/blob/master/src/library/archive-image-cache.ts) · [图片压缩](https://github.com/YaoZeyuan/stablog/blob/master/src/library/export-image.ts) · [PDF 分卷测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/pdf-volumes.test.mjs) · [纯文本导出](https://github.com/YaoZeyuan/stablog/blob/master/src/library/weibo-markdown-export.ts)
 :::

@@ -131,7 +131,7 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
 
   const artifacts = await renderHtml({
     jobId: 'preview-cache',
-    config: { exportHtml: true, exportPdf: false, configList: [{ uid: user.id }, { uid: other.id }], imageQuilty: 'hd', outputStartAtMs: 0,
+    config: { exportHtml: true, exportPdf: false, configList: [{ uid: user.id }, { uid: other.id }], imageQuilty: 'auto', outputStartAtMs: 0,
       outputEndAtMs: (timestamp + 1) * 1000, postAtOrderBy: 'asc', volumeSplitBy: 'single' },
   })
   assert.equal(artifacts.length, 2)
@@ -139,7 +139,8 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
     const zip = await readFile(artifact.archivePath)
     assert.equal(zip.readUInt32LE(0), 0x04034b50)
     assert.ok(zip.includes(Buffer.from('image/emotion-' + basename(png))))
-    assert.equal(zip.includes(Buffer.from('image/emotion-' + basename(gif))), artifact.id === '43-1')
+    assert.ok(!zip.includes(Buffer.from('image/emotion-' + basename(gif))))
+    assert.equal(zip.includes(Buffer.from('image/emotion-' + basename(gif, '.gif') + '.jpg')), artifact.id === '43-1')
   }
   assert.deepEqual(imageRequests, [image])
 })

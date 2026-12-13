@@ -220,6 +220,7 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px }
 .export-formats .check { margin-top: 0; font-weight: 600 }
 .export-formats .split-year { margin-left: auto; font-weight: 400 }
 #image-quality[hidden] + .field { grid-column: 1 / -1 }
+#image-hint { grid-column: 1 / -1; margin: 0 }
 @container (max-width: 414px) {
   .export-formats { column-gap: 8px }
   .export-formats .check { gap: 4px; font-size: 12px }

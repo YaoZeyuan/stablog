@@ -24,10 +24,11 @@ async function loadForm() {
   field('pdf-hint').textContent = '使用本机 Edge 或 Chrome 排版，Linux 也支持 Chromium。'
   Object.assign(field('export-pdf'), { checked: true, setCustomValidity(value) { this.validationMessage = value } })
   field('export-html').checked = false
+  field('image-mode').value = 'auto'
   Object.assign(field('pdf-limits'), { hidden: false, disabled: false })
   Object.assign(field('html-limits'), { hidden: true, disabled: true })
   field('volumeSplitCount').value = '5000'
-  Object.assign(field('pdf-volume-size'), { value: '500', defaultValue: '500', max: '5000' })
+  Object.assign(field('pdf-volume-size'), { value: '250', defaultValue: '250', max: '5000' })
   field('pdfVolumePostCount').value = ''
   const browser = createContext({
     Headers, AbortController, AbortSignal, URL,
@@ -50,6 +51,7 @@ async function loadForm() {
         if (field('export-pdf').checked) this.set('exportPdf', 'on')
         if (field('export-markdown').checked) this.set('exportMarkdown', 'on')
         if (field('export-html').checked) this.set('exportHtml', 'on')
+        if (!field('image-mode').disabled) this.set('images', field('image-mode').value)
         if (field('split-year').checked) this.set('volumeSplitBy', 'year')
         if (!field('html-limits').disabled) this.set('volumeSplitCount', field('volumeSplitCount').value)
         if (!field('pdf-limits').disabled) {
@@ -199,7 +201,7 @@ test('分卷表单使用共用的年份开关，HTML 和 PDF 分别限制条数�
   assert.match(html, /\bhidden\b/)
   assert.match(html, /\bdisabled\b/)
   for (const [name, min, max, value] of [
-    ['volumeSplitCount', 1, 5000, 5000], ['pdfVolumeSizeMb', 100, 5000, 500], ['pdfVolumePostCount', 1, 500000, undefined],
+    ['volumeSplitCount', 1, 5000, 5000], ['pdfVolumeSizeMb', 100, 5000, 250], ['pdfVolumePostCount', 1, 500000, undefined],
   ]) {
     const tag = input(name)
     for (const [attr, expected] of Object.entries({ type: 'number', step: 1, min, max })) {
@@ -232,22 +234,57 @@ test('默认整卷按发布时间升序，单独勾选纯文本不检测浏览�
   await browser.createBackup(browser.taskConfig())
   assert.equal(posted.exportMarkdown, true)
   assert.equal(posted.exportPdf || posted.exportHtml, false)
+  assert.equal(posted.imageQuilty, 'none')
   assert.equal(posted.postAtOrderBy, 'desc')
 })
 
-test('按年分卷在 500 和 5000 MB 之间切换默认值，保留自定义上限', async () => {
+test('PDF 和 HTML 共用自动、原图、无图，纯文本禁用图片设置且不改变已选模式', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  const select = markup.match(/<select name="images"[^>]+>([\s\S]*?)<\/select>/)[1]
+  assert.deepEqual([...select.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)].map(m => m.slice(1)), [
+    ['auto', '自动'], ['raw', '原图'], ['none', '无图'],
+  ])
+  const { browser, field } = await loadForm()
+  const mode = field('image-mode')
+  const hint = field('image-hint')
+  assert.equal(browser.taskConfig().imageQuilty, 'auto')
+  assert.match(hint.textContent, /300 KB.*JPEG 质量 90.*2048.*GIF.*首帧.*保留原图缓存/)
+  for (const [value, text] of [['none', /不下载/], ['raw', /原图.*GIF.*首帧/]]) {
+    mode.value = value
+    mode.change()
+    assert.equal(browser.taskConfig().imageQuilty, value)
+    assert.match(hint.textContent, text)
+  }
+  changeBackupOption(field, 'export-html', true)
+  assert.equal(browser.taskConfig().imageQuilty, 'raw')
+  changeBackupOption(field, 'export-pdf', false)
+  assert.equal(browser.taskConfig().imageQuilty, 'raw')
+  changeBackupOption(field, 'export-markdown', true)
+  changeBackupOption(field, 'export-html', false)
+  assert.equal(mode.disabled, true)
+  assert.equal(hint.hidden, true)
+  assert.equal(browser.taskConfig().imageQuilty, 'none')
+  changeBackupOption(field, 'export-html', true)
+  assert.equal(mode.disabled, false)
+  assert.equal(hint.hidden, false)
+  assert.equal(browser.taskConfig().imageQuilty, 'raw')
+})
+
+test('按年分卷在 250 和 5000 MB 之间切换默认值，保留自定义上限', async () => {
   const { browser, field } = await loadForm()
   const size = field('pdf-volume-size')
-  for (const [byYear, expected] of [[true, 5000], [false, 500]]) {
+  for (const [byYear, expected] of [[true, 5000], [false, 250]]) {
     changeBackupOption(field, 'split-year', byYear)
     assert.equal(size.value, String(expected))
     assert.equal(browser.taskConfig().pdfVolumeSizeMb, expected)
   }
-  size.value = '2800'
-  for (const byYear of [true, false]) {
-    changeBackupOption(field, 'split-year', byYear)
-    assert.equal(size.value, '2800')
-    assert.equal(browser.taskConfig().pdfVolumeSizeMb, 2800)
+  for (const custom of [500, 2800]) {
+    size.value = String(custom)
+    for (const byYear of [true, false]) {
+      changeBackupOption(field, 'split-year', byYear)
+      assert.equal(size.value, String(custom))
+      assert.equal(browser.taskConfig().pdfVolumeSizeMb, custom)
+    }
   }
   size.value = ''
   changeBackupOption(field, 'split-year', true)
@@ -263,11 +300,11 @@ test('按年开关独立于条数，PDF 额度随导出方式切换，空白条�
   }
   const limits = field('pdf-limits')
   const htmlLimits = field('html-limits')
-  assert.deepEqual(snapshot(), ['single', undefined, 500, undefined])
+  assert.deepEqual(snapshot(), ['single', undefined, 250, undefined])
   changeBackupOption(field, 'export-html', true)
   assert.equal(htmlLimits.hidden, false)
   assert.equal(htmlLimits.disabled, false)
-  assert.deepEqual(snapshot(), ['single', 5000, 500, undefined])
+  assert.deepEqual(snapshot(), ['single', 5000, 250, undefined])
   changeBackupOption(field, 'split-year', true)
   field('volumeSplitCount').value = '10'
   changeBackupOption(field, 'offline', true)
@@ -1449,7 +1486,10 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   assert.equal(typesetting.bar.value, 50)
   assert.equal(typesetting.bar.max, 123)
   const part = { number: 3, posts: 50, estimatedBytes: 123456789, writing: false }
-  assert.match(render({ ...pdf, pdfPart: part }, pdfConfig).text, /第 3 卷 · 50 条 · 预估 123.5 MB（上限 500 MB）/)
+  assert.match(render({ ...pdf, pdfPart: part }, pdfConfig).text, /第 3 卷 · 50 条 · 预估 123.5 MB（上限 250 MB）/)
+  const yearConfig = { ...pdfConfig.config, volumeSplitBy: 'year' }
+  assert.match(render({ ...pdf, pdfPart: part }, { config: yearConfig }).text, /上限 5000 MB/)
+  assert.match(render({ ...pdf, pdfPart: part }, { config: { ...yearConfig, pdfVolumeSizeMb: 500 } }).text, /上限 500 MB/)
   assert.match(render({ ...pdf, pdfPart: { ...part, writing: true } }, pdfConfig).text, /正在写入第 3 卷，完成后即可保存/)
   assert.equal(render({ ...pdf, stage: 'packing' }, pdfConfig).bar.max, 3)
   const downloads = render({ ...pdf, stage: 'complete', pdfProcessed: 123, completedVolumes: 1, reusedPdfs: 1, pdfVolumes: 1 }, {

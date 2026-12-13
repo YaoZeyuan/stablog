@@ -1,5 +1,5 @@
 declare namespace TaskConfig {
-  type imageQuilty = 'default' | 'none' | 'raw' | 'hd'
+  type imageQuilty = 'auto' | 'raw' | 'none'
   type maxBlogInBook = number // 自动分卷: 单本电子书中最大问题/文章数量
   type Record = {
     uid: string

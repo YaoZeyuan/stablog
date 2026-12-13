@@ -203,7 +203,7 @@ export async function renderHtml({
           printer ??= new (await import('./pdf.js')).PdfExporter(signal)
           for await (const batch of printer.batches(htmlDirectory, volume, skipped, config.postAtOrderBy)) {
             progress.pdfProcessed += batch.posts.length
-            await account.append(batch)
+            await account.append(batch, generator.imageCacheFiles)
             const pdfPart = account.currentPart
             update({ pdfPart: pdfPart.posts ? pdfPart : undefined })
           }

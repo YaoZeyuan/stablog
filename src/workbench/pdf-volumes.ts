@@ -1,18 +1,19 @@
 import { createHash } from 'node:crypto'
-import { appendFile, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { PDFDocument } from 'pdf-lib'
 import type { HtmlVolume } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { HtmlArtifact } from './html.js'
 import type { PrintedBatch } from './pdf.js'
 import { addDateBookmarks, copyBatchPages, finishPages, VolumeWriter } from './pdf-document.js'
+import { VolumeImages, type BatchImageFiles } from './pdf-image-index.js'
 import { pdfSizeMb } from './pdf-limits.js'
 
 const { default: StringUtil } = createRequire(import.meta.url)('../library/util/string.js') as typeof import('../library/util/string.js')
 type Post = PrintedBatch['posts'][number]
-type PendingPost = Post & { file: string; start: number; estimate: number }
+type PendingPost = Post & { file: string; imageFiles: BatchImageFiles; start: number; estimate: number }
 type Part = { first: string; last: string; posts: number; bytes: number }
 type Publish = (file: HtmlArtifact, reused: boolean, oversized: boolean) => Promise<void>
 export type PdfPartProgress = {
@@ -34,10 +35,11 @@ export function pdfPolicy(config: BackupTaskConfig) {
 async function assemble(posts: PendingPost[], title: string, signal?: AbortSignal) {
   const pdf = await PDFDocument.create()
   pdf.setTitle(title)
+  const images = new VolumeImages()
   const dates: string[] = []
   for (let i = 0; i < posts.length;) {
     signal?.throwIfAborted()
-    const file = posts[i].file
+    const { file, imageFiles } = posts[i]
     const indices: number[] = []
     while (i < posts.length && posts[i].file === file) {
       const { date, start, pages } = posts[i++]
@@ -46,12 +48,12 @@ async function assemble(posts: PendingPost[], title: string, signal?: AbortSigna
         dates.push(date)
       }
     }
-    await copyBatchPages(pdf, file, indices, signal)
+    await copyBatchPages(pdf, file, indices, images, imageFiles, signal)
   }
   addDateBookmarks(pdf, dates)
   await finishPages(pdf, posts)
   signal?.throwIfAborted()
-  return VolumeWriter.prepare(pdf)
+  return { writer: await VolumeWriter.prepare(pdf), images: images.records }
 }
 
 export class PdfVolumes {
@@ -71,7 +73,7 @@ export class PdfVolumes {
     private readonly onWriting?: (part: PdfPartProgress) => void,
   ) {
     const key = createHash('sha256').update(JSON.stringify([account.groupFingerprint, policy])).digest('hex')
-    this.prefix = join(output, account.authorUid + '-pdf-v6-' + key)
+    this.prefix = join(output, account.authorUid + '-pdf-v8-' + key)
     this.manifest = this.prefix + '.jsonl'
   }
 
@@ -120,17 +122,21 @@ export class PdfVolumes {
     }
   }
 
-  async append(batch: PrintedBatch) {
+  async append(batch: PrintedBatch, cacheFiles?: ReadonlyMap<string, string>) {
     this.signal?.throwIfAborted()
     const file = join(this.staging, this.account.authorUid + '-batch-' + (++this.sequence) + '.pdf')
     await writeFile(file, batch.bytes, { signal: this.signal, flag: 'wx' })
     const estimate = batch.bytes.byteLength / batch.posts.length
+    const imageFiles: BatchImageFiles = {}
+    for (const [id, names] of Object.entries(batch.imageFiles ?? {})) {
+      imageFiles[Number(id)] = names.map(name => cacheFiles?.get(name) ?? 'image/' + name)
+    }
     let start = 0
     for (const post of batch.posts) {
       if (this.pending.length && this.policy.byYear && post.date.slice(0, 4) !== this.pending[0].date.slice(0, 4)) {
         while (this.pending.length) await this.commit(file)
       }
-      this.pending.push({ ...post, file, start, estimate })
+      this.pending.push({ ...post, file, imageFiles, start, estimate })
       this.estimated += estimate
       start += post.pages
       if (this.pending.length >= this.policy.maxPosts) await this.commit(file)
@@ -162,7 +168,7 @@ export class PdfVolumes {
       const [first, last] = [posts[0].date, posts.at(-1).date].sort()
       const part = { first, last, posts: count, bytes: 0 }
       const file = this.artifact(part)
-      const writer = await assemble(posts, file.filename.slice(0, -4), this.signal)
+      const { writer, images } = await assemble(posts, file.filename.slice(0, -4), this.signal)
       part.bytes = writer.size
       if (part.bytes > this.policy.maxBytes && count > 1) {
         // 优先在相邻两天之间切卷。若单日就超限，可以在该日两条微博之间断开。
@@ -174,8 +180,14 @@ export class PdfVolumes {
       }
       const pendingFile = join(this.staging, file.id + '.pdf')
       await writer.write(pendingFile, this.signal)
+      // 仅最终切分结果写入索引。每卷一份，和临时批次分开，避免将缓存打进下载包。
+      const cache = join(dirname(file.archivePath), 'pdf-images')
+      const index = { pdf: basename(file.archivePath), images }
+      await mkdir(cache, { recursive: true })
+      await writeFile(pendingFile + '.json', JSON.stringify(index, null, 2), { signal: this.signal })
       this.signal?.throwIfAborted()
       await rename(pendingFile, file.archivePath)
+      await rename(pendingFile + '.json', join(cache, basename(file.archivePath, '.pdf') + '.json'))
       await appendFile(this.manifest, JSON.stringify(part) + '\n')
       this.saved.push({ part, file })
       await this.publish(file, false, part.bytes > this.policy.maxBytes)
