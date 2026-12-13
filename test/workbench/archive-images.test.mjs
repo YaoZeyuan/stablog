@@ -337,6 +337,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.ok(reversed.get('html/2025-01-01.html').includes('href="./2024-12-31.html">下一页'))
     assert.ok(reversed.get('html/2024-12-31.html').includes('href="./2025-01-01.html">上一页'))
     const markdown = await readFile(mixed.find(item => item.filename.endsWith('.md')).archivePath, 'utf8')
+    assert.match(markdown, /^# 合成账号（42）\n\n2024-12-31 至 2025-01-01 · 共 5 条微博\n\n## /)
     assert.match(markdown, /## 2025-01-01 00:00[\s\S]*## 2024-12-31 23:59\s+跨年前一秒/)
     assert.doesNotMatch(markdown, /sinaimg|video\.weibo|<img|data:image/)
     const beforeText = requests.length

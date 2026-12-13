@@ -156,6 +156,15 @@ test('工作台仅为活动 iframe 保存 JSON、ZIP、Markdown 和 PDF，沿用
   assert.deepEqual(reads.at(-1), [bundleUrl, 'same-origin'])
   assert.equal(Buffer.concat(written).toString(), 'file')
   assert.equal(replies.at(-1)[0].status, 'saved')
+  const pdf = { ...all, requestId: 'large', id: '42-1-pdf', filename: '分卷.pdf' }
+  environment.window.showSaveFilePicker = async ({ suggestedName }) => {
+    assert.equal(suggestedName, pdf.filename)
+    return { createWritable: () => new WritableStream({ write(bytes) { written.push(Buffer.from(bytes)) } }) }
+  }
+  await send(pdf, { isTrusted: true })
+  assert.deepEqual(reads.at(-1), [host + '/stablog/artifacts/job/42-1-pdf', 'same-origin'])
+  assert.equal(Buffer.concat(written).toString(), 'filefile')
+  assert.equal(replies.at(-1)[0].status, 'saved')
   const requests = reads.length
   environment.window.showSaveFilePicker = async () => { throw new DOMException('用户取消', 'AbortError') }
   await send(all, { isTrusted: true })

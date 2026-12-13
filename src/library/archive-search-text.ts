@@ -1,7 +1,7 @@
-import { isEmpty } from 'lodash'
 import { defaultTreeAdapter as tree, html, parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import type { TypeMblog } from '../type/namespace/weibo'
 import { renderWeiboText } from './archive-image-markup'
+import { visiblePostParts } from './weibo-detail'
 import { needsLongText, summaryText } from './weibo-long-text'
 import { markdownPost } from './weibo-markdown'
 
@@ -66,13 +66,12 @@ function articleText(article: TypeMblog['article']) {
 }
 
 export function archiveSearchText(post: TypeMblog) {
-  const quoted = post.retweeted_status
-  const visible = quoted && quoted.state !== 7 && quoted.state !== 8 && !isEmpty(quoted.user)
+  const { original, article } = visiblePostParts(post)
   return {
     body: body(post),
     // 已删除或不可见的原博只显示接口返回的提示，不显示原始备份中的文章。
-    quote: visible ? body(quoted, post.url_struct) : visibleText(quoted?.text),
-    article: articleText(post.article),
-    quoteArticle: visible ? articleText(quoted.article) : '',
+    quote: original ? body(original, post.url_struct) : visibleText(post.retweeted_status?.text),
+    article: articleText(article),
+    quoteArticle: articleText(original?.article),
   }
 }

@@ -85,6 +85,8 @@ export default class FetchCustomer {
         }
       })
     }
+    // 同一条转发内，同一篇文章即使请求失败也只尝试一次。空 ID 仍按层诊断。
+    const attemptedArticles = new Set<string>()
     // 单段长文，或详情页仍缺少的那一段，才使用单独的展开接口。
     for (let current = post; current?.user; current = current.retweeted_status) {
       if (needsLongText(current)) {
@@ -108,19 +110,18 @@ export default class FetchCustomer {
         })
       }
       const id = pendingArticleId(current, post)
-      if (id !== null) {
+      if (id !== null && !attemptedArticles.has(id)) {
+        if (id) attemptedArticles.add(id)
         await load(current, 'article', id, async () => {
           const result = await this.api.article(id, options.signal)
-          if (result.state === 'available') {
-            current.article = result.article
-            return
-          }
           // 转发和原微博可能引用同一篇文章。两层共用查询结果，保留列表正文和分享信息。
           for (let part = current; part?.user; part = part.retweeted_status) {
             if (pendingArticleId(part, post) !== id) continue
-            if (result.state === 'deleted') part.articleDeleted = true
+            if (result.state === 'available') part.article = result.article
+            else if (result.state === 'deleted') part.articleDeleted = true
             else part.articleUnavailable = true
           }
+          if (result.state === 'available') return
           options.onEvent?.({
             uid, postId: post.id, detailPostId: current.id, resourceId: id,
             ...(result.state === 'deleted' ? { event: 'article_deleted' } :

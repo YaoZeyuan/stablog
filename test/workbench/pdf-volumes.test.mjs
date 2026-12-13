@@ -48,10 +48,11 @@ async function bookmarks(file) {
   return { count: pages.length, output }
 }
 
-test('PDF 文件上限为 100 至 1000 MB，默认 500 MB，HTML 的条数不限制 PDF', () => {
+test('PDF 允许 100 至 5000 MB，按年默认 5000 MB，普通默认 500 MB，HTML 的条数不限制 PDF', () => {
   assert.deepEqual(pdfPolicy({ volumeSplitCount: 1 }), { maxBytes: 500000000, maxPosts: Infinity, byYear: false })
-  for (const mb of [100, 1000]) assert.equal(pdfPolicy({ pdfVolumeSizeMb: mb }).maxBytes, mb * 1e6)
-  for (const mb of [0, 99, 1001, 100.5]) assert.throws(() => pdfPolicy({ pdfVolumeSizeMb: mb }))
+  assert.deepEqual(pdfPolicy({ volumeSplitBy: 'year' }), { maxBytes: 5000000000, maxPosts: Infinity, byYear: true })
+  for (const mb of [100, 500, 1001, 5000]) assert.equal(pdfPolicy({ volumeSplitBy: 'year', pdfVolumeSizeMb: mb }).maxBytes, mb * 1e6)
+  for (const mb of [0, 99, 5001, 100.5]) assert.throws(() => pdfPolicy({ pdfVolumeSizeMb: mb }))
   for (const count of [0, 500001, 10.1]) assert.throws(() => pdfPolicy({ pdfVolumePostCount: count }))
 })
 
@@ -67,6 +68,27 @@ test('PDF 书签按年、月、日跳到本卷当日首条，跨批次同日不�
     '2024年': 0, '2024年02月': 0, '2024年02月29日': 0, '2024年03月': 3, '2024年03月01日': 3,
     '2025年': 5, '2025年01月': 5, '2025年01月03日': 5,
   } })
+})
+
+test('合卷从对应的临时批次读回二进制流，跨写入缓冲区时也保持内容完整', async t => {
+  const { make } = await setup(t)
+  const volumes = make()
+  const payload = PDFName.of('Payload')
+  for (const byte of [13, 41]) {
+    const pdf = await PDFDocument.create()
+    const data = new Uint8Array(1_100_000).fill(byte)
+    const ref = pdf.context.register(pdf.context.stream(data))
+    for (let i = 0; i < 2; i++) pdf.addPage([500, 600]).node.set(payload, ref)
+    await volumes.append({ bytes: await pdf.save(), posts: [{ date: '2025-10-01', pages: 2 }] })
+  }
+  const [file] = await volumes.flush()
+  const pdf = await PDFDocument.load(await readFile(file.archivePath))
+  const streams = pdf.getPages().map(page => page.node.lookup(payload))
+  assert.equal(streams.length, 4)
+  for (const [index, value] of [[0, 13], [2, 41]]) {
+    assert.equal(streams[index], streams[index + 1])
+    assert.ok(Buffer.from(streams[index].getContents()).equals(Buffer.alloc(1_100_000, value)))
+  }
 })
 
 test('年界、条数、按文件长度恢复都以微博为单位，损坏的后续分卷不会跳过', async t => {

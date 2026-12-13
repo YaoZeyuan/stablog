@@ -66,6 +66,19 @@ test('预览和导出均只在原博展示重复视频封面及单图，封面�
   }
 })
 
+test('预览与电子书只在原博内展示同 ID 文章，不同 ID 即使内容相同也保留', async () => {
+  const article = { title: '文章标题', content: '<p>文章正文</p>' }
+  const card = id => ({ article, page_info: { type: 'article', object_id: '1022:' + id } })
+  const original = card('2309404080000000000001')
+  const post = repost({ ...original, article: { ...article, content: '<p>文章正文<img src="old.jpg"></p>' } }, original)
+  for (const html of [preview.render([post]), await new Generator().processContent(Weibo.render([post]))]) {
+    assert.equal(html.match(/weibo-article-container/g).length, 1)
+    assert.match(html, /转发评语[\s\S]*weibo-rp[\s\S]*原博内容[\s\S]*文章标题[\s\S]*文章正文/)
+  }
+  const other = repost(card('2309404080000000000002'), original)
+  assert.equal(Weibo.render([other]).match(/weibo-article-container/g).length, 2)
+})
+
 test('图片仅过滤与原博重合的部分，缺 ID 时忽略图床签名差异', () => {
   const photo = 'https://wx1.sinaimg.cn/large/photo.png'
   const post = repost({

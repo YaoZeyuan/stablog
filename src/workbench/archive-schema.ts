@@ -106,7 +106,11 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
     // v2 同时核对分享卡关联的长链接，清除被旧版误认成文章的站外分享。
     if (version.user_version < 2) {
       await removeExternalArticleRetries(db)
-      await db.raw('PRAGMA user_version = 2')
+    }
+    if (version.user_version < 3) {
+      // 双层文章的显示位置可能改变，下一次搜索按原始微博重新生成命中片段。
+      await db('archive_search').whereNot('article', '').whereNot('quote_article', '').delete()
+      await db.raw('PRAGMA user_version = 3')
     }
   })
 }

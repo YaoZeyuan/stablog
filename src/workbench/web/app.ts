@@ -161,6 +161,8 @@ const offline = element<HTMLInputElement>('offline')
 const exportPdf = element<HTMLInputElement>('export-pdf')
 const exportMarkdown = element<HTMLInputElement>('export-markdown')
 const exportHtml = element<HTMLInputElement>('export-html')
+const splitYear = element<HTMLInputElement>('split-year')
+const pdfVolumeSize = element<HTMLInputElement>('pdf-volume-size')
 const pdfLimits = element<HTMLFieldSetElement>('pdf-limits')
 const htmlLimits = element<HTMLFieldSetElement>('html-limits')
 const pdfBrowserDialog = element<HTMLDialogElement>('pdf-browser-dialog')
@@ -1441,7 +1443,7 @@ function taskConfig() {
     exportPdf: withPdf,
     exportMarkdown: withMarkdown,
     exportHtml: withHtml,
-    pdfVolumeSizeMb: withPdf ? Number(get('pdfVolumeSizeMb') || 500) : undefined,
+    pdfVolumeSizeMb: withPdf ? Number(get('pdfVolumeSizeMb') || defaultPdfSize(splitYear.checked)) : undefined,
     pdfVolumePostCount: withPdf && pdfPostLimit ? Number(pdfPostLimit) : undefined,
     imageQuilty: get('images'),
     postAtOrderBy: get('order'),
@@ -1949,7 +1951,7 @@ async function saveArchive(request: SaveRequest) {
       const timer = window.setTimeout(() => {
         saves.delete(requestId)
         resolve({ status: 'failed', message: 'DSH 保存请求超时，请重试' })
-      }, request.type === 'stablog:save' && request.id === 'all' ? 3_600_000 : 300_000)
+      }, request.type === 'stablog:save' && (request.id === 'all' || request.id.endsWith('-pdf')) ? 3_600_000 : 300_000)
       saves.set(requestId, reply => {
         window.clearTimeout(timer)
         saves.delete(requestId)
@@ -2468,6 +2470,16 @@ async function checkPdfBrowser() {
   return false
 }
 
+function defaultPdfSize(byYear: boolean) {
+  return byYear ? pdfVolumeSize.max : pdfVolumeSize.defaultValue
+}
+
+splitYear.addEventListener('change', () => {
+  // 按年时尽量一年一卷。只替换原模式的默认值，保留其他自定义上限。
+  if (!pdfVolumeSize.value || Number(pdfVolumeSize.value) === Number(defaultPdfSize(!splitYear.checked))) {
+    pdfVolumeSize.value = defaultPdfSize(splitYear.checked)
+  }
+})
 exportHtml.addEventListener('change', updateExportFormats)
 exportMarkdown.addEventListener('change', updateExportFormats)
 exportPdf.addEventListener('change', () => {

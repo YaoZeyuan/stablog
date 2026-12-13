@@ -45,7 +45,7 @@ export async function writeMarkdown({ uid, author, posts, byYear, directory, sta
     const pending = join(staging, id + '.md')
     const hash = createHash('sha256')
     async function* content() {
-      let chunk = `# ${author.replace(/[\r\n]+/g, ' ')}（${uid}）\n\n${first} 至 ${last} · 共 ${end - start} 条微博 · 北京时间\n`
+      let chunk = `# ${author.replace(/[\r\n]+/g, ' ')}（${uid}）\n\n${first} 至 ${last} · 共 ${end - start} 条微博\n`
       for (let i = start; i < end; i++) {
         signal?.throwIfAborted()
         const post = posts[i]

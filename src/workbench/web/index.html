@@ -58,7 +58,7 @@
                 <label for="targets">微博主页链接或 UID</label>
                 <button type="button" id="my-uid" class="text-action" hidden>填入我的 UID</button>
               </div>
-              <textarea name="targets" id="targets" rows="2" placeholder="粘贴主页链接或数字 UID，每行一个账号" required></textarea>
+              <textarea name="targets" id="targets" rows="2" placeholder="粘贴主页链接或数字 UID，每行一个账号。示例: https://weibo.com/u/6534413254 或 https://weibo.com/tombkeeper" required></textarea>
             </div>
             <label class="check">
               <input type="checkbox" name="offline" id="offline"><span>跳过抓取，直接从本地数据导出</span>
@@ -76,18 +76,20 @@
                 <label class="field"><span>结束日期</span><input type="date" id="fetch-end" name="fetchEndDate" required></label>
               </div>
               <p id="fetch-hint" class="date-hint"></p>
-              <label class="check">
-                <input type="checkbox" name="fetchMode" value="rebuild" id="fetch-rebuild" autocomplete="off" aria-controls="rebuild-hint" aria-describedby="rebuild-hint">
-                <span>清空缓存，重新抓取</span>
-              </label>
+              <div class="fetch-modes">
+                <label class="check">
+                  <input type="checkbox" name="fetchMode" value="resume" id="fetch-resume" autocomplete="off" aria-controls="resume-hint" aria-describedby="resume-hint">
+                  <span>断点续传</span>
+                </label>
+                <label class="check">
+                  <input type="checkbox" name="fetchMode" value="rebuild" id="fetch-rebuild" autocomplete="off" aria-controls="rebuild-hint" aria-describedby="rebuild-hint">
+                  <span>清空缓存，重新抓取</span>
+                </label>
+              </div>
               <div id="rebuild-hint" class="fetch-hint" hidden>
                 <strong>将永久删除所填账号的本地档案和抓取记录。</strong>
                 核对登录和账号后，移除旧任务和下载入口，再从 2009 年 9 月 1 日抓到今天。磁盘上的图片缓存、导出文件和日志会保留。建议先导出 JSON 备份。
               </div>
-              <label class="check">
-                <input type="checkbox" name="fetchMode" value="resume" id="fetch-resume" autocomplete="off" aria-controls="resume-hint" aria-describedby="resume-hint">
-                <span>断点续传</span>
-              </label>
               <div id="resume-hint" class="fetch-hint" hidden>
                 <strong>保留本地档案，按账号合并补抓范围。</strong>
                 <ol>
@@ -123,8 +125,8 @@
               <p id="markdown-hint" class="date-hint" hidden>纯文本保存为 Markdown 文件（.md），不含图片和视频。</p>
               <fieldset id="pdf-limits" aria-label="PDF 拆分设置">
                 <label class="volume-limit">
-                  <span>每卷 PDF 体积上限（MB）<small>100–1,000 MB</small></span>
-                  <input type="number" name="pdfVolumeSizeMb" min="100" max="1000" step="1" value="500" required>
+                  <span>每卷 PDF 体积上限（MB）<small>100–5,000 MB</small></span>
+                  <input type="number" id="pdf-volume-size" name="pdfVolumeSizeMb" min="100" max="5000" step="1" value="500" required>
                 </label>
                 <label class="volume-limit">
                   <span>每卷 PDF 最多包含微博数</span>

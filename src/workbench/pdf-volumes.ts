@@ -7,7 +7,8 @@ import type { HtmlVolume } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { HtmlArtifact } from './html.js'
 import type { PrintedBatch } from './pdf.js'
-import { addDateBookmarks, finishPages, VolumeWriter } from './pdf-document.js'
+import { addDateBookmarks, copyBatchPages, finishPages, VolumeWriter } from './pdf-document.js'
+import { pdfSizeMb } from './pdf-limits.js'
 
 const { default: StringUtil } = createRequire(import.meta.url)('../library/util/string.js') as typeof import('../library/util/string.js')
 type Post = PrintedBatch['posts'][number]
@@ -19,11 +20,14 @@ export type PdfPartProgress = {
 }
 
 export function pdfPolicy(config: BackupTaskConfig) {
-  const mb = config.pdfVolumeSizeMb ?? 500
+  const byYear = config.volumeSplitBy === 'year'
+  const mb = config.pdfVolumeSizeMb ?? (byYear ? pdfSizeMb.year : pdfSizeMb.single)
   const count = config.pdfVolumePostCount
-  if (!Number.isInteger(mb) || mb < 100 || mb > 1000) throw new Error('每卷 PDF 大小应为 100 至 1000 MB 的整数')
+  if (!Number.isInteger(mb) || mb < pdfSizeMb.min || mb > pdfSizeMb.max) {
+    throw new Error(`每卷 PDF 大小应为 ${pdfSizeMb.min} 至 ${pdfSizeMb.max} MB 的整数`)
+  }
   if (count != null && (!Number.isInteger(count) || count < 1 || count > 500000)) throw new Error('PDF 每卷条数无效')
-  return { maxBytes: mb * 1_000_000, maxPosts: count ?? Infinity, byYear: config.volumeSplitBy === 'year' }
+  return { maxBytes: mb * 1_000_000, maxPosts: count ?? Infinity, byYear }
 }
 
 // 同一打印批次内的图片与字体有共享引用。按来源一次性复制所选物理页，避免逐页复制放大体积。
@@ -42,8 +46,7 @@ async function assemble(posts: PendingPost[], title: string, signal?: AbortSigna
         dates.push(date)
       }
     }
-    const source = await PDFDocument.load(await readFile(file, { signal }), { updateMetadata: false })
-    for (const page of await pdf.copyPages(source, indices)) pdf.addPage(page)
+    await copyBatchPages(pdf, file, indices, signal)
   }
   addDateBookmarks(pdf, dates)
   await finishPages(pdf, posts)

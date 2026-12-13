@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Knex } from 'knex'
 import { normalizeFetchRange } from './date-range.js'
+import { pdfSizeMb } from './pdf-limits.js'
 import { PdfBrowserError } from './system-browser.js'
 import { incompleteJobIds, pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
 import type { FetchOptions, WorkbenchFetcher } from '../command/fetch/customer.js'
@@ -127,6 +128,7 @@ function normalizeConfig(input: NewTask): BackupTaskConfig {
     throw new JobError('INVALID_CONFIG', error.message, 400)
   }
   const startDate = integerOption(input.outputStartAtMs, 0, 0)
+  const volumeSplitBy = input.volumeSplitBy === 'year' ? 'year' : 'single'
   const { exportPdf = true, exportMarkdown = false, exportHtml = false } = input
   const formats = [exportPdf, exportMarkdown, exportHtml]
   if (formats.some(value => typeof value !== 'boolean') || !formats.some(Boolean)) {
@@ -145,9 +147,9 @@ function normalizeConfig(input: NewTask): BackupTaskConfig {
     outputEndAtMs: integerOption(input.outputEndAtMs, undefined, startDate),
     imageQuilty: ['none', 'default', 'raw', 'hd'].includes(input.imageQuilty) ? input.imageQuilty : 'default',
     postAtOrderBy: input.postAtOrderBy === 'desc' ? 'desc' : 'asc',
-    volumeSplitBy: input.volumeSplitBy === 'year' ? 'year' : 'single',
+    volumeSplitBy,
     volumeSplitCount: exportHtml ? integerOption(input.volumeSplitCount, 5000, 1, 5000) : 5000,
-    pdfVolumeSizeMb: exportPdf ? integerOption(input.pdfVolumeSizeMb, 500, 100, 1000) : undefined,
+    pdfVolumeSizeMb: exportPdf ? integerOption(input.pdfVolumeSizeMb, pdfSizeMb[volumeSplitBy], pdfSizeMb.min, pdfSizeMb.max) : undefined,
     pdfVolumePostCount: exportPdf ? integerOption(input.pdfVolumePostCount, undefined, 1, 500000) : undefined,
     onlyRetry: input.isSkipFetch !== true && input.onlyRetry === true,
     isSkipFetch: input.isSkipFetch === true,

@@ -171,6 +171,43 @@ test('partial detail retries retain completed long text and only refetch the mis
   assert.equal(calls[2].searchParams.get('cid'), '1001604080000000000001')
 })
 
+test('转发和原博指向同一文章时每轮只请求一次，失败可重试，成功后两层都已补全', async () => {
+  const id = '2309404080000000000001'
+  const post = {
+    id: '1', user: { id: uid }, text: '转发正文',
+    page_info: { type: 'article', object_id: '1022:' + id },
+    retweeted_status: {
+      id: '2', user: { id: '3' }, text: '原微博正文',
+      page_info: { type: 'article', page_url: 'https://weibo.com/ttarticle/p/show?id=' + id },
+    },
+  }
+  const events = [], calls = []
+  const client = new FetchCustomer(async url => {
+    calls.push(url.searchParams.get('id'))
+    return Response.json(calls.length === 1 ? { ok: 0 } : fixture('article-current'))
+  })
+  let waits = 0
+  const run = input => client.fetchDetail(uid, input, {
+    ...options, async beforeRequest() { waits++ }, onEvent: event => events.push(event),
+  })
+  const failed = await run(post)
+  assert.equal(failed.complete, false)
+  assert.deepEqual(calls, [id])
+  assert.deepEqual(events.map(event => [event.event, event.resourceId]), [['detail_failed', id]])
+
+  const repaired = await run(JSON.parse(failed.raw_json))
+  const saved = JSON.parse(repaired.raw_json)
+  assert.equal(repaired.complete, true)
+  assert.equal(repaired.is_article, 1)
+  assert.equal(saved.text, '转发正文')
+  assert.equal(saved.retweeted_status.text, '原微博正文')
+  assert.equal(saved.article.title, 'Fixture article')
+  assert.deepEqual(saved.retweeted_status.article, saved.article)
+  assert.equal((await run(saved)).complete, true)
+  assert.deepEqual(calls, [id, id])
+  assert.equal(waits, 2)
+})
+
 test('转发与原文指向同一篇已删除的文章，只请求一次并保留两层列表正文', async () => {
   const id = '1001603714536686389900'
   const page_info = { type: 'article', object_id: '1022:' + id }
@@ -464,16 +501,19 @@ test('转发层有外链时仍补全微博长文和原博中的微博文章', as
   assert.equal(row.complete, true)
 })
 
-test('无法解析 ID 的微博文章仍保留失败记录', async () => {
+test('无法解析 ID 的微博文章按层保留失败记录，不因 ID 都为空而合并', async () => {
   const post = {
     id: '123', user: { id: uid }, text: '微博文章',
     page_info: { type: 'article', object_id: '1022:unknown', page_url: 'https://card.weibo.com/article/m/show/id/unknown' },
+    retweeted_status: { id: '456', user: { id: '2' }, text: '原博文章',
+      page_info: { type: 'article', page_url: 'https://weibo.com/ttarticle/p/show?id=invalid' } },
   }
   const client = new FetchCustomer(async () => assert.fail('缺少有效文章 ID 时不应发送请求'))
   const events = []
   assert.equal(fetchModule.isComplete(post), false)
   const row = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
   assert.equal(row.complete, false)
+  assert.deepEqual(events.map(event => event.detailPostId), ['123', '456'])
   assert.equal(events[0].event, 'detail_failed')
   assert.equal(events[0].detailType, 'article')
   assert.equal(events[0].error.reason, 'invalid_input')

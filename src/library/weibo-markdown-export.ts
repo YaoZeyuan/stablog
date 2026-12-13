@@ -1,7 +1,7 @@
-import { isEmpty } from 'lodash'
 import { defaultTreeAdapter as tree, html, parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 import { webLink } from './archive-image-markup.js'
+import { visiblePostParts } from './weibo-detail.js'
 import { needsLongText, summaryText } from './weibo-long-text.js'
 import { markdownSource } from './weibo-markdown.js'
 
@@ -41,7 +41,7 @@ function code(node: Element, block: boolean) {
   return '\n\n' + fence + language + '\n' + text.trimEnd() + '\n' + fence + '\n\n'
 }
 
-function renderBody(post: TypeMblog, shared?: Links) {
+function renderBody(post: TypeMblog, article?: TypeMblog['article'], shared?: Links) {
   // 转发的短链说明有时只出现在外层微博。优先使用当前层的说明。
   const links = [post.url_struct, shared].flatMap(list => Array.isArray(list) ? list : [])
   function link(address: string, label: string) {
@@ -106,20 +106,18 @@ function renderBody(post: TypeMblog, shared?: Links) {
     body = content(markdown.parse(markdownSource(text, raw), { async: false }))
   } else if (post.longTextLoaded && text === raw) body = plain(text)
   else body = content(text)
-  const article = post.article
   return [body.trim(), article?.title && '### ' + content(article.title), article?.content && content(article.content)]
     .filter(Boolean).join('\n\n')
 }
 
 /** 主微博的作者和时间由分卷写入方统一输出。转发内容独立缩进，保留其作者及文章。 */
 export function renderMarkdownPost(post: TypeMblog): string {
-  const body = renderBody(post)
-  const original = post.retweeted_status
-  if (!original) return body
-  const visible = original.state !== 7 && original.state !== 8 && !isEmpty(original.user)
-  const quoted = visible
-    ? ['**@' + (original.user.screen_name || original.user.id) + '**', renderBody(original, post.url_struct)]
+  const { original, article } = visiblePostParts(post)
+  const body = renderBody(post, article)
+  if (!post.retweeted_status) return body
+  const quoted = original
+    ? ['**@' + (original.user.screen_name || original.user.id) + '**', renderBody(original, original.article, post.url_struct)]
       .filter(Boolean).join('\n\n')
-    : renderBody({ text: original.text } as TypeMblog) || '原微博不可见'
+    : renderBody({ text: post.retweeted_status.text } as TypeMblog) || '原微博不可见'
   return [body, quote(quoted)].filter(Boolean).join('\n\n')
 }

@@ -4,6 +4,7 @@ import TypeWeibo from '../type/namespace/weibo'
 import CommonUtil from '../library/util/common'
 import { renderWeiboText, webLink } from '../library/archive-image-markup'
 import { weiboDay, weiboTime } from '../library/weibo-date'
+import { visiblePostParts } from '../library/weibo-detail'
 import { needsLongText, summaryText } from '../library/weibo-long-text'
 import { markdownPost } from '../library/weibo-markdown'
 import { visibleText } from '../library/archive-search-text'
@@ -174,7 +175,7 @@ class Base {
     }
     // 列表可能把原博的媒体再挂到转发上。只隐藏会在原博中实际展示的重复项。
     const quoted = mblog.retweeted_status
-    const original = quoted && quoted.state !== 7 && quoted.state !== 8 && !_.isEmpty(quoted.user) ? quoted : undefined
+    const { original, article } = visiblePostParts(mblog)
     const pictures = mblog.pics?.filter(pic => !original?.pics?.some(other =>
       pic.pid && other.pid ? pic.pid === other.pid : sameImage(pic.large.url, other.large.url)))
     const sharedVideo = sameVideo(mblog.page_info, original?.page_info)
@@ -200,7 +201,7 @@ class Base {
                   <PostText post={mblog} className="weibo-text" />
                 </div>
                 <PostMedia pictures={pictures} video={sharedVideo ? undefined : mblog.page_info} />
-                <PostArticle article={mblog.article} />
+                <PostArticle article={article} />
                 {original ? <div className="weibo-rp">
                   <div className="weibo-text">
                     <span className="quote-author">

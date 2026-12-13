@@ -12,6 +12,7 @@ export type TypeWeiboUserInfo = {
 }
 
 export type TypeWeiboArticleRecord = {
+  object_id?: string
   title: string
   content: string
   cover_img?: {

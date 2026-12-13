@@ -39,6 +39,29 @@ test('转发原文和两层微博文章都可阅读，纯文本长文按外层�
   assert.doesNotMatch(result, /<\w|配图|sinaimg|微博视频|t\.cn/)
 })
 
+test('每条转发只在引用内输出共用文章，两条独立转发都保留上下文', () => {
+  const id = '2309404736166309265587'
+  const article = { title: '北京真大', content: '<p>新发现</p>' }
+  const original = { ...post, text: '分享原文', article, page_info: { type: 'article', object_id: '1022:' + id } }
+  for (const text of ['转发评论一', '转发评论二']) {
+    const entry = { ...post, text, retweeted_status: original, article: { ...article, object_id: id } }
+    const before = structuredClone(entry)
+    assert.equal(renderMarkdownPost(entry), text + '\n\n> **@我**\n>\n> 分享原文\n>\n> ### 北京真大\n>\n> 新发现')
+    assert.deepEqual(entry, before)
+  }
+})
+
+test('旧档案缺少文章 ID 时须标题和内容都相同，不可见或缺正文的原博不能遮掉外层文章', () => {
+  const article = { title: '同名', content: '外层正文' }
+  const render = original => renderMarkdownPost({ ...post, text: '评论', article,
+    retweeted_status: { ...post, text: '原博', article: { ...article }, ...original } })
+  assert.equal(render({}).match(/外层正文/g).length, 1)
+  assert.match(render({ article: { ...article, content: '另一篇' } }), /\n### 同名\n\n外层正文[\s\S]*> 另一篇/)
+  for (const original of [{ user: null }, { state: 7 }, { state: 8 }, { article: { title: '同名', content: '' } }]) {
+    assert.match(render(original), /^评论\n\n### 同名\n\n外层正文\n\n> /)
+  }
+})
+
 test('Markdown 博文保留正文格式，移除引用式图片、视频链接和脚本', () => {
   const source = ['## 阅读笔记', '**看法** `[允悲]`', '> 引用', '[资料](https://example.org/source)',
     '![插图][pic]', '[pic]: https://example.org/resource', '[片段](' + video + ')',

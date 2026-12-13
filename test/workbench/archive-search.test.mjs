@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import Database from 'better-sqlite3'
+import knex from 'knex'
+import { prepareArchiveSchema } from '../../dist/workbench/archive-schema.js'
+import { searchArchive } from '../../dist/workbench/archive-search.js'
 import { startWorkbench } from '../../dist/workbench/server.js'
 
 const alice = { id: '1000000001', screen_name: '账号甲' }
@@ -27,9 +30,33 @@ posts[20] = {
     article: { title: '客船航线', content: '<p>经过白沙湾</p>' },
   },
 }
+// 有的列表同时把原文的文章卡附在外层。
+posts[20].article = { ...posts[20].retweeted_status.article }
 const [left, right] = posts.slice(19, 21)
 const other = { id: '6000000000000001', user: bob, text: '双峰 乙的私藏', created_timestamp_at: start }
 const ids = items => items.map(item => item.id)
+
+test('升级后只重建双层文章的旧搜索缓存，保留原记录和其他索引', async t => {
+  // 工作台启动前不能导入应用的默认数据库连接，否则会提前绑定数据目录。
+  const db = knex({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  t.after(() => db.destroy())
+  const schema = await readFile(new URL('../../dist/command/init.sql', import.meta.url), 'utf8')
+  await prepareArchiveSchema(db, schema)
+  await db.raw('PRAGMA user_version = 2')
+  await db('total_mblog').insert([left, right].map(p => ({
+    id: p.id, account_uid: alice.id, post_publish_at: p.created_timestamp_at, raw_json: JSON.stringify(p),
+  })))
+  const cache = { account_uid: alice.id, body: '', quote: '' }
+  await db('archive_search').insert([
+    { ...cache, post_id: left.id, article: '海岛图鉴', quote_article: '' },
+    { ...cache, post_id: right.id, article: '客船航线', quote_article: '客船航线' },
+  ])
+  await prepareArchiveSchema(db, schema)
+  assert.deepEqual(await db('archive_search').pluck('post_id'), [left.id])
+  const hits = await searchArchive(db, alice.id, '客船航线', 'asc', new AbortController().signal)
+  assert.deepEqual(hits[0].matches.map(match => match.source), ['转发文章'])
+  assert.equal((await db('total_mblog').where({ id: right.id }).first()).raw_json, JSON.stringify(right))
+})
 
 test('本地档案可跨页搜索当前账号的可见内容并定位原微博', async t => {
   const tmp = resolve('tmp')
@@ -91,6 +118,7 @@ test('本地档案可跨页搜索当前账号的可见内容并定位原微博',
       const results = await search(word)
       assert.deepEqual(ids(results), [post.id], word)
       const [{ createdAt, matches }] = results
+      assert.deepEqual(matches.map(match => match.source), [source], word)
       assert.equal(createdAt, post.created_timestamp_at)
       const hit = matches.find(match => match.source === source)
       assert.ok(hit?.snippet.includes(word), word)

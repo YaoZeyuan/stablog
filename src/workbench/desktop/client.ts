@@ -88,8 +88,8 @@ type Loader = {
     return url
   }
 
-  // 整包可能有数 GB。宿主支持系统保存对话框时直接写流，否则沿用 DSH 的文件保存接口。
-  async function saveBundle(url: URL, filename: string, signal: AbortSignal) {
+  // 单卷 PDF 和整包都可能有数 GB。能打开系统保存对话框时直接写流。
+  async function saveStream(url: URL, filename: string, signal: AbortSignal) {
     const host = window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }
     if (!host.showSaveFilePicker || !navigator.userActivation?.isActive) return
     let file: FileSystemFileHandle
@@ -215,8 +215,8 @@ type Loader = {
                 const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension
                 let result
                 try {
-                  const streamed = !json && request.id === 'all' && event.isTrusted && context.fileActions.canSaveAs
-                    ? await saveBundle(download, filename, abort.signal) : undefined
+                  const streamed = !json && (request.id === 'all' || format === 'pdf') && event.isTrusted && context.fileActions.canSaveAs
+                    ? await saveStream(download, filename, abort.signal) : undefined
                   result = streamed ?? await context.fileActions.save({
                     url: download.href,
                     name: filename,

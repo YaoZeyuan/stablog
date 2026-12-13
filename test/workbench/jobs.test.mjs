@@ -933,6 +933,20 @@ test('新建和跳过抓取均默认仅 PDF，格式至少选一种，分卷名�
   }
 })
 
+test('任务按年默认 5000 MB，指定的上限优先，超出范围时拒绝创建', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const offline = { ...config, isSkipFetch: true, volumeSplitBy: 'year' }
+  for (const mb of [99, 5001, 2000.5]) {
+    await assert.rejects(jobs.create({ ...offline, pdfVolumeSizeMb: mb }), { status: 400, code: 'INVALID_CONFIG' })
+  }
+  for (const mb of [undefined, 500, 2800, 5000]) {
+    const job = await jobs.create({ ...offline, pdfVolumeSizeMb: mb })
+    assert.equal(job.config.pdfVolumeSizeMb, mb ?? 5000)
+    await state(jobs, 'complete', job.id)
+  }
+})
+
 test('旧分卷再次保存时补全 UID 和总卷数，同名账号和不同格式各自计数，不改原始记录', async t => {
   const f = await fixture(t)
   const jobs = await f.open()

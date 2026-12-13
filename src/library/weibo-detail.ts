@@ -1,3 +1,4 @@
+import { isEmpty } from 'lodash'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 import { needsLongText } from './weibo-long-text.js'
 
@@ -101,6 +102,26 @@ export function articleId(post: TypeMblog, root = post): string | null {
 
 export function articleResolved(post: TypeMblog) {
   return !!post.article || post.articleDeleted === true || post.articleUnavailable === true
+}
+
+function savedArticleId(post: TypeMblog, root: TypeMblog) {
+  return numericId(post.article?.object_id) || articleId(post, root)
+    || numericId(post.page_info?.object_id) || numericId(post.page_info?.page_id)
+}
+
+/** 同一条转发的两层都可能附带原博文章。只在原博可见且有正文时省去外层的副本。 */
+export function visiblePostParts(post: TypeMblog) {
+  const quoted = post.retweeted_status
+  const original = quoted && quoted.state !== 7 && quoted.state !== 8 && !isEmpty(quoted.user) ? quoted : undefined
+  const article = post.article
+  if (!article || !original?.article?.content?.trim()) return { original, article }
+  const outerId = savedArticleId(post, post)
+  const innerId = savedArticleId(original, post)
+  // 旧档案缺少编号时，只凭标题无法判定是同一篇文章。
+  const duplicate = outerId && innerId
+    ? outerId === innerId
+    : article.title === original.article.title && article.content === original.article.content
+  return { original, article: duplicate ? undefined : article }
 }
 
 export function pendingArticleId(post: TypeMblog, root = post) {

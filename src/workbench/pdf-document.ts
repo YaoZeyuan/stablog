@@ -1,8 +1,8 @@
 import { createWriteStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString, PDFWriter, rgb, StandardFonts, type PDFPage,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream, PDFString, PDFWriter, rgb, StandardFonts, type PDFPage,
   appendBezierCurve, closePath, concatTransformationMatrix, fill, lineTo, moveTo, popGraphicsState, pushGraphicsState, setFillingColor,
 } from 'pdf-lib'
 
@@ -109,6 +109,35 @@ export async function finishPages(document: PDFDocument, posts: { pages: number 
   }
 }
 
+// pdf-lib 从 Buffer 解析图片、字体等原始流时会保留整个批次的内存。
+// 合卷只保留它们在临时文件中的位置，长度仍参与 PDF 布局和精确分卷。
+class BatchStream extends PDFStream {
+  constructor(dict: PDFDict, readonly file: string, readonly start: number, readonly length: number) {
+    super(dict)
+  }
+
+  getContentsSize() { return this.length }
+}
+
+export async function copyBatchPages(pdf: PDFDocument, file: string, indices: number[], signal?: AbortSignal) {
+  const bytes = await readFile(file, { signal })
+  const source = await PDFDocument.load(bytes, { updateMetadata: false })
+  const { context } = pdf
+  const previous = context.largestObjectNumber
+  for (const page of await pdf.copyPages(source, indices)) pdf.addPage(page)
+  // 只处理本批次新增且可定位到原文件的流。独立生成的内容仍由 pdf-lib 保存。
+  for (let n = previous + 1; n <= context.largestObjectNumber; n++) {
+    const ref = PDFRef.of(n)
+    const stream = context.lookup(ref)
+    if (!(stream instanceof PDFRawStream) || stream.contents.buffer !== bytes.buffer) continue
+    const start = stream.contents.byteOffset - bytes.byteOffset
+    const length = stream.contents.byteLength
+    if (start >= 0 && start + length <= bytes.length) {
+      context.assign(ref, new BatchStream(stream.dict, file, start, length))
+    }
+  }
+}
+
 // PDFWriter 已经计算了各间接对象的偏移和 xref。按同一布局分块写文件，
 // 避免 PDFDocument.save 再创建一块与整卷等大的连续内存。
 export class VolumeWriter extends PDFWriter {
@@ -116,7 +145,8 @@ export class VolumeWriter extends PDFWriter {
     await pdf.flush()
     const writer = new VolumeWriter(pdf.context, 500)
     const layout = await writer.computeBufferSize()
-    function* chunks() {
+    async function* chunks(signal?: AbortSignal) {
+      let batch: { file: string; bytes: Buffer } | undefined
       let buffer = Buffer.allocUnsafe(1024 * 1024)
       let offset = 0
       const text = (value: string) => { offset += buffer.write(value, offset, 'ascii') }
@@ -130,7 +160,16 @@ export class VolumeWriter extends PDFWriter {
           offset = 0
         }
         text(ref.objectNumber + ' ' + ref.generationNumber + ' obj\n')
-        offset += object.copyBytesInto(buffer, offset)
+        if (object instanceof BatchStream) {
+          if (batch?.file !== object.file) {
+            batch = { file: object.file, bytes: await readFile(object.file, { signal }) }
+          }
+          const data = batch.bytes.subarray(object.start, object.start + object.length)
+          if (data.length !== object.length) throw new Error('PDF 临时批次不完整')
+          offset += PDFRawStream.of(object.dict, data).copyBytesInto(buffer, offset)
+        } else {
+          offset += object.copyBytesInto(buffer, offset)
+        }
         text('\nendobj\n\n')
       }
       if (offset) yield buffer.subarray(0, offset)
@@ -145,7 +184,7 @@ export class VolumeWriter extends PDFWriter {
     return {
       size: layout.size,
       async write(filename: string, signal?: AbortSignal) {
-        await pipeline(chunks(), createWriteStream(filename, { flags: 'wx' }), { signal })
+        await pipeline(chunks(signal), createWriteStream(filename, { flags: 'wx' }), { signal })
         if ((await stat(filename)).size !== layout.size) throw new Error('PDF 文件写入不完整')
       },
     }

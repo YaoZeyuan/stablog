@@ -27,7 +27,7 @@ async function loadForm() {
   Object.assign(field('pdf-limits'), { hidden: false, disabled: false })
   Object.assign(field('html-limits'), { hidden: true, disabled: true })
   field('volumeSplitCount').value = '5000'
-  field('pdfVolumeSizeMb').value = '500'
+  Object.assign(field('pdf-volume-size'), { value: '500', defaultValue: '500', max: '5000' })
   field('pdfVolumePostCount').value = ''
   const browser = createContext({
     Headers, AbortController, AbortSignal, URL,
@@ -53,7 +53,7 @@ async function loadForm() {
         if (field('split-year').checked) this.set('volumeSplitBy', 'year')
         if (!field('html-limits').disabled) this.set('volumeSplitCount', field('volumeSplitCount').value)
         if (!field('pdf-limits').disabled) {
-          this.set('pdfVolumeSizeMb', field('pdfVolumeSizeMb').value)
+          this.set('pdfVolumeSizeMb', field('pdf-volume-size').value)
           this.set('pdfVolumePostCount', field('pdfVolumePostCount').value)
         }
       }
@@ -199,7 +199,7 @@ test('分卷表单使用共用的年份开关，HTML 和 PDF 分别限制条数�
   assert.match(html, /\bhidden\b/)
   assert.match(html, /\bdisabled\b/)
   for (const [name, min, max, value] of [
-    ['volumeSplitCount', 1, 5000, 5000], ['pdfVolumeSizeMb', 100, 1000, 500], ['pdfVolumePostCount', 1, 500000, undefined],
+    ['volumeSplitCount', 1, 5000, 5000], ['pdfVolumeSizeMb', 100, 5000, 500], ['pdfVolumePostCount', 1, 500000, undefined],
   ]) {
     const tag = input(name)
     for (const [attr, expected] of Object.entries({ type: 'number', step: 1, min, max })) {
@@ -235,6 +235,25 @@ test('默认整卷按发布时间升序，单独勾选纯文本不检测浏览�
   assert.equal(posted.postAtOrderBy, 'desc')
 })
 
+test('按年分卷在 500 和 5000 MB 之间切换默认值，保留自定义上限', async () => {
+  const { browser, field } = await loadForm()
+  const size = field('pdf-volume-size')
+  for (const [byYear, expected] of [[true, 5000], [false, 500]]) {
+    changeBackupOption(field, 'split-year', byYear)
+    assert.equal(size.value, String(expected))
+    assert.equal(browser.taskConfig().pdfVolumeSizeMb, expected)
+  }
+  size.value = '2800'
+  for (const byYear of [true, false]) {
+    changeBackupOption(field, 'split-year', byYear)
+    assert.equal(size.value, '2800')
+    assert.equal(browser.taskConfig().pdfVolumeSizeMb, 2800)
+  }
+  size.value = ''
+  changeBackupOption(field, 'split-year', true)
+  assert.equal(size.value, '5000')
+})
+
 test('按年开关独立于条数，PDF 额度随导出方式切换，空白条数不继承 HTML 上限', async () => {
   const { browser, field } = await loadForm()
   browser.fetch = async () => Response.json({ available: true })
@@ -254,8 +273,8 @@ test('按年开关独立于条数，PDF 额度随导出方式切换，空白条�
   changeBackupOption(field, 'offline', true)
   assert.equal(limits.hidden, false)
   assert.equal(limits.disabled, false)
-  assert.deepEqual(snapshot(), ['year', 10, 500, undefined])
-  field('pdfVolumeSizeMb').value = '1000'
+  assert.deepEqual(snapshot(), ['year', 10, 5000, undefined])
+  field('pdf-volume-size').value = '1000'
   field('pdfVolumePostCount').value = '500000'
   assert.deepEqual(snapshot(), ['year', 10, 1000, 500000])
   changeBackupOption(field, 'offline', false)
@@ -272,7 +291,7 @@ test('按年开关独立于条数，PDF 额度随导出方式切换，空白条�
   assert.equal(htmlLimits.disabled, true)
   assert.deepEqual(snapshot(), ['single', undefined, 1000, 500000])
   changeBackupOption(field, 'export-html', true)
-  field('pdfVolumeSizeMb').value = ''
+  field('pdf-volume-size').value = ''
   changeBackupOption(field, 'export-pdf', false)
   assert.equal(limits.disabled, true)
   assert.deepEqual(snapshot(), ['single', 10, undefined, undefined])
@@ -374,6 +393,8 @@ test('浏览器检测失败可显式切换为仅导出 HTML，过期结果不会
 test('重新抓取和断点续传互斥，展示执行说明，锁定全部日期，退出后还原之前选择', async () => {
   const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
   assert.doesNotMatch(markup, /逐日核对|只补抓已记录的失败项|自定义导出设置/)
+  const modes = markup.match(/<div class="fetch-modes">([^]*?)<\/div>/)[1]
+  assert.match(modes, /id="fetch-resume"[^]*?断点续传[^]*?id="fetch-rebuild"[^]*?清空缓存，重新抓取/)
   assert.match(markup, /清空缓存，重新抓取[^]*?永久删除[^]*?图片缓存/)
   assert.match(markup, /断点续传[^]*?尚未覆盖[^]*?长文和文章[^]*?上一个月 1 日[^]*?重叠日期只查一次/)
   const { browser, start, end, field } = await loadForm()
