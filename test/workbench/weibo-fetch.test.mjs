@@ -83,6 +83,100 @@ test('invalid or inconsistent search results cannot become an empty date', async
   await assert.rejects(mismatch.fetchWorkbenchUser('321', options), { code: 'WEIBO_UNAVAILABLE' })
 })
 
+test('工作台逐条隔离异常，一页只生成一次可复现的错误，权限占位独立统计', async () => {
+  const base = {
+    idstr: '101', mid: '101', mblogid: 'valid', created_at: 'Wed Feb 01 12:34:56 +0800 2017',
+    user: { idstr: uid, screen_name: '示例', profile_image_url: '', profile_url: '/u/' + uid }, text: '正文',
+  }
+  const list = [
+    base,
+    { ...base, idstr: '102', user: undefined, text: '抱歉，由于作者设置，你暂时没有这条微博的查看权限哦。' },
+    { ...base, idstr: '103', user: undefined },
+    { ...base, idstr: '104', created_at: 'Fri Feb 31 12:34:56 +0800 2017' },
+    { ...base, idstr: '105', user: { ...base.user, profile_url: 'http://[' } },
+    { ...base, idstr: '106', mid: '-2', text: null },
+    null,
+    { ...base, idstr: '108' },
+  ]
+  const raw = JSON.stringify({ ok: 1, data: { total: '420', list } })
+  const traces = []
+  const client = new FetchCustomer(async () => new Response(raw), () => ({
+    response(status, value) { traces.push([status, value]) },
+    failure(error) { traces.push(error) },
+  }))
+  const result = await client.fetchWorkbenchPage(uid, page, { ...options, allowPartialPage: true })
+  assert.equal(result.total, 420)
+  assert.deepEqual(result.posts.map(post => post.id), ['101', '108'])
+  assert.deepEqual(result.skippedPostIds, ['102'])
+  assert.deepEqual(result.failedItems.map(({ index, postId, field }) => [index, postId, field]), [
+    [2, '103', 'data.list.2.user'], [3, '104', 'data.list.3.created_at'],
+    [4, '105', 'data.list.4.user.profile_url'], [5, '106', 'data.list.5.mid'], [6, undefined, 'data.list.6'],
+  ])
+  assert.ok(result.failedItems.every(item => item.issue))
+  const error = result.pageError
+  assert.ok(error instanceof Error)
+  assert.deepEqual(traces, [[200, raw], error])
+  assert.equal(error.rawBody, raw)
+  assert.equal(error.recordId, '103')
+  assert.equal(error.issueCount, 6)
+  assert.equal(error.otherIssues[0].fieldValue, list[3].created_at)
+  assert.equal(error.otherIssues[1].fieldValue, 'http://[')
+  await assert.rejects(client.fetchWorkbenchPage(uid, page, options),
+    { reason: 'schema', field: 'data.list.2.user', rawBody: raw })
+})
+
+test('工作台把跨账号或时间越界的微博记入原请求，保留时间边界与转发原文', async () => {
+  const base = {
+    mid: '1', mblogid: 'test', created_at: 'Wed Feb 01 00:00:00 +0800 2017', text: '正文',
+    user: { idstr: uid, screen_name: '示例', profile_image_url: '', profile_url: '/u/' + uid },
+  }
+  const other = { ...base, idstr: '2', user: { ...base.user, idstr: '999' } }
+  const earlier = { ...base, idstr: '3', created_at: 'Tue Jan 31 23:59:59 +0800 2017' }
+  const list = [
+    { ...base, idstr: '1', retweeted_status: other }, other, earlier,
+    { ...base, idstr: '4', created_at: 'Thu Feb 02 00:00:00 +0800 2017' },
+    { ...base, idstr: '5', created_at: 'Wed Feb 01 23:59:59 +0800 2017', retweeted_status: earlier },
+  ]
+  const raw = JSON.stringify({ ok: 1, data: { total: 5, list } })
+  const failures = []
+  const client = new FetchCustomer(async () => new Response(raw), () => ({
+    response() {}, failure(error) { failures.push(error) },
+  }))
+  assert.equal((await client.fetchWorkbenchPage(uid, page, options)).posts.length, 5)
+  const { posts, total, failedItems, pageError } = await client.fetchWorkbenchPage(uid, page, { ...options, allowPartialPage: true })
+  assert.equal(total, 5)
+  assert.deepEqual(posts.map(post => [post.id, post.retweeted_status.id]), [['1', '2'], ['5', '3']])
+  assert.deepEqual(failedItems.map(({ index, postId, field }) => [index, postId, field]), [
+    [1, '2', 'data.list.1.user.idstr'], [2, '3', 'data.list.2.created_at'], [3, '4', 'data.list.3.created_at'],
+  ])
+  assert.deepEqual(failures, [pageError])
+  assert.equal(pageError.rawBody, raw)
+  assert.equal(pageError.fieldValue, '999')
+  assert.equal(pageError.recordId, '2')
+  assert.equal(pageError.otherIssues[0].fieldValue, earlier.created_at)
+})
+
+test('逐条隔离允许整页占位或单条异常，仍拒绝无效整页、登录失效和限流', async () => {
+  const hidden = {
+    idstr: '42', mblogid: 'example', mid: '42', created_at: 'Wed Feb 01 12:34:56 +0800 2017',
+    text: '抱歉，由于作者设置，你暂时没有这条微博的查看权限哦。',
+  }
+  const read = body => new FetchCustomer(async () => Response.json(body))
+    .fetchWorkbenchPage(uid, page, { ...options, allowPartialPage: true })
+  const data = { total: 99, list: [hidden] }
+  assert.deepEqual(await read({ ok: 1, data }), { total: 99, posts: [], skippedPostIds: ['42'] })
+  const invalid = await read({ ok: 1, data: { ...data, list: [{ ...hidden, text: '缺少作者的正文' }] } })
+  assert.deepEqual(invalid.posts, [])
+  assert.equal(invalid.failedItems.length, 1)
+  assert.equal(invalid.pageError.field, 'data.list.0.user')
+  for (const body of [
+    { ok: 0, data }, { ok: 1, data: { total: 99 } }, { ok: 1, data: { ...data, total: '未知' } },
+    { ok: 1, data: { ...data, total: 0 } }, { ok: 1, data: { ...data, list: Array(51).fill(hidden) } },
+  ]) await assert.rejects(read(body), { reason: 'schema' })
+  await assert.rejects(read({ ok: 1, data: { ...data, login: false } }), { code: 'LOGIN_REQUIRED' })
+  await assert.rejects(read({ ok: 1, data, msg: '访问频繁' }), { code: 'WEIBO_RATE_LIMITED' })
+})
+
 test('search failures identify the endpoint, original response and complete schema path', async () => {
   const endpoint = '/ajax/statuses/searchProfile'
   const search = fixture('search-profile')

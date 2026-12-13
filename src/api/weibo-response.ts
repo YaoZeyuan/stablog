@@ -10,7 +10,7 @@ const user = z.looseObject({
   idstr: id,
   screen_name: z.string(),
   profile_image_url: z.string(),
-  profile_url: z.string(),
+  profile_url: z.string().refine(value => URL.canParse(value, 'https://weibo.com/'), '无效的微博主页地址'),
   avatar_large: z.string().optional(),
   avatar_hd: z.string().optional(),
 }).transform((value): TypeWeiboUserInfo => ({
@@ -26,14 +26,13 @@ export const profileResponse = z.object({
 })
 
 // 微博固定使用英文星期、月份和 +0800。反向核对日期，避免 Date.parse 把 2 月 31 日等日期自动滚入下月。
-function parseCreatedAt(value: string) {
+function validCreatedAt(value: string) {
   const parts = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) (\d{2}) (\d{2}:\d{2}:\d{2}) \+0800 (\d{4})$/.exec(value)
-  if (!parts) throw new TypeError('无效的微博发布时间')
+  if (!parts) return false
   const [, weekday, month, day, time, year] = parts
   const timestamp = Date.parse(value)
   const local = new Date(timestamp + 8 * 3600 * 1000).toUTCString()
-  if (local !== `${weekday}, ${day} ${month} ${year} ${time} GMT`) throw new TypeError('无效的微博发布日期')
-  return timestamp / 1000
+  return local === `${weekday}, ${day} ${month} ${year} ${time} GMT`
 }
 
 const image = z.looseObject({ url: z.string().min(1) })
@@ -82,7 +81,7 @@ const hiddenRepost = z.object({
   .transform((item): TypeMblog => ({ ...item, id: item.idstr ?? '', user: null, created_timestamp_at: 0 }))
 
 const post: z.ZodType<TypeMblog> = z.looseObject({
-  created_at: z.string(),
+  created_at: z.string().refine(validCreatedAt, '无效的微博发布时间'),
   idstr: id,
   mid: z.union([id, z.number().nonnegative().refine(Number.isInteger), z.literal([-1, '-1'])]),
   mblogid: z.string().min(1),
@@ -116,7 +115,7 @@ const post: z.ZodType<TypeMblog> = z.looseObject({
     mid: useIdstr ? item.idstr : String(item.mid),
     bid: item.mblogid,
     raw_text: item.text_raw,
-    created_timestamp_at: parseCreatedAt(item.created_at),
+    created_timestamp_at: Date.parse(item.created_at) / 1000,
     pics,
     article: undefined,
     articleDeleted: undefined,
@@ -129,10 +128,68 @@ const post: z.ZodType<TypeMblog> = z.looseObject({
 // searchProfile 按 50 个位置翻页，过滤后可见微博可能不足一页。
 export const SEARCH_PROFILE_PAGE_SIZE = 50
 
-export const searchResponse = z.object({
+// 顶层不可见微博没有作者信息。只匹配完整的权限提示及可选的帮助链接，不能凭缺少 user 推断权限。
+const permissionNotice = z.string().regex(/^抱歉[，,]由于作者设置[，,]你暂时没有这条微博的查看权限哦[。!！]?(?:查看帮助[：:](?:https?:\/\/t\.cn\/[\w-]+|<a\b[^>]*>(?:<img\b[^>]*>)?网页链接<\/a>))?[\s\u200b]*$/u)
+const restrictedPost = z.object({
+  user: z.null().optional(), idstr: id,
+  text: permissionNotice, text_raw: permissionNotice.optional(), retweeted_status: z.null().optional(),
+})
+
+type FailedItem = { index: number; postId?: string; field: string; issue: string }
+type SearchScope = { uid: string; startAt: number; endAt: number }
+
+// 先校验整页，按原始位置限制条数，再逐条解析。跳过占位和异常项都不改变分页依据或诊断下标。
+export const searchEnvelope = z.object({
   ok: z.literal(1),
-  data: z.object({ list: z.array(post).max(SEARCH_PROFILE_PAGE_SIZE), total: count })
+  data: z.object({ list: z.array(z.unknown()).max(SEARCH_PROFILE_PAGE_SIZE), total: count })
     .refine(({ total, list }) => total > 0 || list.length === 0),
+})
+
+export function parseSearchItems(list: unknown[], scope?: SearchScope) {
+  const posts: TypeMblog[] = []
+  const skippedPostIds: string[] = []
+  const failedItems: FailedItem[] = []
+  const issues: z.core.$ZodIssue[] = []
+  for (const [index, item] of list.entries()) {
+    const parsed = post.safeParse(item)
+    const errors: z.core.$ZodIssue[] = []
+    if (parsed.success) {
+      const { user, created_timestamp_at: time } = parsed.data
+      if (scope && user.id !== scope.uid) {
+        errors.push({ code: 'custom', path: ['user', 'idstr'], message: '微博作者与目标账号不符' })
+      }
+      if (scope && (time < scope.startAt || time > scope.endAt)) {
+        errors.push({ code: 'custom', path: ['created_at'], message: '微博发布时间超出查询范围' })
+      }
+      if (!errors.length) {
+        posts.push(parsed.data)
+        continue
+      }
+    } else {
+      errors.push(...parsed.error.issues)
+    }
+    const first = errors[0]
+    if (errors.length === 1 && first.path.length === 1 && first.path[0] === 'user') {
+      const hidden = restrictedPost.safeParse(item)
+      if (hidden.success) {
+        skippedPostIds.push(hidden.data.idstr)
+        continue
+      }
+    }
+    const prefix = ['data', 'list', index]
+    for (const error of errors) issues.push({ ...error, path: [...prefix, ...error.path] })
+    // 一条微博可能有多个字段异常，任务只计一次失败。保留全部字段用于诊断。
+    const postId = item && typeof item === 'object' && 'idstr' in item &&
+      typeof item.idstr === 'string' && id.safeParse(item.idstr).success ? item.idstr : undefined
+    failedItems.push({ index, ...(postId && { postId }), field: [...prefix, ...first.path].join('.'), issue: first.message })
+  }
+  return { posts, ...(skippedPostIds.length > 0 && { skippedPostIds }), issues, failedItems }
+}
+
+export const searchResponse = searchEnvelope.transform(({ ok, data }, ctx) => {
+  const { posts, issues, skippedPostIds } = parseSearchItems(data.list)
+  for (const issue of issues) ctx.addIssue({ ...issue })
+  return { ok, data: { total: data.total, list: posts, ...(skippedPostIds && { skippedPostIds }) } }
 })
 
 // 详情页直接返回微博对象。两层分别核对 ID 和正文，缺失或不可见的原文不影响转发正文。

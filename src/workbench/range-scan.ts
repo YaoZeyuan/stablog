@@ -23,6 +23,7 @@ type RangeRow = {
   initial_expected: number | null
   expected: number | null
   observed: number
+  failed_items: number
   issue: string
   reused?: number
 }
@@ -291,6 +292,7 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
         longText: summary?.longText ?? { total: 0, completed: 0, failed: 0 },
         article: summary?.article ?? { total: 0, completed: 0, failed: 0 },
         pendingRanges: mismatches.length,
+        failedListItems: list.reduce((sum, row) => sum + row.failed_items, 0),
       }
     },
   }
@@ -307,7 +309,7 @@ export async function resetMismatches(db: Knex, jobId: string) {
   // retry always writes to a new job and never resets the original plan.
   await db('backup_range').whereIn('parent_id', mismatches.clone().select('id')).delete()
   await db('backup_range_check').whereIn('range_id', mismatches.clone().select('id')).delete()
-  await mismatches.update({ state: 'pending', next_page: 1, initial_expected: null, expected: null, observed: 0, issue: '' })
+  await mismatches.update({ state: 'pending', next_page: 1, initial_expected: null, expected: null, observed: 0, failed_items: 0, issue: '' })
 }
 
 async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblog>, total: number) {
@@ -338,10 +340,11 @@ async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblo
 }
 
 // 正常翻完所有页后，单纯的数量缺口只作提示。保留父子计划，完成的节点释放临时 ID 集合。
-async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily: boolean, issue = '',
+async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily: boolean,
   merged?: { expected: number | null; observed: number }): Promise<string> {
   const seen = db('backup_seen').where({ range_id: range.id })
   const count = Number((await seen.clone().count({ count: '*' }).first()).count)
+  let issue = ''
   let note = ''
   if (merged) {
     // 同一时间段按年和按月查询，微博给出的总数可能不同。只有全部子段成功，
@@ -358,7 +361,10 @@ async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily
     } else if (merged.expected === null && count !== total) {
       note = `整段查询显示 ${total} 条，实际找到 ${count} 条。首批已覆盖的日期没有单独查询总数。`
     }
-  } else if (!issue && range.issue) {
+  } else if (range.failed_items) {
+    // 单条失败不能被最终总数碰巧相等掩盖。细分时由子段重新读取，不重复统计探测页。
+    issue = `${range.failed_items} 条微博抓取失败，已跳过并保存其余记录。详见运行日志`
+  } else if (range.issue) {
     // 翻页时只记下首次异常。全部页的唯一 ID 覆盖最高总数时，异常只作提示。
     note = `${range.issue}，微博最高显示 ${total} 条，去重后 ${count} 条`
     if (range.next_page < plannedPageCount(total)) {
@@ -372,7 +378,8 @@ async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily
   const span = range.start_date === range.end_date ? range.start_date : `${range.start_date} 至 ${range.end_date}`
   if (state === 'limited') note = `${span} 已抓完全部列表页，差 ${total - count} 条，可能受可见范围影响。`
   await db('backup_range').where({ id: range.id }).update({
-    state, initial_expected: range.initial_expected, expected: total, observed: count, issue: issue || note,
+    state, initial_expected: range.initial_expected, expected: total, observed: count,
+    failed_items: merged ? 0 : range.failed_items, issue: issue || note,
   })
   if (range.parent_id && !issue) {
     await db.raw(`INSERT OR IGNORE INTO backup_seen (account_uid, range_id, post_id)
@@ -385,7 +392,7 @@ async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily
   const siblings = await children.select('state', 'expected', 'observed')
   if (!siblings.every(child => ['verified', 'limited', 'merged'].includes(child.state))) return ''
   const parent = await db<RangeRow>('backup_range').where({ id: range.parent_id }).first()
-  return finishRange(db, parent, parent.expected, verifyDaily, '', {
+  return finishRange(db, parent, parent.expected, verifyDaily, {
     // 首批覆盖的部分没有独立的微博总数，此时沿用整段查询给出的总数。
     expected: siblings.some(child => child.expected === null)
       ? null : siblings.reduce((n, child) => n + child.expected, 0),
@@ -418,24 +425,31 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   }
   const event = { uid, startDate: dates.startDate, endDate: dates.endDate, page }
   options.onEvent?.({ event: 'page_started', ...event })
-  const { posts, total } = await fetcher.fetchWorkbenchPage(uid, {
+  const { posts, total, skippedPostIds = [], failedItems = [], pageError } = await fetcher.fetchWorkbenchPage(uid, {
     page, startAt: dates.startAt, endAt: dates.endAt,
-  }, options)
+  }, { ...options, allowPartialPage: true })
   const checkedAt = Date.now()
   options.assertAccount()
   const unique = new Map<string, TypeMblog>()
-  let issue = ''
+  const failures: { index?: number; postId?: string; field: string; issue: string }[] = [...failedItems]
   let duplicates = 0
   for (const post of posts) {
     const inRange = post.created_timestamp_at >= dates.startAt && post.created_timestamp_at <= dates.endAt
     if (post.user?.id !== uid || !inRange) {
-      issue = '列表中含有其他账号或日期范围以外的微博'
+      failures.push(post.user?.id !== uid
+        ? { postId: post.id, field: 'user.id', issue: '微博作者与目标账号不符' }
+        : { postId: post.id, field: 'created_at', issue: '微博发布时间超出查询范围' })
       continue
     }
     if (unique.has(post.id)) duplicates++
     unique.set(post.id, post)
   }
 
+  if (failures.length) {
+    options.onEvent?.({ event: 'list_item_failed', ...event, failedItems: failures, error: pageError,
+      message: `${failures.length} 条微博抓取失败，已跳过，继续处理其余记录` })
+  }
+  const received = unique.size + duplicates
   const ids = [...unique.keys()]
   const saved = new Map<string, TypeMblog>()
   for (const row of await db('total_mblog').where({ account_uid: uid }).whereIn('id', ids).select('id', 'raw_json')) {
@@ -447,11 +461,12 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   const initialExpected = range.initial_expected ?? range.expected ?? total
   const expected = Math.max(range.expected ?? 0, total)
   const pageCount = plannedPageCount(expected, initialExpected)
-  const children = page === 1 && !issue ? splitRange(dates, pageCount, verifyDaily) : []
-  const { remaining, covered } = children.length && !verifyDaily && !duplicates && descendingPage(posts)
+  const children = page === 1 ? splitRange(dates, pageCount, verifyDaily) : []
+  const { remaining, covered } = children.length && !verifyDaily && !duplicates && !skippedPostIds.length && !failures.length && descendingPage(posts)
     ? trimCoveredRanges(children, posts.at(-1).created_timestamp_at)
     : { remaining: children, covered: undefined }
   let observed = range.observed
+  let issue = ''
   await db.transaction(async trx => {
     // Save summaries and the detail queue with the page. Slow article requests
     // can then be resumed without re-reading the timeline or losing this page.
@@ -477,7 +492,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
     duplicates += unique.size - added
     const warning = range.issue || (total !== initialExpected ? `第 ${page} 页微博总数从 ${initialExpected} 变为 ${total}`
       : duplicates ? `第 ${page} 页存在重复的微博 ID` : '')
-    const progress = { initial_expected: initialExpected, expected, observed }
+    const progress = { initial_expected: initialExpected, expected, observed, failed_items: range.failed_items + failures.length }
     await trx('backup_target').where({ job_id, account_uid: uid }).increment({ pages_committed: 1, added_posts: rows.length })
     const current = trx('backup_range').where({ id: range.id })
     if (page === 1) {
@@ -490,15 +505,16 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
       await current.update({ state: 'split', ...progress })
       await insertRanges(trx, job_id, uid, remaining, range.id)
       if (covered) await saveCoveredRange(trx, range, covered, posts, checkedAt)
-    } else if (!issue && page < pageCount) {
+    } else if (page < pageCount) {
       await current.update({ next_page: page + 1, ...progress, issue: warning })
     } else {
-      issue = await finishRange(trx, { ...range, ...progress, issue: warning }, expected, verifyDaily, issue)
+      issue = await finishRange(trx, { ...range, ...progress, issue: warning }, expected, verifyDaily)
     }
     options.assertAccount()
   })
   options.onEvent?.({ event: 'page_committed', ...event, total, initialExpected, expected, observed, duplicates,
-    received: posts.length, added: rows.length, issue,
+    received, added: rows.length, issue,
+    ...(skippedPostIds.length > 0 && { skippedPostIds, skipReason: '作者设置了查看权限' }),
     plannedRanges: issue ? 0 : remaining.length, pageCount,
     ...(covered && { coveredStartDate: covered.startDate, coveredEndDate: covered.endDate }) })
 }

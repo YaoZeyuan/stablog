@@ -543,6 +543,9 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 #export-json-dialog .dialog-actions { gap: 8px }
 .json-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-weight: 600; color: var(--accent) }
 #export-json-count { padding: 2px 9px; border-radius: 12px; background: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums }
+.json-progress { --status: var(--accent); font-size: 14px; font-variant-numeric: tabular-nums }
+.json-progress p { margin: 0; color: var(--muted) }
+.json-progress progress { width: 100%; height: 7px; border: none; border-radius: 8px; overflow: hidden; accent-color: var(--accent); margin-top: 8px }
 #json-options { padding: 0 }
 #json-options .log-note { margin: 10px 0 0 }
 #version-dialog, #pdf-browser-dialog, #delete-job-dialog, #rebuild-dialog, #cache-dialog { width: min(460px, calc(100% - 28px)); overflow-wrap: anywhere }

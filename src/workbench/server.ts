@@ -238,7 +238,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         const download = /^\/api\/archives\/(\d{1,25})\/export(-count)?$/.exec(path)
         if (method === 'GET' && download) {
           if (download[2]) return json(response, await countArchiveExport(knex, download[1], url.searchParams))
-          return await exportArchive(archiveDatabase, download[1], url.searchParams, response)
+          return await exportArchive(archiveDatabase, download[1], url.searchParams, response,
+            event => diagnostics.record('service', event))
         }
         if (method === 'GET' && path === '/api/log') {
           const id = url.searchParams.get('jobId') || undefined

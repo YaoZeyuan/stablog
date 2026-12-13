@@ -172,7 +172,7 @@ export class WorkbenchService {
         return json(response, result.status, { error: '无法读取导出文件' })
       }
       const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
-      for (const key of ['content-type', 'content-disposition', 'content-length']) {
+      for (const key of ['content-type', 'content-disposition', 'content-length', 'x-stablog-record-count']) {
         const value = result.headers.get(key)
         if (value) headers[key] = value
       }

@@ -32,7 +32,7 @@ async function loadForm() {
   Object.assign(field('pdf-volume-size'), { value: '250', defaultValue: '250', max: '5000' })
   field('pdfVolumePostCount').value = ''
   const browser = createContext({
-    Headers, AbortController, AbortSignal, URL,
+    Headers, AbortController, AbortSignal, URL, TransformStream, Response,
     window: { addEventListener(event, handler) { this[event] = handler } },
     location: { hash: '' },
     document: { getElementById: field, querySelectorAll: () => [] },
@@ -510,10 +510,12 @@ test('任务卡明确提示异常时段，保留原任务的重新抓取入口',
   enableMarkup(browser)
   const job = {
     id: 'task', config: browser.taskConfig(), phase: 'html', status: 'needs_rescan',
-    targets: [{ uid: '123', stage: 'complete', pendingRanges: 3 }], artifacts: [],
+    targets: [{ uid: '123', stage: 'complete', pendingRanges: 3, failedListItems: 2 }], artifacts: [],
   }
   const card = browser.jobItem(job)
   assert.equal(browser.jobStatus(job), '部分时段抓取异常')
+  const texts = element => [element.textContent, ...(element.children ?? []).flatMap(texts)]
+  assert.ok(texts(card).some(text => text?.includes('2 条微博抓取失败，已跳过')))
   assert.ok(card.children.at(-1).children.some(button => button.textContent === '重新抓取异常时段'))
 })
 
@@ -1056,7 +1058,7 @@ test('空档案可直接导入 JSON，自动打开导入账号，按日期保存
   await browser.exportArchiveFile()
   assert.equal(dialog.open, false)
   assert.deepEqual(saves, [{
-    type: 'stablog:save-json', uid: '456', from: '2024-02-29', to: '2024-02-29',
+    type: 'stablog:save-json', uid: '456', from: '2024-02-29', to: '2024-02-29', total: 2,
   }])
 })
 
@@ -1110,7 +1112,7 @@ test('JSON 导出只显示最新范围的条数，取消高级选项和重新打
   assert.equal(count.textContent, '共 61,199 条')
   assert.equal(save.disabled, false)
   await browser.exportArchiveFile()
-  assert.deepEqual(saves, [{ type: 'stablog:save-json', uid: '456', from: '', to: '' }])
+  assert.deepEqual(saves, [{ type: 'stablog:save-json', uid: '456', from: '', to: '', total: 61199 }])
   field('export-json').click()
   advanced.checked = true
   start.value = '2024-02-01'
@@ -1122,6 +1124,102 @@ test('JSON 导出只显示最新范围的条数，取消高级选项和重新打
   assert.equal(start.value, '')
   assert.equal(count.textContent, '共 61,199 条')
   assert.equal(save.disabled, false)
+})
+
+test('DSH 导出 JSON 隔离每次进度，关闭弹窗中止传输，重新导出可继续', async () => {
+  const { browser, field } = await loadForm()
+  const requests = []
+  const parent = { postMessage: request => requests.push({ ...request }) }
+  Object.assign(browser.window, { parent, setTimeout, clearTimeout })
+  browser.crypto = crypto
+  const dialog = field('export-json-dialog')
+  dialog.showModal = () => {}
+  const status = field('export-json-progress')
+  const panel = field('json-progress-panel')
+  const bar = field('json-progress-bar')
+  const save = field('save-json')
+  Object.assign(field('archive-user'), { value: '456', selectedOptions: [{ textContent: '档案甲 · 456' }] })
+  browser.fetch = async () => Response.json({ total: 23597, filename: '档案甲-456.json' })
+  const open = async () => {
+    field('export-json').click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(panel.hidden, true)
+    assert.equal(save.disabled, false)
+  }
+  const send = (requestId, stage, source = parent) => browser.window.message({
+    source, data: { requestId, type: 'stablog:save-progress', stage, processed: stage === 'saving' ? 23597 : 1000, total: 23597 },
+  })
+  await open()
+  const first = browser.exportArchiveFile()
+  const { requestId, filename } = requests[0]
+  assert.equal(requests[0].total, 23597)
+  assert.equal(filename, '档案甲-456.json')
+  assert.equal(save.disabled, true)
+  assert.match(status.textContent, /准备本地档案/)
+  send(requestId, 'choosing', {})
+  assert.match(status.textContent, /准备本地档案/)
+  send(requestId, 'choosing')
+  assert.match(status.textContent, /选择保存位置/)
+  send(requestId, 'writing')
+  assert.equal(status.textContent, '已读取 1,000 / 23,597 条')
+  assert.equal(bar.value, 1000)
+  assert.equal(bar.max, 23597)
+  assert.equal(panel.hidden, false)
+  field('cancel-export-json').click()
+  await first
+  assert.deepEqual(requests[1], { type: 'stablog:cancel-save', requestId })
+  await open()
+  const second = browser.exportArchiveFile()
+  const current = requests[2].requestId
+  send(requestId, 'writing')
+  assert.match(status.textContent, /准备本地档案/)
+  send(current, 'saving')
+  assert.match(status.textContent, /DSH 的保存对话框/)
+  assert.match(status.textContent, /已读取 23,597 \/ 23,597 条/)
+  assert.equal(bar.value, 23597)
+  browser.window.message({ source: parent, data: { type: 'stablog:save-result', requestId: current, status: 'saved' } })
+  await second
+  assert.equal(requests.length, 3)
+  assert.equal(panel.hidden, true)
+})
+
+test('独立工作台按统计结果选择 JSON 保存位置，取消时不读正文，确认后流式写入', async () => {
+  const { browser, field } = await loadForm()
+  const request = { type: 'stablog:save-json', uid: '456', from: '', to: '', filename: '档案甲-456.json' }
+  browser.window.parent = browser.window
+  const calls = []
+  const progress = []
+  const bar = field('json-progress-bar')
+  Object.defineProperty(bar, 'value', { set(value) { progress.push(value) } })
+  const input = Buffer.from('{"export_data":{"456":{"record_list":[\n' + Array.from({ length: 2357 }, (_, id) =>
+    JSON.stringify({ id, text: '换行\n😀测试' })).join(',\n') + '\n]}}}\n')
+  const chunks = []
+  browser.fetch = async path => {
+    calls.push(path)
+    const response = new Response(new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < input.length; i += 231) controller.enqueue(input.subarray(i, i + 231))
+        controller.close()
+      },
+    }), { headers: { 'x-stablog-record-count': '2357' } })
+    response.blob = () => assert.fail('流式导出不能先读成 Blob')
+    return response
+  }
+  browser.window.showSaveFilePicker = async () => { throw new DOMException('取消', 'AbortError') }
+  await browser.saveArchive(request)
+  assert.deepEqual(calls, [])
+  browser.window.showSaveFilePicker = async ({ suggestedName }) => {
+    calls.push(suggestedName)
+    return { createWritable: () => new WritableStream({ write(chunk) { chunks.push(chunk) } }) }
+  }
+  await browser.saveArchive(request)
+  assert.deepEqual(calls, [request.filename, '/api/archives/456/export?from=&to='])
+  assert.deepEqual(progress, [0, 1000, 2000, 2357])
+  assert.equal(bar.max, 2357)
+  assert.deepEqual(Buffer.concat(chunks), input)
+  assert.match(field('export-json-progress').textContent, /已读取 2,357 \/ 2,357 条，正在保存文件/)
+  browser.fetch = async () => new Response(input.subarray(0, -3), { headers: { 'x-stablog-record-count': '2357' } })
+  await assert.rejects(browser.saveArchive(request), /传输不完整/)
 })
 
 test('浏览器直接下载 JSON 使用本次导出响应中的完整文件名，只读取一次档案', async () => {
@@ -2144,20 +2242,38 @@ test('opening the raw reply is scoped, authenticated and preserves large IDs, du
 
 test('single-event reports include the complete unchanged raw reply, support manual copy and work without a body', async () => {
   const { browser, field, body, copied } = await responseViewer()
+  const folder = 'C:\\本地数据\\diagnostics\\' + responseJob
+  browser.fetch = async () => Response.json({ text: '事件', folder })
+  await browser.selectLog()
   const raw = '{"uid":12345678999999999999}\r\n'
-  const context = { query: { uid: '123' }, error: { field: 'data.list' }, environment: { platform: 'win32' } }
+  const context = { requestId: 'sample', query: { uid: '123' }, error: { field: 'data.list' }, environment: { platform: 'win32' } }
   let requests = 0
   browser.fetch = async () => { requests++; return new Response(raw) }
   await browser.viewResponse(responseJob, responseName, JSON.stringify(context))
-  assert.deepEqual(JSON.parse(copied[0]), { ...context, rawBody: raw })
-  assert.match(field('response-status').textContent, /已复制排障信息.*微博正文/)
+  assert.equal(copied[0], body.value)
+  assert.match(copied[0], /^请在 DSH 中新建对话，粘贴.*发送。/)
+  assert.ok(copied[0].includes('诊断目录 · ' + folder + '\n请求编号 · sample\n'))
+  assert.deepEqual(JSON.parse(copied[0].split('\n').at(-1)), { ...context, rawBody: raw })
+  assert.match(field('response-status').textContent, /已复制排障信息.*DSH.*微博正文/)
   assert.equal(field('format-response').hidden, true)
   browser.navigator = {}
   await browser.viewResponse(responseJob, '', JSON.stringify(context))
   assert.equal(requests, 1)
   assert.equal(body.selected, true)
-  assert.deepEqual(JSON.parse(body.value), { ...context, rawBody: null })
+  assert.ok(body.value.includes('诊断目录 · ' + folder + '\n'))
+  assert.deepEqual(JSON.parse(body.value.split('\n').at(-1)), { ...context, rawBody: null })
   assert.match(field('response-status').textContent, /已选中排障信息/)
+})
+
+test('全部日志里的排障信息使用事件所属目录，保留本机的路径分隔符', async () => {
+  const { browser, scope, copied } = await responseViewer()
+  scope.value = ''
+  for (const [root, sep, id] of [['C:\\稳部落\\diagnostics', '\\', responseJob], ['/data/diagnostics', '/', 'service']]) {
+    browser.fetch = async () => Response.json({ text: '事件', folder: root })
+    await browser.selectLog()
+    await browser.viewResponse(id, '', '{}')
+    assert.ok(copied.at(-1).includes('诊断目录 · ' + root + sep + id + '\n'))
+  }
 })
 
 test('弹窗每次复制都提示结果，关闭时清掉提示，拒绝写入时只在复制选区成功后提示成功', async () => {
@@ -2229,7 +2345,7 @@ test('developer controls require a specific log and offer manual copying without
       return Response.json({ enabled })
     }
     if (path.endsWith('/report')) return Response.json({ file: 'report.json', prompt: '原始排障提示词' })
-    return Response.json({ developer: enabled, text: '本机日志' })
+    return Response.json({ developer: enabled, text: '本机日志', folder: '/tmp/diagnostics/service' })
   }
   const scope = field('log-scope')
   scope.value = ''
@@ -2245,7 +2361,7 @@ test('developer controls require a specific log and offer manual copying without
   field('report-prompt').select = () => {}
   await browser.copyDiagnosticPrompt()
   assert.equal(field('manual-copy').hidden, false)
-  assert.equal(field('report-prompt').value, '原始排障提示词')
+  assert.match(field('report-prompt').value, /^请在 DSH 中新建对话.*\n\n诊断目录 · \/tmp\/diagnostics\/service\n原始排障提示词$/)
   assert.ok(requests.includes('/api/diagnostics/service/report'))
   assert.ok(!requests.some(path => path.endsWith('/analyze')))
   browser.fetch = async () => Response.json({ text: '独立运行', developer: true, dshConnected: false })

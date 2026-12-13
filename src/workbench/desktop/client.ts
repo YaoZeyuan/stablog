@@ -88,27 +88,109 @@ type Loader = {
     return url
   }
 
-  // 单卷 PDF 和整包都可能有数 GB。能打开系统保存对话框时直接写流。
-  async function saveStream(url: URL, filename: string, signal: AbortSignal) {
+  function saveName(input: unknown, extension: string, fallback: string) {
+    const name = typeof input === 'string' ? input.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') : ''
+    const stem = name.toLowerCase().endsWith(extension) ? name.slice(0, -extension.length) : ''
+    return stem ? stem.slice(0, 200 - extension.length) + extension : fallback
+  }
+
+  type Progress = (stage: 'choosing' | 'preparing' | 'writing' | 'saving', processed?: number, total?: number) => void
+  type JsonExport = { progress: Progress; total?: number }
+
+  // 必须在用户手势有效时选择文件，不能先等待导出接口返回。
+  async function chooseFile(filename: string, progress?: Progress) {
     const host = window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }
     if (!host.showSaveFilePicker || !navigator.userActivation?.isActive) return
-    let file: FileSystemFileHandle
+    progress?.('choosing')
     try {
-      file = await host.showSaveFilePicker({ suggestedName: filename })
+      return await host.showSaveFilePicker({ suggestedName: filename })
     } catch (error) {
-      if (error.name === 'AbortError') return { status: 'cancelled' }
       // 某些宿主暴露了该 API，但禁止在当前窗口中打开。
       if (error.name === 'SecurityError' || error.name === 'NotAllowedError') return
       throw error
     }
-    const response = await fetch(url, { signal, credentials: 'same-origin' })
-    if (!response.ok || !response.body) throw new Error('无法读取导出文件')
-    try {
-      await response.body.pipeTo(await file.createWritable(), { signal })
-    } finally {
-      if (!response.body.locked) await response.body.cancel().catch(() => {})
+  }
+
+  function trackRecords(response: Response, signal: AbortSignal, json: JsonExport) {
+    const count = Number(response.headers.get('x-stablog-record-count') || NaN)
+    const hasCount = Number.isSafeInteger(count) && count >= 0
+    const total = hasCount ? count : json.total
+    const footer = ']}}}\n'
+    let processed = 0
+    let header = true
+    let lineStart = true
+    let footerLength = 0
+    json.progress('writing', 0, total)
+    const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        // exportArchive 首行是档案信息，末行以 ] 开头。只扫描 LF，保留跨块的行首与结尾状态。
+        for (let offset = 0; offset < chunk.length;) {
+          if (footerLength || (lineStart && chunk[offset] === footer.charCodeAt(0))) {
+            for (; offset < chunk.length; offset++, footerLength++) {
+              if (hasCount && chunk[offset] !== footer.charCodeAt(footerLength)) throw new Error('JSON 档案结尾有误')
+            }
+            break
+          }
+          const lf = chunk.indexOf(10, offset)
+          lineStart = lf >= 0
+          if (!lineStart) break
+          if (!header) {
+            processed++
+            if (processed % 1000 === 0) json.progress('writing', processed, total)
+          }
+          header = false
+          offset = lf + 1
+        }
+        controller.enqueue(chunk)
+      },
+      flush() {
+        // 仅校验带快照条数的响应。旧宿主只提供导出前的估算值。
+        if (hasCount && (processed !== count || footerLength !== footer.length)) throw new Error('JSON 档案不完整')
+        if (processed % 1000) json.progress('writing', processed, total)
+      },
+    }), { signal })
+    return { stream, saving: () => json.progress('saving', processed, total) }
+  }
+
+  async function saveExport(actions: Context['fileActions'], url: URL, filename: string, tryPicker: boolean,
+    transfer: AbortController, signal: AbortSignal, json?: JsonExport) {
+    const file = tryPicker ? await chooseFile(filename, json?.progress) : undefined
+    signal.throwIfAborted()
+    json?.progress('preparing')
+    // JSON 兼容路径也只请求一次，沿用本次快照的文件名和响应体。
+    const response = file || json ? await fetch(url, { signal, credentials: 'same-origin' }) : undefined
+    signal.throwIfAborted()
+    if (response && (!response.ok || !response.body)) throw new Error('无法读取导出文件')
+    if (file) {
+      try {
+        const writable = await file.createWritable()
+        const body = json ? trackRecords(response, signal, json).stream : response.body
+        await body.pipeTo(writable, { signal })
+      } finally {
+        if (!response.body.locked) await response.body.cancel().catch(() => {})
+      }
+      return { status: 'saved' }
     }
-    return { status: 'saved' }
+    const encoded = response?.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+    return actions.save({
+      url: url.href,
+      name: encoded ? saveName(decodeURIComponent(encoded), '.json', filename) : filename,
+      async read(hostSignal) {
+        hostSignal.throwIfAborted()
+        signal.throwIfAborted()
+        if (response) {
+          hostSignal.addEventListener('abort', () => transfer.abort(), { once: true, signal })
+          const tracked = trackRecords(response, signal, json)
+          const blob = await new Response(tracked.stream, { headers: response.headers }).blob()
+          signal.throwIfAborted()
+          tracked.saving()
+          return blob
+        }
+        const artifact = await fetch(url, { signal: AbortSignal.any([hostSignal, signal]), credentials: 'same-origin' })
+        if (!artifact.ok) throw new Error('无法读取导出文件')
+        return artifact.blob()
+      },
+    }, actions.canSaveAs ? 'saveAs' : 'download')
   }
 
   async function control(action: string, signal: AbortSignal): Promise<Status> {
@@ -192,6 +274,7 @@ type Loader = {
             useEffect(() => {
               if (!origin) return
               const abort = new AbortController()
+              const transfers = new Map<string, { source: Window; controller: AbortController }>()
               async function handleWorkbenchMessage(event: MessageEvent) {
                 if (!event.source || event.origin !== origin || event.source !== frame.current?.contentWindow) return
                 const request = event.data
@@ -205,48 +288,44 @@ type Loader = {
                   return
                 }
                 if (typeof request?.requestId !== 'string' || !idPattern.test(request.requestId)) return
+                const { requestId } = request
+                const source = event.source
+                const active = transfers.get(requestId)
+                if (request.type === 'stablog:cancel-save') {
+                  if (active?.source === source) active.controller.abort()
+                  return
+                }
+                if (active) return
                 const download = exportUrl(request)
                 if (!download) return
                 const json = request.type === 'stablog:save-json'
                 const format = /^\d+-\d+-(pdf|md)$/.exec(request.id)?.[1]
                 const extension = json ? '.json' : format ? '.' + format : '.zip'
+                const filename = saveName(request.filename, extension, json ? `稳部落-${request.uid}.json` : '稳部落电子书' + extension)
                 const transfer = new AbortController()
+                const signal = AbortSignal.any([transfer.signal, abort.signal])
+                const progress: Progress = (stage, processed, total) => {
+                  if (signal.aborted || source !== frame.current?.contentWindow) return
+                  source.postMessage({ type: 'stablog:save-progress', requestId, stage,
+                    ...(processed === undefined ? {} : { processed }), ...(total === undefined ? {} : { total }),
+                  }, origin)
+                }
+                if (json) transfers.set(requestId, { source, controller: transfer })
                 let result
                 try {
-                  // JSON 的时间范围和条数由导出快照决定。保存对话框和文件内容共用同一次响应。
-                  const archive = json ? await fetch(download, {
-                    signal: AbortSignal.any([transfer.signal, abort.signal]), credentials: 'same-origin',
-                  }) : undefined
-                  if (archive && !archive.ok) throw new Error('无法读取导出文件')
-                  const encoded = archive?.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
-                  const suggested = encoded ? decodeURIComponent(encoded) : request.filename
-                  const name = typeof suggested === 'string' ? suggested.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') : ''
-                  const stem = name.toLowerCase().endsWith(extension) ? name.slice(0, -extension.length) : ''
-                  const filename = (stem.slice(0, 200 - extension.length) || (json ? `稳部落-${request.uid}` : '稳部落电子书')) + extension
-                  const streamed = !json && (request.id === 'all' || format === 'pdf') && event.isTrusted && context.fileActions.canSaveAs
-                    ? await saveStream(download, filename, abort.signal) : undefined
-                  result = streamed ?? await context.fileActions.save({
-                    url: download.href,
-                    name: filename,
-                    async read(signal) {
-                      if (archive) {
-                        signal.throwIfAborted()
-                        signal.addEventListener('abort', () => transfer.abort(), { once: true, signal: transfer.signal })
-                        return archive.blob()
-                      }
-                      const response = await fetch(download, { signal: AbortSignal.any([signal, abort.signal]), credentials: 'same-origin' })
-                      if (!response.ok) throw new Error('无法读取导出文件')
-                      return response.blob()
-                    },
-                  }, context.fileActions.canSaveAs ? 'saveAs' : 'download')
-                } catch {
-                  result = { status: 'error', message: '保存失败，可以重试' }
+                  const picker = event.isTrusted && (json || (request.id === 'all' || format === 'pdf') && context.fileActions.canSaveAs)
+                  const total = Number.isSafeInteger(request.total) && request.total >= 0 ? request.total : undefined
+                  const { status } = await saveExport(context.fileActions, download, filename, picker, transfer, signal, json ? { progress, total } : undefined)
+                  result = { status: signal.aborted ? 'cancelled' : status }
+                } catch (error) {
+                  result = signal.aborted || error?.name === 'AbortError' ? { status: 'cancelled' } : { status: 'error', message: '保存失败，可以重试' }
                 } finally {
                   // 用户取消另存为时，及时释放服务端持有的临时档案。
+                  if (json) transfers.delete(requestId)
                   transfer.abort()
                 }
-                if (!abort.signal.aborted) {
-                  frame.current?.contentWindow?.postMessage({ ...result, type: 'stablog:save-result', requestId: request.requestId }, origin)
+                if (!abort.signal.aborted && source === frame.current?.contentWindow) {
+                  source.postMessage({ ...result, type: 'stablog:save-result', requestId }, origin)
                 }
               }
               window.addEventListener('message', handleWorkbenchMessage)

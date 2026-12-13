@@ -19,6 +19,7 @@ type Source = Key & {
   initial_expected: number | null
   expected: number | null
   observed: number
+  failed_items: number
   issue: string
 }
 type Day = { date: string; expected: number | null; observed: number }
@@ -89,7 +90,8 @@ export async function planWithHistory(db: Knex, key: Key, span: Span, legacyResu
     const end = Math.min(length, dayNumber(row.end_date) + 1 - first)
     const cutoff = row.checked_at ? refreshFrom ?? historyEnd(row.checked_at) - first : start
     // 自动接续历史页码。跨入重查窗口的未完时段从头查，避免拆成两段重复请求首页。
-    const continuation = row.state === 'pending' && row.next_page > 1 && end <= cutoff
+    // 上次已经跳过失败项时，新任务重查该段，避免从后续页接续时漏掉失败项。
+    const continuation = row.state === 'pending' && !row.failed_items && row.next_page > 1 && end <= cutoff
     const reusable = !row.failure && (continuation || ['verified', 'limited', 'split'].includes(row.state))
     coverage.fill(undefined, start, end)
     if (reusable && start < cutoff) coverage.fill(row, start, Math.min(end, cutoff))

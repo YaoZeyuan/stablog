@@ -6,6 +6,32 @@ import { searchResponse } from '../../dist/api/weibo-response.js'
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/weibo/search-profile.redacted.json', import.meta.url), 'utf8'))
 const post = fixture.data.list[0]
 
+test('只跳过没有作者且明确提示无权查看的顶层占位，保留总数和原始错误下标', () => {
+  const notice = '抱歉，由于作者设置，你暂时没有这条微博的查看权限哦。'
+  const hidden = {
+    idstr: '11', mid: '11', mblogid: 'test11', created_at: post.created_at,
+    text: notice + '查看帮助：<a target="_blank" href="https://t.cn/test"><img class="icon-link"/>网页链接</a> \u200b',
+    text_raw: notice + '查看帮助：http://t.cn/test \u200b',
+  }
+  const body = list => ({ ok: 1, data: { total: '420', list } })
+  const list = Array.from({ length: 49 }, (_, i) => ({ ...post, idstr: String(100 + i), retweeted_status: undefined }))
+  list[42] = hidden
+  const { data } = searchResponse.parse(body(list))
+  assert.equal(data.total, 420)
+  assert.deepEqual(data.skippedPostIds, ['11'])
+  assert.deepEqual(data.list.map(item => item.id), list.filter(item => item !== hidden).map(item => item.idstr))
+  assert.equal(searchResponse.parse(body([{ ...hidden, user: post.user }])).data.list.length, 1)
+  assert.deepEqual(searchResponse.parse(body([{ ...hidden, user: null }])).data.list, [])
+  for (const invalid of [
+    { text: notice + '这是引用' }, { text_raw: '可见正文' }, { user: {} }, { mid: '-2' },
+    { created_at: '无效日期' }, { idstr: '' }, { retweeted_status: post },
+  ]) {
+    const result = searchResponse.safeParse(body([hidden, { ...hidden, ...invalid }]))
+    assert.equal(result.success, false)
+    assert.deepEqual(result.error.issues[0].path.slice(0, 3), ['data', 'list', 1])
+  }
+})
+
 test('旧文章空时长不阻塞整页，原博和转发都保留有效的秒数', () => {
   const durations = ['', null, undefined, ' ', '未知', -1, false, '0', 0, ' 65.5 ', 65]
   const list = durations.map((duration, i) => ({

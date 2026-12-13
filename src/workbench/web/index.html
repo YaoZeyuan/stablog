@@ -348,6 +348,10 @@
         </div>
         <p class="log-note">按北京时间筛选，包含起止日。日期留空表示不限。JSON 包含账号资料、微博正文和图片链接，可导入其他设备。离线看图请导出带图的 PDF 或 HTML。</p>
       </fieldset>
+      <div class="json-progress" hidden id="json-progress-panel">
+        <p id="export-json-progress" role="status"></p>
+        <progress id="json-progress-bar" aria-label="已读取微博条数" hidden></progress>
+      </div>
       <p id="export-json-error" class="job-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" id="cancel-export-json" class="secondary">取消</button>

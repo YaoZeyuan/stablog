@@ -35,6 +35,8 @@ type LogEvent = {
   expected?: number
   observed?: number
   duplicates?: number
+  skippedPostIds?: string[]
+  failedItems?: { index?: number; postId?: string; field: string; issue: string }[]
   added?: number
   accounts?: number
   imported?: number
@@ -44,6 +46,7 @@ type LogEvent = {
   config?: { configList?: { uid: string }[]; fetchStartDate?: string; fetchEndDate?: string; isSkipFetch?: boolean }
   httpStatus?: number
   durationMs?: number
+  processed?: number
   url?: string
   error?: {
     message?: string; httpStatus?: number; endpoint?: string; reason?: string
@@ -70,6 +73,9 @@ const labels: Record<string, string> = {
   service_started: '服务启动', startup_error: '启动失败', recovery_failed: '恢复失败', auth_failed: '登录异常',
   developer_mode: '开发者模式', http_error: '服务错误', diagnosis_failed: '排障失败',
   archive_imported: '档案导入完成',
+  archive_export_started: '开始导出 JSON', archive_export_ready: '已确定导出范围', archive_export_progress: '读取 JSON 档案',
+  archive_export_completed: 'JSON 传输完成', archive_export_cancelled: 'JSON 传输取消或中断',
+  archive_export_failed: 'JSON 导出失败',
   job_created: '任务创建', job_started: '任务开始', job_stopped: '任务停止', job_complete: '任务完成',
   job_status: '任务状态', job_deleted: '任务已删除', job_failed: '任务失败', worker_failed: '执行失败', queue_failed: '队列异常',
   resume_requested: '继续任务', pause_requested: '暂停任务', login_checked: '登录检查',
@@ -77,6 +83,7 @@ const labels: Record<string, string> = {
   log_cleanup_failed: '自动清理日志失败', cache_size_failed: '统计缓存占用失败',
   ranges_reused: '沿用历史记录', range_resumed: '接续未读列表页', account_reset: '已清空该博主的档案和旧任务',
   page_started: '抓取列表', page_committed: '列表已保存', detail_started: '获取详情',
+  list_item_failed: '微博抓取失败',
   detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文',
   article_reused: '复用本地文章',
   longtext_unavailable: '全文不可见，保留列表正文', article_deleted: '原文章已删除，保留微博正文',
@@ -98,7 +105,7 @@ function severity(entry: LogEvent, status: number): Level {
   if (entry.issue || entry.problem || name === 'needs_rescan' || name === 'detail_pending' ||
     ['waiting_login', 'waiting_network', 'needs_rescan'].includes(entry.status) ||
     ['login_required', 'unavailable'].includes(entry.state) || /^warn(ing)?$/i.test(entry.level)) return 'warning'
-  if (entry.state === 'authenticated' || ['job_complete', 'target_complete', 'page_committed', 'volume_saved', 'response'].includes(name)) {
+  if (entry.state === 'authenticated' || ['job_complete', 'target_complete', 'page_committed', 'volume_saved', 'response', 'archive_export_completed'].includes(name)) {
     return 'success'
   }
   return 'info'
@@ -154,6 +161,7 @@ function summarize(entry: LogEvent) {
   if (name === 'ranges_reused') metric.push(`沿用 ${entry.reusedRanges} 个时段`)
   if (name === 'page_committed') {
     if (!entry.issue && entry.received !== undefined) description.push(`本页 ${entry.received} 条，共 ${entry.total} 条`)
+    if (entry.skippedPostIds?.length) description.push(`无查看权限，已跳过 ${entry.skippedPostIds.length} 条`)
     const changed = entry.initialExpected != null && entry.total !== entry.initialExpected
     if (changed) description.push(`首页显示 ${entry.initialExpected} 条，最高 ${entry.expected} 条`)
     if (entry.duplicates) description.push(`本页重复 ${entry.duplicates} 条`)
@@ -170,6 +178,11 @@ function summarize(entry: LogEvent) {
   if (name === 'archive_imported') {
     description.push(`${entry.accounts} 个账号`)
     metric.push(`新增 ${entry.imported} 条，跳过 ${entry.skipped} 条`)
+  }
+  if (name?.startsWith('archive_export_')) {
+    if (entry.total != null) description.push(entry.processed
+      ? `已读取 ${entry.processed} / ${entry.total} 条` : `共 ${entry.total} 条`)
+    if (entry.code) description.push(String(entry.code))
   }
   if (name === 'child_exit') description.push(entry.signal || `退出码 ${entry.code ?? '未知'}`)
   if (name === 'child_stderr' && entry.text) description.push(entry.text.trim().split('\n')[0])
@@ -190,7 +203,8 @@ function summarize(entry: LogEvent) {
     const value = error.fieldValue === undefined ? '' : ' = ' + JSON.stringify(error.fieldValue)
     description.push(error.field + (value.length > 100 ? value.slice(0, 100) + '…' : value))
   } else if (error?.reason) description.push(error.reason)
-  const message = entry.issue || entry.problem?.issue || entry.responseWriteError || error?.message || entry.message || entry.filename || entry.result?.message
+  const message = entry.issue || entry.problem?.issue || entry.responseWriteError || (name === 'list_item_failed' && entry.message)
+    || error?.message || entry.message || entry.filename || entry.result?.message
   if (message && name !== 'job_stopped') description.push(String(message))
   if (name === 'needs_rescan') {
     if (entry.problem?.problem_count) metric.push(`共 ${entry.problem.problem_count} 个异常时段`)
@@ -339,9 +353,15 @@ function apiDetails(document: Document, entry: LogEvent, inferred: boolean) {
   if (error?.recordId) problems.push(['记录 ID', error.recordId])
   if (error?.reason) problems.push(['异常类型', error.reason])
   if (error?.issue) problems.push(['检查结果', error.issue])
+  if (Array.isArray(entry.failedItems)) {
+    for (const item of entry.failedItems) {
+      const label = item.index == null ? '跳过' : `第 ${item.index + 1} 条`
+      problems.push([label, [item.postId, item.field, item.issue].filter(Boolean).join(' · ')])
+    }
+  }
   fields('异常详情', problems, {})
   const hasBody = typeof entry.responseFile === 'string' && entry.responseFile.endsWith('.txt') && uuid.test(entry.responseFile.slice(0, -4))
-  if ((hasBody || (!entry.responseFile && entry.error)) && (entry.jobId === 'service' || uuid.test(entry.jobId))) {
+  if ((hasBody || (!entry.responseFile && (entry.error || entry.failedItems))) && (entry.jobId === 'service' || uuid.test(entry.jobId))) {
     const actions = document.createElement('div')
     actions.className = 'job-actions'
     for (const copy of hasBody ? [false, true] : [true]) {
@@ -357,7 +377,7 @@ function apiDetails(document: Document, entry: LogEvent, inferred: boolean) {
     const note = document.createElement('span')
     note.className = 'log-note'
     note.textContent = hasBody
-      ? '排障信息含完整返回原文，可能包含微博正文等个人信息，请检查后再分享。'
+      ? '排障信息含诊断目录和完整返回原文。复制后可在 DSH 中新建对话，检查内容后粘贴发送。'
       : '本次请求没有保存返回原文，可复制请求参数和异常信息。'
     actions.append(note)
     block.append(actions)
@@ -398,7 +418,7 @@ function logEntry(document: Document, entry: LogEvent, line: string, inferred: b
   details.append(heading)
   const apiError = entry.event === 'request_failed' || entry.event === 'api_failed' ||
     (typeof entry.error === 'object' && entry.error?.endpoint)
-  if (entry.url || entry.query || entry.result || entry.responseFile || entry.requestId || apiError) {
+  if (entry.url || entry.query || entry.result || entry.responseFile || entry.requestId || apiError || entry.failedItems) {
     const original = document.createElement('details')
     original.className = 'log-original'
     const label = document.createElement('summary')

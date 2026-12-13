@@ -6,6 +6,7 @@ import type { TypeMblog } from '../../type/namespace/weibo.js'
 
 export type FetchOptions = {
   signal: AbortSignal
+  allowPartialPage?: boolean
   beforeRequest(): Promise<void>
   assertAccount(): void
   savePartial?(post: TypeMblog): Promise<void>
@@ -51,7 +52,7 @@ export default class FetchCustomer {
 
   async fetchWorkbenchPage(uid: string, page: SearchPage, options: FetchOptions) {
     await options.beforeRequest()
-    return this.api.searchProfile(uid, page, options.signal)
+    return this.api.searchProfile(uid, page, options.signal, options.allowPartialPage)
   }
 
   /** 外层微博与被转发微博的长文、文章分别补抓，已完成的部分随归档行保存。 */

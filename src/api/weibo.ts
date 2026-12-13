@@ -1,7 +1,7 @@
 import { ZodError } from 'zod'
 import { fieldEvidence } from './weibo-evidence.js'
 import {
-  articleResponse, legacyArticleResponse, longTextResponse, profileResponse, SEARCH_PROFILE_PAGE_SIZE, searchResponse, showResponse,
+  articleResponse, legacyArticleResponse, longTextResponse, profileResponse, SEARCH_PROFILE_PAGE_SIZE, searchEnvelope, parseSearchItems, showResponse,
 } from './weibo-response.js'
 
 export type WeiboRequest = (input: URL, init: RequestInit) => Promise<Response>
@@ -90,7 +90,7 @@ export default class WeiboApi {
       throw apiFailure(path, 'rate_limit', context)
     }
     try {
-      return { value: schema.parse(body), context }
+      return { value: schema.parse(body), context, body }
     } catch (cause) {
       throw apiFailure(path, 'schema', { ...context, cause, ...invalidFields(body, cause) })
     }
@@ -106,14 +106,24 @@ export default class WeiboApi {
     return value.data.user
   }
 
-  async searchProfile(uid: string, { startAt, endAt, page }: SearchPage, signal: AbortSignal) {
+  async searchProfile(uid: string, { startAt, endAt, page }: SearchPage, signal: AbortSignal, allowPartialPage = false) {
     const endpoint = '/ajax/statuses/searchProfile'
-    const { value } = await this.get(endpoint, {
+    const { value, body, context } = await this.get(endpoint, {
       uid, starttime: startAt, endtime: endAt, page, count: SEARCH_PROFILE_PAGE_SIZE,
       hasori: 1, hasret: 1, hastext: 1, haspic: 1, hasvideo: 1, hasmusic: 1,
-    }, `https://weibo.com/u/${uid}`, searchResponse, signal)
-    const { total, list } = value.data
-    return { total, posts: list }
+    }, `https://weibo.com/u/${uid}`, searchEnvelope, signal)
+    const { list, total } = value.data
+    const scope = allowPartialPage ? { uid, startAt, endAt } : undefined
+    const { issues, failedItems, ...result } = parseSearchItems(list, scope)
+    let pageError: Error | undefined
+    if (issues.length) {
+      // 同一请求只创建一次失败上下文，复用原始响应和请求追踪，避免逐条复制整页数据。
+      const cause = new ZodError(issues)
+      Error.captureStackTrace(cause)
+      pageError = apiFailure(endpoint, 'schema', { ...context, cause, ...invalidFields(body, cause) })
+      if (!allowPartialPage) throw pageError
+    }
+    return { total, ...result, ...(pageError && { failedItems, pageError }) }
   }
 
   async show(uid: string, bid: string, signal: AbortSignal) {

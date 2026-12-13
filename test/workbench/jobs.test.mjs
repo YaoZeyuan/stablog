@@ -7,6 +7,7 @@ import test from 'node:test'
 import fetchModule from '../../dist/command/fetch/customer.js'
 import databaseModule from '../../dist/library/knex.js'
 import { createJobs } from '../../dist/workbench/jobs.js'
+import { createDiagnostics } from '../../dist/workbench/diagnostics.js'
 import { PdfBrowserError } from '../../dist/workbench/system-browser.js'
 import { dailyReport, rangeReport } from '../../dist/workbench/range-scan.js'
 
@@ -214,6 +215,57 @@ test('跨页重复时只重扫异常日期，保留跨年正常段和已生成�
   assert.equal(finished.targets[0].pendingRanges, 0)
   assert.equal(calls.length, 4)
   assert.deepEqual(calls.at(-1), { startAt: boundary, endAt: boundary + 86399, page: 1 })
+})
+
+test('同页多条记录单独失败，正常微博、后续页、导出和排队任务都能继续，重抓成功后清零', async t => {
+  const f = await fixture(t)
+  const dir = await mkdtemp(join(tmpdir(), 'stablog-partial-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const log = createDiagnostics(dir)
+  const jobs = await f.open(log.record)
+  const pages = []
+  const normal = id => ({
+    idstr: id, mid: id, mblogid: 'B' + id, created_at: 'Thu Feb 29 12:00:00 +0800 2024', text: '可见微博',
+    user: { idstr: '123', screen_name: '测试', profile_image_url: '', profile_url: '/u/123' },
+  })
+  const invalid = { ...normal('2'), user: undefined }
+  const restricted = { ...normal('3'), user: undefined, text: '抱歉，由于作者设置，你暂时没有这条微博的查看权限哦。' }
+  const raw = JSON.stringify({ ok: 1, data: { total: 51, list: [normal('1'), invalid, restricted, { ...normal('4'), text: null }] } })
+  let jobId
+  const first = gate('等待确认第二项已经入队')
+  f.pages(async (query, options, uid) => {
+    if (uid === '456') return response([{ ...post('6'), user: { id: '456' } }])
+    pages.push(query.page)
+    if (query.page === 1) await first.block(options.signal)
+    const client = new fetchModule.default(async () => query.page === 1
+      ? new Response(raw) : Response.json({ ok: 1, data: { total: 51, list: [normal('5')] } }), log.traceRequest(jobId))
+    return client.fetchWorkbenchPage(uid, query, options)
+  })
+  jobId = (await jobs.create(config)).id
+  await first.entered()
+  const next = await jobs.create({ ...config, configList: [{ uid: '456' }] })
+  first.release()
+  const result = await state(jobs, 'needs_rescan', jobId)
+  await state(jobs, 'complete', next.id)
+  assert.deepEqual(pages, [1, 2])
+  assert.partialDeepStrictEqual(result.targets[0], { failedListItems: 2, receivedPosts: 2, pendingRanges: 1 })
+  assert.match(result.error, /2 条微博抓取失败/)
+  assert.equal(result.artifacts.length, 1)
+  assert.deepEqual(await f.db()('total_mblog').orderBy('id').pluck('id'), ['1', '5', '6'])
+  const replay = JSON.parse(await readFile(join(dir, 'diagnostics', jobId, 'failures.jsonl'), 'utf8'))
+  assert.equal(replay.event, 'list_item_failed')
+  assert.equal(replay.rawBody, raw)
+  assert.equal(replay.query.page, '1')
+  assert.deepEqual(replay.failedItems.map(item => [item.index, item.postId, item.field]),
+    [[1, '2', 'data.list.1.user'], [3, '4', 'data.list.3.text']])
+  const events = (await log.logs(jobId)).text.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(events.find(e => e.event === 'page_committed').skippedPostIds, ['3'])
+  assert.ok(!events.some(e => e.event === 'job_failed'))
+  f.pages(() => response([post('1'), post('2'), post('4'), post('5')]))
+  await jobs.resume(jobId)
+  const done = await state(jobs, 'complete', jobId)
+  assert.equal(done.targets[0].failedListItems, 0)
+  assert.equal(done.targets[0].pendingRanges, 0)
 })
 
 test('跨页重复、总数变化、越界微博和其他账号都不能误报已核对', async t => {

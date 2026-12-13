@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { pipeline } from 'node:stream/promises'
+import { setImmediate } from 'node:timers/promises'
 import { JSONParser, TokenizerError, TokenParserError } from '@streamparser/json'
 import BetterSqlite from 'better-sqlite3'
 import type { Knex } from 'knex'
@@ -9,6 +11,7 @@ import { archiveRow } from '../command/fetch/customer.js'
 import { weiboDay, weiboDayStart, weiboFileTime } from '../library/weibo-date.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 import { downloadHeaders } from './artifact-download.js'
+import type { DiagnosticEvent } from './diagnostics.js'
 
 const { default: StringUtil } = createRequire(import.meta.url)('../library/util/string.js') as typeof import('../library/util/string.js')
 const version = '1.0.0'
@@ -156,6 +159,11 @@ function dayBoundary(input: string, end: boolean) {
 }
 
 const exportRows = 'FROM total_mblog WHERE account_uid = ? AND post_publish_at BETWEEN ? AND ?'
+const exportBatchSize = 1000
+// 微博只查账号和日期的覆盖索引。即使选中时段没有微博，也能区分零条和账号不存在。
+const exportSummary = `SELECT u.raw_json, s.* FROM total_user u CROSS JOIN (
+  SELECT count(*) AS total, min(post_publish_at) AS first, max(post_publish_at) AS last ${exportRows}
+) s WHERE u.account_uid = ?`
 
 function exportSelection(uid: string, params: URLSearchParams) {
   const from = params.get('from')
@@ -166,52 +174,111 @@ function exportSelection(uid: string, params: URLSearchParams) {
   return { from, to, bindings: [uid, lower, upper] }
 }
 
-export async function countArchiveExport(db: Knex, uid: string, params: URLSearchParams) {
-  const { bindings } = exportSelection(uid, params)
-  // 只查账号和日期索引，区分账号不存在与所选时段为零条。
-  const [row] = await db.raw(`SELECT (SELECT count(*) ${exportRows}) AS total
-    FROM total_user WHERE account_uid = ?`, [...bindings, uid])
+function exportDetails(uid: string, row: { raw_json: string; first: number; last: number; total: number }) {
   if (!row) throw new TransferError('本地没有这个账号的档案', 404)
-  return { total: row.total }
+  const { first, last, total } = row
+  if (!total) return { total }
+  let author
+  try { author = JSON.parse(row.raw_json) } catch { throw new TransferError('本地账号资料格式有误', 500) }
+  // 文件名使用实际首末微博的发布时间，JSON 内仍保留用户选择的起止日期。
+  const name = typeof author?.screen_name === 'string' ? author.screen_name.trim() : ''
+  const range = `从${weiboFileTime(first)}到${weiboFileTime(last)}`
+  const suffix = `-${uid}-${range}-共${total}条-v${version}-稳部落数据导出记录.json`
+  return { total, first, last, author, filename: StringUtil.authorFilename(name || '稳部落', suffix) }
 }
 
-export async function exportArchive(filename: string, uid: string, params: URLSearchParams, response: ServerResponse) {
-  const { from, to, bindings } = exportSelection(uid, params)
-  const db = new BetterSqlite(filename, { readonly: true })
+export async function countArchiveExport(db: Knex, uid: string, params: URLSearchParams) {
+  const { bindings } = exportSelection(uid, params)
+  const [row] = await db.raw(exportSummary, [...bindings, uid])
+  const { total, filename } = exportDetails(uid, row)
+  return { total, filename }
+}
+
+export async function exportArchive(filename: string, uid: string, params: URLSearchParams, response: ServerResponse,
+  record: (event: DiagnosticEvent) => void) {
+  const started = Date.now()
+  const exportId = randomUUID()
+  let total: number | undefined
+  let processed = 0
+  let bytes = 0
+  const log = (event: string, error?: unknown, code?: string) => record({
+    event, exportId, uid, from: params.get('from'), to: params.get('to'), total, processed, bytes, durationMs: Date.now() - started, error, code,
+  })
+  log('archive_export_started')
+  let db: InstanceType<typeof BetterSqlite>
   try {
-    // 先取一致的快照，慢速保存文件时不占用备份任务的主库读锁。
-    const profile = db.prepare('SELECT raw_json FROM total_user WHERE account_uid = ?').get(uid)
-    if (!profile) throw new TransferError('本地没有这个账号的档案', 404)
-    db.prepare(`CREATE TEMP TABLE outgoing AS SELECT post_publish_at, raw_json
-      ${exportRows} ORDER BY post_publish_at, id`).run(...bindings)
-    const { first, last, total } = db.prepare(`SELECT min(post_publish_at) AS first, max(post_publish_at) AS last,
-      count(*) AS total FROM outgoing`).get()
-    if (!total) throw new TransferError('所选日期范围内没有微博', 404)
+    const { from, to, bindings } = exportSelection(uid, params)
+    db = new BetterSqlite(filename, { readonly: true })
+    // 只固定截止时间和有序 ID 清单。同秒新增和补抓的历史微博也不会挤进后续批次。
+    const { first, last, author, filename: name } = db.transaction(() => {
+      const details = exportDetails(uid, db.prepare(exportSummary).get(...bindings, uid))
+      total = details.total
+      if (!total) throw new TransferError('所选日期范围内没有微博', 404)
+      db.prepare(`CREATE TEMP TABLE outgoing AS SELECT id
+        ${exportRows} ORDER BY post_publish_at, id`).run(uid, bindings[1], details.last)
+      return details
+    })()
+    log('archive_export_ready')
+    // 先按清单顺序定位这一批，再按主键取正文。每次 all() 结束即释放主库读锁。
+    const selectBatch = db.prepare(`SELECT m.raw_json FROM outgoing o
+      CROSS JOIN total_mblog m ON m.id = o.id AND m.account_uid = ?
+      WHERE o.rowid BETWEEN ? AND ? ORDER BY o.rowid`).pluck()
+    function readBatch(): string[] {
+      const end = Math.min(processed + exportBatchSize, total)
+      const rows = selectBatch.all(uid, processed + 1, end)
+      if (rows.length !== end - processed) throw new TransferError('导出期间本地微博已被移除，请重新导出。', 409)
+      processed = end
+      log('archive_export_progress')
+      return rows
+    }
     const start = from || weiboDay(first)
     const end = to || weiboDay(last)
-    const author = JSON.parse(profile.raw_json)
     const info = {
       info: author,
       start_at: weiboDayStart(start), end_at: weiboDayStart(end) + 86399,
       start_at_str: start + ' 00:00:00', end_at_str: end + ' 23:59:59',
       total_export_mblog_count: total,
     }
-    function* parts() {
-      yield `{"version":"${version}","export_data":{"${uid}":${JSON.stringify(info).slice(0, -1)},"record_list":[\n`
-      let comma = ''
-      for (const { raw_json } of db.prepare('SELECT raw_json FROM outgoing ORDER BY rowid').iterate()) {
-        yield comma + raw_json
-        comma = ',\n'
-      }
-      yield '\n]}}}\n'
+    function encode(text: string) {
+      const chunk = Buffer.from(text)
+      bytes += chunk.length
+      return chunk
     }
-    // 旧版文件名取实际首末微博的发布时间，JSON 内仍保留用户选择的起止日期。
-    const name = typeof author?.screen_name === 'string' ? author.screen_name.trim() : ''
-    const range = `从${weiboFileTime(first)}到${weiboFileTime(last)}`
-    const suffix = `-${uid}-${range}-共${total}条-v${version}-稳部落数据导出记录.json`
-    response.writeHead(200, downloadHeaders(StringUtil.authorFilename(name || '稳部落', suffix)))
-    await pipeline(parts(), response)
+    let rows = readBatch()
+    async function* parts() {
+      yield encode(`{"version":"${version}","export_data":{"${uid}":${JSON.stringify(info).slice(0, -1)},"record_list":[\n`)
+      while (!response.destroyed) {
+        let start = 0, size = 0
+        for (let i = 0; i < rows.length; i++) {
+          // 每条占一行，接收端按 LF 计数。只去掉旧 JSON 的排版换行，字符串内的转义换行保持原样。
+          const raw = rows[i].replace(/[\r\n]/g, '')
+          rows[i] = raw + (i === rows.length - 1 && processed === total ? '\n' : ',\n')
+          size += Buffer.byteLength(rows[i])
+          if (i + 1 - start >= 64 || size >= 256 * 1024 || i + 1 === rows.length) {
+            yield encode(rows.slice(start, i + 1).join(''))
+            start = i + 1
+            size = 0
+            await setImmediate()
+            if (response.destroyed) return
+          }
+        }
+        if (processed === total) break
+        rows = readBatch()
+      }
+      yield encode(']}}}\n')
+    }
+    response.writeHead(200, { ...downloadHeaders(name), 'x-stablog-record-count': String(total) })
+    const output = parts()
+    try { await pipeline(output, response) } finally { await output.return(undefined) }
+    log('archive_export_completed')
+  } catch (error) {
+    if (['ERR_STREAM_PREMATURE_CLOSE', 'ECONNRESET', 'EPIPE', 'ABORT_ERR'].includes(error?.code)) {
+      log('archive_export_cancelled', undefined, error.code)
+      return
+    }
+    log('archive_export_failed', error)
+    throw error
   } finally {
-    db.close()
+    db?.close()
   }
 }

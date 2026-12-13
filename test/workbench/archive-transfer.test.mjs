@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { Writable } from 'node:stream'
 import test from 'node:test'
 import Database from 'better-sqlite3'
+import { exportArchive } from '../../dist/workbench/archive-transfer.js'
 import { startWorkbench } from '../../dist/workbench/server.js'
 
 const alice = { id: '1000000001', screen_name: '档案甲' }
@@ -29,6 +31,83 @@ function account(info, records) {
 function archive(export_data) {
   return JSON.stringify({ version: '1.0.0', export_data })
 }
+
+test('JSON 每千条读取正文，固定导出开始时的微博清单和顺序，同秒跨批无重漏', async t => {
+  await mkdir(resolve('tmp'), { recursive: true })
+  const dir = await mkdtemp(resolve('tmp/stablog-json-batches-'))
+  const filename = join(dir, 'stablog.sqlite')
+  const db = new Database(filename, { timeout: 0 })
+  t.after(async () => {
+    db.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  db.exec(await readFile(resolve('src/command/init.sql'), 'utf8'))
+  db.prepare('INSERT INTO total_user (account_uid, raw_json) VALUES (?, ?)').run(alice.id, JSON.stringify(alice))
+  const insert = db.prepare('INSERT INTO total_mblog (account_uid, id, post_publish_at, raw_json) VALUES (?, ?, ?, ?)')
+  const update = db.prepare('UPDATE total_mblog SET raw_json = ? WHERE id = ?')
+  const text = '第一行\n第二行\r\n第三行，保留字面量 \\n 和引号 "🌙"'
+  const pretty = post => JSON.stringify(post, null, 2).replaceAll('\n', '\r\n')
+  const posts = [
+    { ...before, id: '999999', text },
+    ...Array.from({ length: 2375 }, (_, i) => ({ ...first, id: String(800000 + i * 2) })),
+    { ...last, id: '100000' },
+  ]
+  // 按反序写入。最早一条的 ID 最大，最晚一条的 ID 最小，中间全在同一秒。
+  db.transaction(() => {
+    for (const post of [...posts].reverse()) {
+      insert.run(alice.id, post.id, post.created_timestamp_at, post === posts[0] ? pretty(post) : JSON.stringify(post))
+    }
+  })()
+
+  const chunks = []
+  const response = new Writable({ write(chunk, encoding, done) { chunks.push(chunk); done() } })
+  response.writeHead = (status, headers) => {
+    assert.equal(status, 200)
+    assert.equal(new Headers(headers).get('x-stablog-record-count'), String(posts.length))
+    // 此时第一批已读完，主库应允许抓取程序立即更新，第二批才应读到更新的正文。
+    db.transaction(() => {
+      update.run(JSON.stringify({ ...posts[999], text: '首批已读' }), posts[999].id)
+      update.run(pretty({ ...posts[1000], text }), posts[1000].id)
+      for (const post of [
+        { ...after, id: '805000' },
+        { ...first, id: '801997' }, // 同一秒，恰好插在第 1000、1001 条之间。
+        { ...before, id: '805001' },
+      ]) insert.run(alice.id, post.id, post.created_timestamp_at, JSON.stringify(post))
+    })()
+  }
+  const events = []
+  await exportArchive(filename, alice.id, new URLSearchParams(), response, event => events.push(event))
+  assert.deepEqual(events.filter(row => row.event === 'archive_export_progress')
+    .map(row => [row.processed, row.total]), [[1000, 2377], [2000, 2377], [2377, 2377]])
+  const output = Buffer.concat(chunks).toString('utf8')
+  const group = JSON.parse(output).export_data[alice.id]
+  assert.equal(group.total_export_mblog_count, posts.length)
+  assert.deepEqual(group.record_list.map(post => post.id), posts.map(post => post.id))
+  assert.equal(group.record_list[999].text, first.text)
+  assert.equal(group.record_list[1000].text, text)
+  assert.equal(group.record_list[0].text, text)
+  const lines = output.trimEnd().split('\n').slice(1, -1)
+  assert.equal(lines.length, posts.length)
+  assert.deepEqual(lines.map(line => JSON.parse(line.replace(/,$/, ''))), group.record_list)
+
+  await t.test('接收完首批即取消时停止读取后续正文', async () => {
+    const logs = []
+    let lines = 0
+    const interrupted = new Writable({
+      write(chunk, encoding, done) {
+        lines += chunk.toString().split('\n').length - 1
+        if (lines === 1001) this.destroy() // 一行头部和 1000 条正文
+        done()
+      },
+    })
+    interrupted.writeHead = () => {}
+    await exportArchive(filename, alice.id, new URLSearchParams(), interrupted, event => logs.push(event))
+    assert.equal(lines, 1001)
+    assert.deepEqual(logs.filter(row => row.event === 'archive_export_progress').map(row => row.processed), [1000])
+    assert.equal(logs.at(-1).event, 'archive_export_cancelled')
+    assert.equal(logs.at(-1).processed, 1000)
+  })
+})
 
 test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台互导', async t => {
   const tmp = resolve('tmp')
@@ -123,12 +202,15 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
     const group = data.export_data[uid]
     assert.equal(String(group.info.id), uid)
     assert.equal(group.total_export_mblog_count, group.record_list.length)
-    assert.deepEqual(await count.json(), { total: group.record_list.length })
+    assert.equal(response.headers.get('x-stablog-record-count'), String(group.record_list.length))
+    assert.deepEqual(await count.json(), { total: group.record_list.length, filename })
     return { data, filename }
   }
 
   await t.test('预览导出条数时空日期统计全部、无匹配返回零，账号和日期校验与下载一致', async () => {
-    assert.deepEqual(await (await get('/' + alice.id + '/export-count?from=&to=')).json(), { total: 4 })
+    const all = await (await get('/' + alice.id + '/export-count?from=&to=')).json()
+    assert.equal(all.total, 4)
+    assert.match(all.filename, /^档案甲-1000000001-.*共4条-.*\.json$/)
     const empty = await get('/' + alice.id + '/export-count?from=2024-03-02')
     assert.equal(empty.status, 200)
     assert.deepEqual(await empty.json(), { total: 0 })
@@ -143,6 +225,30 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
       assert.equal(file.status, status)
       assert.deepEqual(await count.json(), await file.json())
     }
+  })
+
+  await t.test('服务日志关联导出、快照、传输字节和失败原因，不写入账号资料和微博内容', async () => {
+    const response = await get('/' + alice.id + '/export?from=2024-02-29')
+    const bytes = (await response.arrayBuffer()).byteLength
+    const invalid = await get('/' + alice.id + '/export?from=2024-03-02')
+    assert.equal(invalid.status, 404)
+    const { text } = await (await localFetch(new URL('/api/log?jobId=service', base), { headers })).json()
+    const records = text.trimEnd().split('\n').map(line => JSON.parse(line))
+      .filter(row => row.uid === alice.id && row.event.startsWith('archive_export_')).slice(-6)
+    assert.deepEqual(records.map(row => row.event), ['archive_export_started', 'archive_export_ready',
+      'archive_export_progress', 'archive_export_completed', 'archive_export_started', 'archive_export_failed'])
+    const [started, ready, progress, completed, failedStart, failed] = records
+    assert.ok(started.exportId && [ready, progress, completed].every(row => row.exportId === started.exportId))
+    assert.notEqual(failed.exportId, started.exportId)
+    assert.equal(failed.exportId, failedStart.exportId)
+    assert.equal(failed.error.status, 404)
+    assert.equal(ready.total, 3)
+    assert.equal(progress.processed, 3)
+    assert.equal(progress.total, 3)
+    assert.equal(completed.total, 3)
+    assert.equal(completed.bytes, bytes)
+    assert.ok(completed.durationMs >= ready.durationMs)
+    assert.doesNotMatch(JSON.stringify(records), /档案甲|当天第一秒|当天最后一秒/)
   })
 
   await t.test('默认导出当前账号全部记录，保留超出数字安全精度的微博 ID', async () => {
@@ -238,5 +344,49 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
     } finally {
       db.close()
     }
+  })
+
+  await t.test('快速写出时也分批让出事件循环，慢速接收和取消都不锁住备份库', async () => {
+    const filename = join(dataDir, 'stablog.sqlite')
+    const user = { id: '1000000005', screen_name: '批量测试' }
+    const posts = Array.from({ length: 130 }, (_, i) => ({ ...first, id: String(700000 + i), user }))
+    assert.equal((await upload(archive({ [user.id]: account(user, posts) }))).status, 200)
+    const db = new Database(filename, { fileMustExist: true, timeout: 0 })
+    try {
+      for (const cancel of [false, true]) {
+        const events = []
+        const chunks = []
+        const response = new Writable({
+          highWaterMark: 1024 * 1024,
+          write(chunk, encoding, done) { chunks.push(chunk); done() },
+        })
+        let sizeAtTick
+        response.writeHead = () => {
+          setImmediate(() => {
+            sizeAtTick = Buffer.concat(chunks).length
+            if (cancel) response.destroy()
+          })
+          // 模拟快照生成后的抓取写入。新内容只应出现在下一次导出中。
+          db.prepare('UPDATE total_mblog SET raw_json = ? WHERE id = ?').run(
+            JSON.stringify({ ...posts[0], text: '新'.repeat(100000) }), posts[0].id)
+        }
+        await exportArchive(filename, user.id, new URLSearchParams(), response, event => events.push(event))
+        assert.ok(sizeAtTick > 0)
+        const output = Buffer.concat(chunks)
+        if (cancel) {
+          assert.equal(events.at(-1).event, 'archive_export_cancelled')
+          assert.equal(events.at(-1).code, 'ERR_STREAM_PREMATURE_CLOSE')
+          assert.ok(sizeAtTick >= 256 * 1024)
+          assert.equal(output.length, sizeAtTick)
+        } else {
+          assert.equal(events.at(-1).event, 'archive_export_completed')
+          assert.ok(sizeAtTick < output.length)
+          assert.ok(chunks.length < posts.length)
+          const { record_list } = JSON.parse(output).export_data[user.id]
+          assert.equal(record_list.length, posts.length)
+          assert.equal(record_list[0].text, first.text)
+        }
+      }
+    } finally { db.close() }
   })
 })

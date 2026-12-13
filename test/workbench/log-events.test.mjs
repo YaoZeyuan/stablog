@@ -76,6 +76,36 @@ test('日志区分翻页时的数量变化和结算后的异常时段，说明�
   assert.match(summary(page), /首页显示 544 条.*本段去重后 99 条.*继续抓取至第 11 页/)
 })
 
+test('权限占位仅作说明，单条异常显示失败项的原始位置和 ID', () => {
+  const list = container()
+  const log = events(
+    { ...saved, skippedPostIds: ['123'] },
+    { time, jobId: 'service', event: 'list_item_failed', page: 4,
+      failedItems: [{ index: 42, postId: '456', field: 'data.list.42.user', issue: '缺少作者' }],
+      message: '1 条微博抓取失败，已跳过，继续处理其余记录' })
+  renderLogEvents(list, log, false)
+  assert.match(summary(list.children[1]), /无查看权限，已跳过 1 条/)
+  renderLogEvents(list, log, true)
+  assert.equal(list.children.length, 1)
+  assert.match(summary(list.children[0]), /微博抓取失败.*第 4 页.*已跳过/)
+  assert.match(text(list.children[0]), /第 43 条.*456.*data.list.42.user.*缺少作者/)
+})
+
+test('服务日志区分档案准备、传输结束和用户取消', () => {
+  const list = container()
+  const log = events(
+    { time, event: 'archive_export_ready', uid: '123', total: 23597 },
+    { time, event: 'archive_export_progress', uid: '123', total: 23597, processed: 1000 },
+    { time, event: 'archive_export_completed', uid: '123', total: 23597, processed: 23597, bytes: 500287164, durationMs: 8550 },
+    { time, event: 'archive_export_cancelled', uid: '456' })
+  renderLogEvents(list, log, false)
+  assert.match(summary(list.children[3]), /已确定导出范围.*23597 条/)
+  assert.match(summary(list.children[2]), /已读取 1000 \/ 23597 条/)
+  assert.match(summary(list.children[1]), /JSON 传输完成.*23597 \/ 23597 条.*8550 ms/)
+  assert.doesNotMatch(summary(list.children[1]), /MB/)
+  assert.match(summary(list.children[0]), /JSON 传输取消/)
+})
+
 test('运行日志标出首批已覆盖的日期', () => {
   const list = container()
   renderLogEvents(list, events({ ...saved, page: 1, startDate: '2024-01-01', endDate: '2024-12-31',
