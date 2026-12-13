@@ -306,8 +306,8 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
         outputStartAtMs: (start + day + 78) * 1000 },
     })
     assert.deepEqual(files.map(file => file.filename), [
-      '合成账号(42)-微博整理-第001卷(共002卷)-2条-(2025-01-02~2025-01-03).pdf',
-      '合成账号(42)-微博整理-第002卷(共002卷)-1条-(2025-01-02~2025-01-02).pdf',
+      '合成账号(42)-微博整理-第001卷(共002卷)-2条-(2025-01-02~2025-01-03)_推荐使用多看阅读打开.pdf',
+      '合成账号(42)-微博整理-第002卷(共002卷)-1条-(2025-01-02~2025-01-02)_推荐使用多看阅读打开.pdf',
     ])
     const pdf = await PDFDocument.load(await readFile(files[0].archivePath))
     const [latest, previous] = pdf.getPages()
@@ -338,8 +338,8 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const files = await renderHtml(options)
     assert.deepEqual(files.map(file => file.id), ['42-1-pdf', '42-2-pdf'])
     assert.deepEqual(names, [[
-      '合成账号(42)-微博整理-第001卷(共002卷)-1条-(2025-01-01~2025-01-01).pdf',
-      '合成账号(42)-微博整理-第002卷(共002卷)-1条-(2025-01-01~2025-01-01).pdf',
+      '合成账号(42)-微博整理-第001卷(共002卷)-1条-(2025-01-01~2025-01-01)_推荐使用多看阅读打开.pdf',
+      '合成账号(42)-微博整理-第002卷(共002卷)-1条-(2025-01-01~2025-01-01)_推荐使用多看阅读打开.pdf',
     ]])
     assert.deepEqual(await renderHtml(options), files)
     assert.deepEqual(names[0], names[1])

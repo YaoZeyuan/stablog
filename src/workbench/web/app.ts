@@ -194,10 +194,14 @@ const archiveFile = element<HTMLInputElement>('archive-file')
 const importJson = element<HTMLButtonElement>('import-json')
 const exportJson = element<HTMLButtonElement>('export-json')
 const exportDialog = element<HTMLDialogElement>('export-json-dialog')
+const jsonAdvanced = element<HTMLInputElement>('json-advanced')
+const jsonOptions = element<HTMLFieldSetElement>('json-options')
+const jsonCount = element('export-json-count')
 const jsonFrom = element<HTMLInputElement>('json-from')
 const jsonTo = element<HTMLInputElement>('json-to')
 const exportError = element('export-json-error')
 const saveJson = element<HTMLButtonElement>('save-json')
+let jsonCountRequest: AbortController | undefined
 const archiveOrder = element<HTMLFieldSetElement>('archive-order')
 const archiveQuery = element<HTMLInputElement>('archive-query')
 const searchSubmit = element<HTMLButtonElement>('archive-search-submit')
@@ -1843,27 +1847,62 @@ async function importArchiveFile(file: File) {
   }
 }
 
-async function exportArchiveFile() {
-  const uid = archiveSelect.value
+async function updateJsonCount() {
+  jsonCountRequest?.abort()
+  jsonOptions.hidden = jsonOptions.disabled = !jsonAdvanced.checked
+  if (!jsonAdvanced.checked) jsonFrom.value = jsonTo.value = ''
   const from = jsonFrom.value
   const to = jsonTo.value
+  saveJson.disabled = true
   exportError.hidden = true
+  jsonCount.textContent = '—'
   if (from && to && from > to) {
     exportError.textContent = '结束日期不能早于起始日期。'
     exportError.hidden = false
     return
   }
+  const current = new AbortController()
+  jsonCountRequest = current
+  jsonCount.textContent = '正在统计…'
+  try {
+    const path = `/api/archives/${encodeURIComponent(exportDialog.dataset.uid)}/export-count?from=${from}&to=${to}`
+    const { total } = await read<{ total: number }>(path, current.signal)
+    if (current.signal.aborted) return
+    jsonCount.textContent = `共 ${total.toLocaleString('zh-CN')} 条`
+    saveJson.disabled = !total
+    if (!total) {
+      exportError.textContent = from || to ? '所选日期内没有微博，请调整日期。' : '该账号暂无可导出的微博。'
+      exportError.hidden = false
+    }
+  } catch (error) {
+    if (current.signal.aborted) return
+    jsonCount.textContent = '—'
+    exportError.textContent = error instanceof Error ? error.message : '无法统计微博条数，请重试。'
+    exportError.hidden = false
+  }
+}
+
+async function exportArchiveFile() {
+  if (saveJson.disabled) return
+  const { uid } = exportDialog.dataset
+  const { signal } = jsonCountRequest
+  exportError.hidden = true
+  jsonAdvanced.disabled = jsonOptions.disabled = true
   saveJson.disabled = true
   saveJson.textContent = '正在保存…'
   try {
-    await saveArchive({ type: 'stablog:save-json', uid, from, to })
-    exportDialog.close()
+    await saveArchive({ type: 'stablog:save-json', uid, from: jsonFrom.value, to: jsonTo.value })
+    if (!signal.aborted) exportDialog.close()
   } catch (error) {
+    if (signal.aborted) return
     exportError.textContent = error instanceof Error ? error.message : '保存失败，请重试。'
     exportError.hidden = false
   } finally {
-    saveJson.disabled = false
-    saveJson.textContent = '保存 JSON'
+    if (!signal.aborted) {
+      jsonAdvanced.disabled = saveJson.disabled = false
+      jsonOptions.disabled = !jsonAdvanced.checked
+      saveJson.textContent = '保存 JSON'
+    }
   }
 }
 
@@ -2593,18 +2632,20 @@ archiveFile.addEventListener('change', () => {
   if (file) void run(importJson, () => importArchiveFile(file))
 })
 exportJson.addEventListener('click', () => {
+  exportDialog.dataset.uid = archiveSelect.value
   element('export-json-account').textContent = archiveSelect.selectedOptions[0].textContent
-  jsonFrom.value = jsonTo.value = ''
-  exportError.hidden = true
+  jsonAdvanced.disabled = jsonAdvanced.checked = false
+  saveJson.textContent = '保存 JSON'
+  void updateJsonCount()
   exportDialog.showModal()
 })
+exportDialog.addEventListener('close', () => jsonCountRequest?.abort())
 element('cancel-export-json').addEventListener('click', () => exportDialog.close())
-for (const date of [jsonFrom, jsonTo]) {
-  date.addEventListener('input', () => { exportError.hidden = true })
-}
+jsonAdvanced.addEventListener('change', updateJsonCount)
+for (const date of [jsonFrom, jsonTo]) date.addEventListener('input', updateJsonCount)
 element('export-json-form').addEventListener('submit', event => {
   event.preventDefault()
-  if (!saveJson.disabled) void exportArchiveFile()
+  void exportArchiveFile()
 })
 archiveSelect.addEventListener('change', () => {
   resetArchiveSearch()

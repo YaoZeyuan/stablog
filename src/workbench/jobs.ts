@@ -238,13 +238,14 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       for (const file of files) counts.set(group(file), (counts.get(group(file)) ?? 0) + 1)
     }
     for (const file of files) {
-      if (file.id.endsWith('-pdf') && (!complete || file.filename.includes('卷(共'))) continue
+      // 仅匹配旧卷名，已带阅读器推荐语的 PDF 无需再次处理。
       const record = /^(.+)-微博整理-(?:第\d+卷(?:\(共(\d+)卷\))?-)?(?:(\d+)条-)?\((\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})\)(\.pdf|\.zip)$/.exec(file.filename)
       if (!record) continue
       const [, name, savedTotal, posts, first, last, extension] = record
       // 早期只记录了日期范围，无法从文件名推算条数。
       if (!posts) {
         if (extension === '.zip') file.filename = file.filename.replace(/^(.*-微博整理-)/, '$1HTML-')
+        else file.filename = StringUtil.authorFilename(name, file.filename.slice(name.length, -4) + StringUtil.pdfReadingHint + '.pdf')
         continue
       }
       const number = Number(file.id.split('-')[1])

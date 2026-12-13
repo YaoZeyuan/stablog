@@ -943,6 +943,7 @@ test('档案按字面高亮多个关键词，切换排序重新搜索，点击�
 
 test('空档案可直接导入 JSON，自动打开导入账号，按日期保存该账号', async () => {
   const { browser, field } = await loadForm()
+  const settle = () => new Promise(resolve => setImmediate(resolve))
   enableMarkup(browser)
   new Script("view = 'archives'").runInContext(browser)
   const account = field('archive-user')
@@ -962,9 +963,11 @@ test('空档案可直接导入 JSON，自动打开导入账号，按日期保存
     if (path === '/api/archives/import') {
       assert.equal(options.body, file)
       assert.equal(options.method, 'POST')
-      users = [{ id: '123' }, { id: '456' }]
+      users = [{ id: '123' }, { id: '456', screen_name: '档案甲' }]
       return Response.json({ accounts: 1, firstUid: '456', imported: 5, skipped: 2 })
     }
+    if (path === '/api/archives/456/export-count?from=&to=') return Response.json({ total: 5 })
+    if (path === '/api/archives/456/export-count?from=2024-02-29&to=2024-02-29') return Response.json({ total: 2 })
     assert.match(path, /^\/api\/archives\/456\/preview\?offset=0&/)
     return Response.json({ html: '', total: 5 })
   }
@@ -979,20 +982,96 @@ test('空档案可直接导入 JSON，自动打开导入账号，按日期保存
   assert.equal(field('export-json').disabled, false)
   account.selectedOptions = [account.options[1]]
   field('export-json').click()
+  await settle()
   assert.ok(dialog.open)
+  assert.equal(field('export-json-account').textContent, '档案甲 · 456')
+  assert.equal(field('export-json-count').textContent, '共 5 条')
+  assert.equal(field('json-advanced').checked, false)
+  assert.equal(field('json-options').hidden, true)
+  assert.equal(field('json-options').disabled, true)
+  field('json-advanced').checked = true
+  await field('json-advanced').change()
+  assert.equal(field('json-options').hidden, false)
+  assert.equal(field('json-options').disabled, false)
   field('json-from').value = '2024-03-01'
   field('json-to').value = '2024-02-29'
+  await field('json-to').input()
   await browser.exportArchiveFile()
   assert.equal(saves.length, 0)
   assert.equal(field('export-json-error').hidden, false)
   field('json-from').value = '2024-02-29'
-  field('json-from').input()
+  await field('json-from').input()
   assert.equal(field('export-json-error').hidden, true)
+  assert.equal(field('export-json-count').textContent, '共 2 条')
   await browser.exportArchiveFile()
   assert.equal(dialog.open, false)
   assert.deepEqual(saves, [{
     type: 'stablog:save-json', uid: '456', from: '2024-02-29', to: '2024-02-29',
   }])
+})
+
+test('JSON 导出只显示最新范围的条数，取消高级选项和重新打开时都导出全部', async () => {
+  const { browser, field } = await loadForm()
+  const dialog = field('export-json-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  const onClose = dialog.close
+  dialog.close = () => { dialog.open = false; onClose() }
+  const advanced = field('json-advanced')
+  const start = field('json-from')
+  const count = field('export-json-count')
+  const save = field('save-json')
+  const saves = []
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  Object.assign(field('archive-user'), { value: '456', selectedOptions: [{ textContent: '档案甲 · 456' }] })
+  browser.saveArchive = async request => saves.push({ ...request })
+  let release, staleSignal
+  browser.fetch = async (path, { signal }) => {
+    if (path.endsWith('from=&to=')) return Response.json({ total: 61199 })
+    if (path.endsWith('from=2024-01-01&to=')) {
+      staleSignal = signal
+      return new Promise(resolve => { release = resolve })
+    }
+    if (path.endsWith('from=2024-02-01&to=')) return Response.json({ total: 0 })
+    return Response.json({ error: '无法读取档案' }, { status: 500 })
+  }
+  field('export-json').click()
+  await settle()
+  assert.equal(count.textContent, '共 61,199 条')
+  advanced.checked = true
+  await advanced.change()
+  start.value = '2024-01-01'
+  const stale = start.input()
+  assert.equal(save.disabled, true)
+  start.value = '2024-02-01'
+  await start.input()
+  assert.equal(staleSignal.aborted, true)
+  release(Response.json({ total: 300 }))
+  await stale
+  assert.equal(count.textContent, '共 0 条')
+  assert.equal(save.disabled, true)
+  assert.match(field('export-json-error').textContent, /没有微博/)
+  start.value = '2024-03-01'
+  await start.input()
+  assert.equal(save.disabled, true)
+  assert.equal(field('export-json-error').textContent, '无法读取档案')
+  advanced.checked = false
+  await advanced.change()
+  assert.equal(field('json-options').hidden, true)
+  assert.equal(count.textContent, '共 61,199 条')
+  assert.equal(save.disabled, false)
+  await browser.exportArchiveFile()
+  assert.deepEqual(saves, [{ type: 'stablog:save-json', uid: '456', from: '', to: '' }])
+  field('export-json').click()
+  advanced.checked = true
+  start.value = '2024-02-01'
+  await start.input()
+  field('cancel-export-json').click()
+  field('export-json').click()
+  await settle()
+  assert.equal(advanced.checked, false)
+  assert.equal(start.value, '')
+  assert.equal(count.textContent, '共 61,199 条')
+  assert.equal(save.disabled, false)
 })
 
 test('浏览器直接下载 JSON 使用本次导出响应中的完整文件名，只读取一次档案', async () => {
@@ -1312,8 +1391,8 @@ test('导出结束后可一次保存全部，多卷列表按卷号排序并记�
 test('保存期间更新卷名时保持按钮禁用，下一次保存采用含 UID 和总卷数的完整新名称', async () => {
   const { browser } = await loadForm()
   enableMarkup(browser)
-  const first = 'petriv(1401902522)-微博整理-第001卷-908条-(2019-05-28~2022-09-08).pdf'
-  const final = 'petriv(1401902522)-微博整理-第001卷(共003卷)-908条-(2019-05-28~2022-09-08).pdf'
+  const first = 'petriv(1401902522)-微博整理-第001卷-908条-(2019-05-28~2022-09-08)_推荐使用多看阅读打开.pdf'
+  const final = 'petriv(1401902522)-微博整理-第001卷(共003卷)-908条-(2019-05-28~2022-09-08)_推荐使用多看阅读打开.pdf'
   const render = (status, filename) => browser.jobItem({
     id: 'export', phase: 'html', status, targets: [{ uid: '1401902522', screenName: 'petriv' }],
     config: { isSkipFetch: true, exportPdf: true, exportHtml: false },

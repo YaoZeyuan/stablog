@@ -57,7 +57,7 @@ async function writeCachedImage(url: URL, signal: AbortSignal): Promise<ImageRes
       let failures = 0
       const logFailure = (error: unknown, waitMs?: number) => {
         const { default: logger } = require('./logger') as typeof import('./logger')
-        const retry = waitMs ? `，${waitMs} 毫秒后重试` : ''
+        const retry = waitMs ? `，${waitMs / 1000} 秒后重试` : ''
         logger.warn(`图片下载失败（${url.href}，第 ${++failures} 次）${retry}`, error)
       }
       try {

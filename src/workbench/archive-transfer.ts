@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { pipeline } from 'node:stream/promises'
 import { JSONParser, TokenizerError, TokenParserError } from '@streamparser/json'
 import BetterSqlite from 'better-sqlite3'
+import type { Knex } from 'knex'
 import { z } from 'zod'
 import { archiveRow } from '../command/fetch/customer.js'
 import { weiboDay, weiboDayStart, weiboFileTime } from '../library/weibo-date.js'
@@ -154,19 +155,35 @@ function dayBoundary(input: string, end: boolean) {
   return weiboDayStart(input) + (end ? 86399 : 0)
 }
 
-export async function exportArchive(filename: string, uid: string, params: URLSearchParams, response: ServerResponse) {
+const exportRows = 'FROM total_mblog WHERE account_uid = ? AND post_publish_at BETWEEN ? AND ?'
+
+function exportSelection(uid: string, params: URLSearchParams) {
   const from = params.get('from')
   const to = params.get('to')
   const lower = dayBoundary(from, false)
   const upper = dayBoundary(to, true)
   if (upper < lower) throw new TransferError('导出结束日期不能早于起始日期')
+  return { from, to, bindings: [uid, lower, upper] }
+}
+
+export async function countArchiveExport(db: Knex, uid: string, params: URLSearchParams) {
+  const { bindings } = exportSelection(uid, params)
+  // 只查账号和日期索引，区分账号不存在与所选时段为零条。
+  const [row] = await db.raw(`SELECT (SELECT count(*) ${exportRows}) AS total
+    FROM total_user WHERE account_uid = ?`, [...bindings, uid])
+  if (!row) throw new TransferError('本地没有这个账号的档案', 404)
+  return { total: row.total }
+}
+
+export async function exportArchive(filename: string, uid: string, params: URLSearchParams, response: ServerResponse) {
+  const { from, to, bindings } = exportSelection(uid, params)
   const db = new BetterSqlite(filename, { readonly: true })
   try {
     // 先取一致的快照，慢速保存文件时不占用备份任务的主库读锁。
     const profile = db.prepare('SELECT raw_json FROM total_user WHERE account_uid = ?').get(uid)
     if (!profile) throw new TransferError('本地没有这个账号的档案', 404)
-    db.prepare(`CREATE TEMP TABLE outgoing AS SELECT post_publish_at, raw_json FROM total_mblog
-      WHERE account_uid = ? AND post_publish_at BETWEEN ? AND ? ORDER BY post_publish_at, id`).run(uid, lower, upper)
+    db.prepare(`CREATE TEMP TABLE outgoing AS SELECT post_publish_at, raw_json
+      ${exportRows} ORDER BY post_publish_at, id`).run(...bindings)
     const { first, last, total } = db.prepare(`SELECT min(post_publish_at) AS first, max(post_publish_at) AS last,
       count(*) AS total FROM outgoing`).get()
     if (!total) throw new TransferError('所选日期范围内没有微博', 404)

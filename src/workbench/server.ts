@@ -9,7 +9,7 @@ import { createWeiboAuth } from './auth.js'
 import { hasPdfBrowser } from './system-browser.js'
 import { createArchivePreview } from './archive-preview.js'
 import { locateArchivePage, searchArchive } from './archive-search.js'
-import { exportArchive, importArchive } from './archive-transfer.js'
+import { countArchiveExport, exportArchive, importArchive } from './archive-transfer.js'
 import { sendArtifact, sendAllArtifacts } from './artifact-download.js'
 import { createDiagnostics } from './diagnostics.js'
 import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
@@ -205,8 +205,9 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           diagnostics.record('service', { event: 'archive_imported', ...result })
           return json(response, result)
         }
-        const download = /^\/api\/archives\/(\d{1,25})\/export$/.exec(path)
+        const download = /^\/api\/archives\/(\d{1,25})\/export(-count)?$/.exec(path)
         if (method === 'GET' && download) {
+          if (download[2]) return json(response, await countArchiveExport(knex, download[1], url.searchParams))
           return await exportArchive(archiveDatabase, download[1], url.searchParams, response)
         }
         if (method === 'GET' && path === '/api/log') {

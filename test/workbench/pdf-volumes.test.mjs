@@ -63,7 +63,10 @@ test('PDF 书签按年、月、日跳到本卷当日首条，跨批次同日不�
   await volumes.append(await batch([['2024-03-01'], ['2025-01-03']]))
   const files = await volumes.flush()
   assert.equal(published.length, 1)
-  assert.equal(files[0].filename, '山水手记(123)-微博整理-第001卷(共001卷)-4条-(2024-02-29~2025-01-03).pdf')
+  assert.equal(published[0].filename, '山水手记(123)-微博整理-第001卷-4条-(2024-02-29~2025-01-03)_推荐使用多看阅读打开.pdf')
+  const document = await PDFDocument.load(await readFile(files[0].archivePath))
+  assert.equal(document.getTitle(), '山水手记(123)-微博整理-第001卷-4条-(2024-02-29~2025-01-03)')
+  assert.equal(files[0].filename, '山水手记(123)-微博整理-第001卷(共001卷)-4条-(2024-02-29~2025-01-03)_推荐使用多看阅读打开.pdf')
   assert.deepEqual(await bookmarks(published[0]), { count: 6, output: {
     '2024年': 0, '2024年02月': 0, '2024年02月29日': 0, '2024年03月': 3, '2024年03月01日': 3,
     '2025年': 5, '2025年01月': 5, '2025年01月03日': 5,

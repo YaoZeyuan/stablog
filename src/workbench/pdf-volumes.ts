@@ -169,7 +169,9 @@ export class PdfVolumes {
       const [first, last] = [posts[0].date, posts.at(-1).date].sort()
       const part = { first, last, posts: count, bytes: 0 }
       const file = this.artifact(part)
-      const { writer, images } = await assemble(posts, file.filename.slice(0, -4), this.signal)
+      // 阅读器推荐语只出现在下载文件名中，保留原来的 PDF 文档标题。
+      const title = file.filename.slice(0, -(StringUtil.pdfReadingHint + '.pdf').length)
+      const { writer, images } = await assemble(posts, title, this.signal)
       part.bytes = writer.size
       if (part.bytes > this.policy.maxBytes && count > 1) {
         // 优先在相邻两天之间切卷。若单日就超限，可以在该日两条微博之间断开。

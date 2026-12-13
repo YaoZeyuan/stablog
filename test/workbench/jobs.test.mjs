@@ -977,7 +977,7 @@ test('本地导出无需等待抓取，暂停抓取不打断导出，导出失�
 test('新建和跳过抓取均默认仅 PDF，格式至少选一种，分卷名在列表和下载中同步更新', async t => {
   const f = await fixture(t)
   let jobs = await f.open()
-  const filename = '合成账号(123)-微博整理-第001卷(共001卷)-1条-(2024-02-29~2024-02-29).pdf'
+  const filename = '合成账号(123)-微博整理-第001卷(共001卷)-1条-(2024-02-29~2024-02-29)_推荐使用多看阅读打开.pdf'
   f.html(async (_signal, _report, { config, onVolumePublished, onPdfNamesReady }) => {
     assert.equal(config.exportPdf, true)
     assert.equal(config.exportHtml, false)
@@ -1056,14 +1056,24 @@ test('旧分卷再次保存时补全 UID 和总卷数，同名账号和不同格
   const files = await jobs.listArtifacts(id)
   const expected = [
     '示例(123)-微博整理-HTML-第001卷(共001卷)-1条-(2024-02-29~2024-02-29).zip',
-    '示例(123)-微博整理-第001卷(共002卷)-1条-(2024-02-29~2024-02-29).pdf',
-    '示例(123)-微博整理-第002卷(共002卷)-1条-(2024-02-29~2024-02-29).pdf',
-    '示例(456)-微博整理-第001卷(共001卷)-1条-(2024-02-29~2024-02-29).pdf',
+    '示例(123)-微博整理-第001卷(共002卷)-1条-(2024-02-29~2024-02-29)_推荐使用多看阅读打开.pdf',
+    '示例(123)-微博整理-第002卷(共002卷)-1条-(2024-02-29~2024-02-29)_推荐使用多看阅读打开.pdf',
+    '示例(456)-微博整理-第001卷(共001卷)-1条-(2024-02-29~2024-02-29)_推荐使用多看阅读打开.pdf',
   ]
   assert.deepEqual(files.map(file => file.filename), expected)
   assert.deepEqual((await jobs.list())[0].artifacts.map(file => file.filename), expected)
   assert.equal((await jobs.getArtifact(id, '123-2-pdf')).filename, expected[2])
   assert.equal((await f.db()('backup_artifact').where({ job_id: id, id: '123-2-pdf' }).first()).filename, saved[2][1])
+  const pdf = f.db()('backup_artifact').where({ job_id: id, id: '123-2-pdf' })
+  const oldPdf = expected[2].replace('_推荐使用多看阅读打开', '').replace('共002卷', '共003卷')
+  await pdf.clone().update({ filename: oldPdf })
+  assert.equal((await jobs.getArtifact(id, '123-2-pdf')).filename, expected[2].replace('共002卷', '共003卷'))
+  await pdf.clone().update({ filename: '长'.repeat(100) + oldPdf })
+  const longName = (await jobs.getArtifact(id, '123-2-pdf')).filename
+  assert.ok(Buffer.byteLength(longName) <= 255 && longName.length <= 200)
+  assert.ok(longName.endsWith('(123)-微博整理-第002卷(共003卷)-1条-(2024-02-29~2024-02-29)_推荐使用多看阅读打开.pdf'))
+  await pdf.clone().update({ filename: '示例-微博整理-(2024-02-29~2024-03-01).pdf' })
+  assert.equal((await jobs.getArtifact(id, '123-2-pdf')).filename, '示例-微博整理-(2024-02-29~2024-03-01)_推荐使用多看阅读打开.pdf')
   const zip = f.db()('backup_artifact').where({ job_id: id, id: '123-1' })
   const named = expected[0].replace('共001卷', '共003卷')
   await zip.clone().update({ filename: named.replace('-HTML-', '-') })

@@ -330,16 +330,22 @@
   <dialog id="export-json-dialog" aria-labelledby="export-json-heading">
     <form id="export-json-form" class="settings">
       <h2 id="export-json-heading">导出 JSON 档案</h2>
-      <p id="export-json-account"></p>
-      <div class="fields two">
-        <label class="field"><span>起始日期</span><input type="date" id="json-from"></label>
-        <label class="field"><span>结束日期</span><input type="date" id="json-to"></label>
+      <div class="json-summary">
+        <span id="export-json-account"></span>
+        <output id="export-json-count" for="json-advanced json-from json-to" aria-live="polite"></output>
       </div>
-      <p class="log-note">按北京时间筛选，留空导出全部日期。文件包含账号资料、微博正文和图片链接，可导入另一台设备。离线看图请导出带图的 PDF 或 HTML 电子书。</p>
+      <label class="check"><input type="checkbox" id="json-advanced" aria-controls="json-options">高级选项</label>
+      <fieldset id="json-options" aria-label="导出日期范围" hidden disabled>
+        <div class="fields two">
+          <label class="field"><span>起始日期</span><input type="date" id="json-from"></label>
+          <label class="field"><span>结束日期</span><input type="date" id="json-to"></label>
+        </div>
+        <p class="log-note">按北京时间筛选，包含起止日。日期留空表示不限。JSON 包含账号资料、微博正文和图片链接，可导入其他设备。离线看图请导出带图的 PDF 或 HTML。</p>
+      </fieldset>
       <p id="export-json-error" class="job-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" id="cancel-export-json" class="secondary">取消</button>
-        <button type="submit" id="save-json">保存 JSON</button>
+        <button type="submit" id="save-json" disabled>保存 JSON</button>
       </div>
     </form>
   </dialog>

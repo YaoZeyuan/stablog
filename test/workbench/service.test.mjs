@@ -146,7 +146,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   await service.stop()
   await assert.rejects(fetch(address))
   // 下载接口只读取已登记的本地文件，不需要真实浏览器或微博账号。
-  const pdf = { id: artifact.id + '-pdf', filename: '合成账号(42)-微博整理-第001卷(共001卷)-1条-(2025-01-01~2025-01-01).pdf' }
+  const pdf = { id: artifact.id + '-pdf', filename: '合成账号(42)-微博整理-第001卷(共001卷)-1条-(2025-01-01~2025-01-01)_推荐使用多看阅读打开.pdf' }
   const pdfPath = join(dataDir, '稳部落输出的电子书', id, 'fixture.pdf')
   const contentPdf = '%PDF-1.7\n%%EOF'
   await writeFile(pdfPath, contentPdf)

@@ -64,6 +64,7 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
     })
     assert.equal(response.status, 403)
     assert.equal((await localFetch(base + '/' + alice.id + '/export')).status, 403)
+    assert.equal((await localFetch(base + '/' + alice.id + '/export-count')).status, 403)
   })
 
   await t.test('格式、版本、账号或记录有误时整份回滚，包括之前的账号和微博', async () => {
@@ -105,6 +106,8 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
   })
 
   async function download(uid, query = '') {
+    const count = await get('/' + uid + '/export-count' + query)
+    assert.equal(count.status, 200)
     const response = await get('/' + uid + '/export' + query)
     assert.equal(response.status, 200)
     assert.match(response.headers.get('content-type'), /^application\/json\b/i)
@@ -120,8 +123,27 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
     const group = data.export_data[uid]
     assert.equal(String(group.info.id), uid)
     assert.equal(group.total_export_mblog_count, group.record_list.length)
+    assert.deepEqual(await count.json(), { total: group.record_list.length })
     return { data, filename }
   }
+
+  await t.test('预览导出条数时空日期统计全部、无匹配返回零，账号和日期校验与下载一致', async () => {
+    assert.deepEqual(await (await get('/' + alice.id + '/export-count?from=&to=')).json(), { total: 4 })
+    const empty = await get('/' + alice.id + '/export-count?from=2024-03-02')
+    assert.equal(empty.status, 200)
+    assert.deepEqual(await empty.json(), { total: 0 })
+    for (const [uid, query, status] of [
+      ['9999999999', '', 404],
+      [alice.id, '?from=2024-02-30', 400],
+      [alice.id, '?from=2024-03-01&to=2024-02-29', 400],
+    ]) {
+      const count = await get('/' + uid + '/export-count' + query)
+      const file = await get('/' + uid + '/export' + query)
+      assert.equal(count.status, status)
+      assert.equal(file.status, status)
+      assert.deepEqual(await count.json(), await file.json())
+    }
+  })
 
   await t.test('默认导出当前账号全部记录，保留超出数字安全精度的微博 ID', async () => {
     const { data: all, filename } = await download(alice.id)
@@ -183,8 +205,6 @@ test('旧版稳部落 JSON 档案可在未登录微博时通过本地工作台�
       assert.deepEqual(part.export_data[alice.id].record_list.map(post => post.id), [expected.id])
     }
     assert.equal((await get('/' + alice.id + '/export?from=2024-03-02')).status, 404)
-    assert.equal((await get('/' + alice.id + '/export?from=2024-02-30')).status, 400)
-    assert.equal((await get('/' + alice.id + '/export?from=2024-03-01&to=2024-02-29')).status, 400)
   })
 
   await t.test('同一微博 ID 不得转给另一个账号，冲突时其他新增记录也不能写入', async () => {

@@ -95,7 +95,7 @@ description: 对照微博文章权限、删除、长文摘要、登录、限流�
 
 日志里的单次重试不代表最终缺图。等图片处理完后，查看任务卡上的 **失败** 张数。已处理数包含新下载、使用缓存和最终失败的图片。
 
-- 新浪图床发生 `ECONNRESET`、超时等临时网络错误，或返回 HTTP 500、502、503、504 时，单次请求限时 10 秒，首次失败后最多再试 3 次，依次等待 0.5、1、2 秒。
+- 每次下载限时 10 秒。新浪图床发生 `ECONNRESET`、超时等临时网络错误，或返回 HTTP 500、502、503、504 时，每次失败后等 5 秒再试。同一地址最多尝试 5 次（首次请求加 4 次重试）。如果 5 次都超时，连同等待时间约为 70 秒。
 - 图片返回 HTTP 403、404、429，或内容为空、返回网页时，不按上述规则连续重试。图片的 HTTP 429 和微博列表请求的限流分开处理。
 - 想补图，在 **备份配置** 里[从本地数据重新导出](./backup#local-export)带图 PDF 或 HTML。工作台会复用缓存，尝试下载缺少的图片。原图已失效时仍可能缺图。「重试失败详情」只补长文和文章。
 
@@ -104,5 +104,5 @@ description: 对照微博文章权限、删除、长文摘要、登录、限流�
 ::: details 对照源码与测试
 - [微博响应识别](https://github.com/YaoZeyuan/stablog/blob/master/src/api/weibo-response.ts) · [详情处理](https://github.com/YaoZeyuan/stablog/blob/master/src/command/fetch/customer.ts) · [详情测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/weibo-fetch.test.mjs)
 - [任务状态](https://github.com/YaoZeyuan/stablog/blob/master/src/workbench/jobs.ts) · [登录与 HTTP 状态](https://github.com/YaoZeyuan/stablog/blob/master/src/workbench/auth.ts) · [运行日志](https://github.com/YaoZeyuan/stablog/blob/master/src/workbench/web/log-events.ts)
-- [图片重试](https://github.com/YaoZeyuan/stablog/blob/master/src/library/http/index.ts) · [图片下载测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/archive-images.test.mjs)
+- [图片重试](https://github.com/YaoZeyuan/stablog/blob/master/src/library/http/index.ts) · [图片下载测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/image-download.test.mjs)
 :::

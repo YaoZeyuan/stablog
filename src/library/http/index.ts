@@ -6,7 +6,8 @@ export function isWeiboImageUrl(url: URL) {
 }
 
 const imageTimeoutMs = 10_000
-const retryDelays = [500, 1000, 2000]
+const imageRetryDelayMs = 5_000
+const imageMaxAttempts = 5 // 包含首次请求
 const networkErrors = new Set([
   'ECONNRESET', 'ECONNABORTED', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH',
   'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ERR_STREAM_PREMATURE_CLOSE',
@@ -25,7 +26,7 @@ function transientFailure(error: unknown): boolean {
 class Http {
   static async downloadImg(url: URL, signal?: AbortSignal, onRetry?: (error: unknown, waitMs: number) => void): Promise<Buffer> {
     const restrictToWeibo = isWeiboImageUrl(url)
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 1; ; attempt++) {
       signal?.throwIfAborted()
       const timeout = AbortSignal.timeout(imageTimeoutMs)
       const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -34,10 +35,9 @@ class Http {
       } catch (error) {
         signal?.throwIfAborted()
         const reason = timeout.aborted ? timeout.reason : error
-        const waitMs = retryDelays[attempt]
-        if (!restrictToWeibo || !waitMs || !transientFailure(reason)) throw reason
-        onRetry?.(reason, waitMs)
-        await delay(waitMs, undefined, { signal })
+        if (!restrictToWeibo || attempt >= imageMaxAttempts || !transientFailure(reason)) throw reason
+        onRetry?.(reason, imageRetryDelayMs)
+        await delay(imageRetryDelayMs, undefined, { signal })
       }
     }
   }

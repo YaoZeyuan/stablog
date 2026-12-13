@@ -1,11 +1,13 @@
 import _ from 'lodash'
 class StringUtil {
+    static readonly pdfReadingHint = '_推荐使用多看阅读打开'
+
     static volumeTitle(name: string, uid: string, number: number, total: number | undefined, posts: number, first: string, last: string, format: 'pdf' | 'html' | 'md') {
         const pad = (value: number) => String(value).padStart(3, '0')
         const count = total === undefined ? '' : `(共${pad(total)}卷)`
         const label = format === 'html' ? 'HTML-' : format === 'md' ? '纯文本-' : ''
         const suffix = `(${uid})-微博整理-${label}第${pad(number)}卷${count}-${posts}条-(${first}~${last})`
-        return this.authorFilename(name, suffix, 4)
+        return this.authorFilename(name, format === 'pdf' ? suffix + this.pdfReadingHint : suffix, 4)
     }
 
     // 文件系统限制 UTF-8 字节数，DSH 限制字符数。只截短昵称，保留完整的档案信息。
