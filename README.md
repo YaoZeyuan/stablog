@@ -2,7 +2,7 @@
 
 稳部落是 DeepSeek Harness（DSH）插件，用于备份微博和浏览本地档案。默认导出可搜索正文的 PDF，还可选择纯文本（`.md`）和离线 HTML 电子书，三种格式可多选。
 
-[安装与登录](website/guide/install.md) · [备份微博](website/guide/backup.md) · [浏览档案与导出](website/guide/archive.md) · [常见问题](website/guide/faq.md)
+[安装与登录](website/guide/install.md) · [备份微博](website/guide/backup.md) · [浏览档案与导出](website/guide/archive.md) · [常见问题](website/guide/faq.md) · [更新日志](website/changelog.md)
 
 ## 安装
 
@@ -164,7 +164,7 @@ npm login --registry=https://registry.npmjs.org/
 
 两条发布命令共用测试、打包、版本提交、上传和发布结果核对流程。`--dry-run` 只查询和预览目标版本与标签。
 
-发布前，在 [changelog.md](changelog.md) 顶部用 `# Unreleased` 或本次的版本号作一级标题，逐条写下用户能感知的改动。发布脚本会把草稿标题替换为实际版本号。缺少说明时会在上传前提示补充。
+发布前，在[文档站更新日志](website/changelog.md)的页标题下添加 `## Unreleased` 或本次版本号（如 `## 4.1.2`）。紧接着用顶格的纯文本列表写更新弹窗摘要，每条占一行。从第一个三级标题开始的详细说明只在文档站显示。发布脚本会把草稿标题替换为实际版本号，缺少摘要时会在上传前提示补充。
 
 npm 上传并核验成功后，脚本从所有已发布版本中按 SemVer 选出最高版本，包含预发布版。脚本将版本号、按北京时间计算的发布日期、变更说明和官网地址同步到 [文档站版本清单](website/public/version.json)，有变更时单独提交。推送并部署文档站后，新清单生效。
 

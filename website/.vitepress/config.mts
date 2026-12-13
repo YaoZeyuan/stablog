@@ -60,6 +60,7 @@ export default defineConfig({
       { text: '使用指南', link: '/guide/install', activeMatch: '^/guide/(install|backup|archive)' },
       { text: '排版预览', link: '/preview' },
       { text: '规则与排障', items: reference, activeMatch: '^/guide/(exceptions|rules|faq)' },
+      { text: '更新日志', link: '/changelog' },
     ],
     sidebar: {
       '/guide/': [

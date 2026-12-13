@@ -3,11 +3,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { prepareChangelog, readRegistry, registry, syncPublishedVersion, versionFile } from './sync-version.mjs'
+import { changelogFile, prepareChangelog, readRegistry, registry, syncPublishedVersion, versionFile } from './sync-version.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const manifestFile = join(root, 'package.json')
-const changelogFile = join(root, 'changelog.md')
+const changelogPath = join(root, changelogFile)
 const requiredArchiveFiles = [
   'cordis.patch.yml',
   'dist/workbench/host.js',
@@ -88,7 +88,7 @@ async function main(args, { commandName, tag, plan, preservedTag }) {
   if (preview) {
     console.log(`${release} → ${registry}（${tag} 标签${alreadyPublished ? '，已发布' : ''}）`)
     try {
-      prepareChangelog(readFileSync(changelogFile, 'utf8'), version)
+      prepareChangelog(readFileSync(changelogPath, 'utf8'), version)
     } catch (error) {
       console.warn(error.message)
     }
@@ -102,11 +102,11 @@ async function main(args, { commandName, tag, plan, preservedTag }) {
   if (gitStatus().length) throw new Error(`请先提交待发布的改动，再运行 ${commandName}`)
 
   const head = gitHead()
-  const changelog = readFileSync(changelogFile, 'utf8')
+  const changelog = readFileSync(changelogPath, 'utf8')
   const files = [
     { name: 'package.json', path: manifestFile, previous: previousText,
       next: version === manifest.version ? previousText : JSON.stringify({ ...manifest, version }, null, 2) + '\n' },
-    { name: 'changelog.md', path: changelogFile, previous: changelog, next: prepareChangelog(changelog, version) },
+    { name: changelogFile, path: changelogPath, previous: changelog, next: prepareChangelog(changelog, version) },
   ]
   const edits = files.filter(file => file.next !== file.previous)
   const [command, ...prefix] = npmCommand()

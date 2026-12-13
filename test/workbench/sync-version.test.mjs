@@ -75,6 +75,28 @@ test('发布按实际递增的版本归档 Unreleased，重试保留原有标题
   assert.throws(() => prepareChangelog('# Unreleased\n\n' + prepared, '4.0.0-beta.3'), /用列表/)
 })
 
+test('文档站的二级标题可归档草稿，更新弹窗只收录该版本的列表', () => {
+  const log = [
+    '---', 'title: 更新日志', '---', '# 更新日志', '## Unreleased',
+    '- 支持导出 PDF', '- 修复抓取失败', '### 使用说明', '- 请查看帮助。',
+    '| 格式 | 说明 |', '| --- | --- |', '| PDF | 可搜索 |',
+    '## 3.9.0', '- 上一版说明',
+  ].join('\r\n')
+  const prepared = prepareChangelog(log, '4.0.0')
+  assert.equal(prepared, log.replace('## Unreleased', '## 4.0.0'))
+  assert.equal(prepareChangelog(prepared, '4.0.0'), prepared)
+  assert.deepEqual(versionManifest(oneVersion, prepared).changes, ['支持导出 PDF', '修复抓取失败'])
+  assert.throws(() => prepareChangelog('# 更新日志\n## Unreleased\n## 3.9.0\n- 旧说明', '4.0.0'), /用列表/)
+})
+
+test('默认从文档站读取历史版本，根目录只保留更新日志链接', () => {
+  const root = readFileSync(new URL('../../changelog.md', import.meta.url), 'utf8').trim()
+  assert.match(root, /^\[[^\n]+\]\(https:\/\/stablog\.yaozeyuan\.online\/changelog\.html\)$/)
+  const { changes } = versionManifest(oneVersion)
+  assert.ok(changes.some(item => item.includes('DSH 工作台')))
+  assert.ok(changes.every(item => !item.includes('导出离线 HTML 电子书')))
+})
+
 test('仅核验通过的 GitHub 安装包提供链接，未提供安装包也能同步，后续可以补上', async t => {
   const file = tempFile(t)
   const manifest = versionManifest(oneVersion, change)

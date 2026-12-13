@@ -6,7 +6,8 @@ import { githubDownloadUrl } from './github-release.mjs'
 
 export const registry = 'https://registry.npmjs.org/'
 export const versionFile = 'website/public/version.json'
-const changelog = new URL('../changelog.md', import.meta.url)
+export const changelogFile = 'website/changelog.md'
+const changelog = new URL('../' + changelogFile, import.meta.url)
 const siteFile = new URL('../' + versionFile, import.meta.url)
 
 export async function readRegistry(name) {
@@ -26,26 +27,27 @@ function changesFor(text, version) {
   let found = false
   const changes = []
   for (const line of text.split(/\r?\n/)) {
-    const heading = /^#\s+(.+)$/.exec(line)
+    // 二级标题标记版本，兼容旧版一级标题。下一个标题起的详情不进更新弹窗。
+    const heading = /^(#{1,6})[ \t]+(.+)$/.exec(line)
     if (heading) {
       if (found) break
-      found = heading[1].trim() === version
+      found = heading[1].length <= 2 && heading[2].trim() === version
     } else if (found) {
       const item = /^(?:[-*+]|\d+[.)])\s+(.+)$/.exec(line)
       if (item?.[1].trim()) changes.push(item[1].trim())
     }
   }
   if (!found) return
-  if (!changes.length) throw new Error('请在 changelog.md 的 # ' + version + ' 下用列表填写本版更新说明')
+  if (!changes.length) throw new Error('请在 ' + changelogFile + ' 的 ## ' + version + ' 下用列表填写本版更新说明')
   return changes
 }
 
 // 发布之前把草稿归入确定的版本。独立同步只读正式归档的标题，避免复用上次说明。
 export function prepareChangelog(text, version) {
   if (changesFor(text, version)) return text
-  const next = text.replace(/^#[ \t]+Unreleased[ \t]*$/m, '# ' + version)
+  const next = text.replace(/^(#{1,2})[ \t]+Unreleased[ \t]*$/m, '$1 ' + version)
   if (!changesFor(next, version)) {
-    throw new Error('请在 changelog.md 中添加 # ' + version + ' 或 # Unreleased，并用列表填写本版更新说明')
+    throw new Error('请在 ' + changelogFile + ' 中添加 ## ' + version + ' 或 ## Unreleased，并用列表填写本版更新说明')
   }
   return next
 }
@@ -61,7 +63,7 @@ export function versionManifest({ versions, time }, text = readFileSync(changelo
     throw new Error('npm 缺少有效的发布时间，请核对 ' + version)
   }
   const changes = changesFor(text, version)
-  if (!changes) throw new Error('请在 changelog.md 中填写已发布版本 # ' + version + ' 的更新说明')
+  if (!changes) throw new Error('请在 ' + changelogFile + ' 中填写已发布版本 ## ' + version + ' 的更新说明')
   return {
     schemaVersion: 1,
     version,
