@@ -198,6 +198,65 @@ test('转发与原文指向同一篇已删除的文章，只请求一次并保�
   assert.deepEqual(events.map(item => [item.event, item.resourceId]), [['article_deleted', id]])
 })
 
+test('无权限和作者限制仅标记文章不可见，同一篇文章只请求一次，保留转发及原文', async () => {
+  const id = '2309404503157240627764'
+  const page_info = { type: 'article', page_url: 'https://card.weibo.com/article/m/show/id/' + id }
+  for (const body of [
+    { code: '110133', msg: '抱歉，你没有这篇文章的查看权限', data: [] },
+    { code: 120002, msg: '因作者设置，无法查看该文章', data: { article_version: 2, visible_detail: { isVisible: false, visibleType: 13 } } },
+  ]) {
+    const calls = [], events = []
+    const client = new FetchCustomer(async url => {
+      calls.push(url.searchParams.get('id'))
+      return Response.json(body)
+    }, () => ({ response() {}, failure: assert.fail }))
+    const run = input => client.fetchDetail(uid, input, { ...options, onEvent: event => events.push(event) })
+    const row = await run({ id: '1', user: { id: uid }, text: '转发正文', page_info,
+      retweeted_status: { id: '2', user: { id: '3' }, text: '分享正文', page_info } })
+    const saved = JSON.parse(row.raw_json)
+    assert.equal(row.complete, true)
+    assert.equal(row.is_article, 0)
+    assert.equal(saved.text, '转发正文')
+    assert.equal(saved.retweeted_status.text, '分享正文')
+    for (const part of [saved, saved.retweeted_status]) {
+      assert.equal(part.articleUnavailable, true)
+      assert.equal(part.articleDeleted, undefined)
+      assert.equal(part.article, undefined)
+      assert.deepEqual(part.page_info, page_info)
+    }
+    assert.equal((await run(saved)).complete, true)
+    assert.deepEqual(calls, [id])
+    assert.deepEqual(events, [{ event: 'article_unavailable', uid, postId: '1', detailPostId: '1',
+      resourceId: id, code: body.code, message: body.msg }])
+  }
+})
+
+test('文章权限限制不掩盖登录失效、限流、异常结构和其他文章错误', async () => {
+  const post = () => ({ id: '1', user: { id: uid }, text: '分享',
+    page_info: { type: 'article', object_id: '1022:2309404080000000000001' } })
+  for (const [msg, code] of [['请重新登录', 'LOGIN_REQUIRED'], ['访问频繁', 'WEIBO_RATE_LIMITED']]) {
+    const client = new FetchCustomer(async () => Response.json({ code: 110133, msg, data: [] }))
+    await assert.rejects(client.fetchDetail(uid, post(), options), { code })
+  }
+  for (const invalid of [
+    { code: '110133', msg: '服务暂不可用', data: [] },
+    { code: '100000', msg: '抱歉，你没有这篇文章的查看权限', data: [] },
+    { code: '120002', msg: '因作者设置，无法查看该文章', data: { visible_detail: { isVisible: true } } },
+  ]) {
+    const events = []
+    const client = new FetchCustomer(async url => Response.json(url.searchParams.has('cid') ?
+      { code: 110133, msg: '抱歉，你没有这篇文章的查看权限', data: [] } : invalid))
+    const outer = { ...post(), page_info: { type: 'article', object_id: '1022:1001603714536686389900' },
+      retweeted_status: { ...post(), id: '2' } }
+    const row = await client.fetchDetail(uid, outer, { ...options, onEvent: event => events.push(event) })
+    assert.equal(row.complete, false)
+    assert.equal(outer.articleUnavailable, true)
+    assert.equal(outer.retweeted_status.articleUnavailable, undefined)
+    assert.deepEqual(events.map(item => item.event), ['article_unavailable', 'detail_failed'])
+    assert.equal(events[1].error.reason, 'schema')
+  }
+})
+
 test('删除标记只作用于对应的文章，其他错误继续报告具体异常字段', async () => {
   for (const invalid of [
     { code: '100002', msg: '不是有效的文章对象Id', data: {} },

@@ -99,8 +99,12 @@ export function articleId(post: TypeMblog, root = post): string | null {
   return /^(?:100160|230940|230963)/.test(id) ? id : null
 }
 
+export function articleResolved(post: TypeMblog) {
+  return !!post.article || post.articleDeleted === true || post.articleUnavailable === true
+}
+
 export function pendingArticleId(post: TypeMblog, root = post) {
-  return post.article || post.articleDeleted === true ? null : articleId(post, root)
+  return articleResolved(post) ? null : articleId(post, root)
 }
 
 export function isComplete(post: TypeMblog) {

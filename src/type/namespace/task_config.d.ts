@@ -22,6 +22,9 @@ declare namespace TaskConfig {
     /** 北京时间 YYYY-MM-DD，包含起止当天。 */
     fetchStartDate: string
     fetchEndDate: string
+    /** 仅新建整段抓取时指定。重建的确认只随创建请求发送，不写入任务。 */
+    fetchMode?: 'rebuild' | 'resume'
+    /** 从年度日历补查单日，或继续已有的逐日任务。绝不清空档案。 */
     verifyDaily: boolean
     /**
      * 输出微博时间段-开始时间(毫秒)
@@ -31,9 +34,7 @@ declare namespace TaskConfig {
      * 输出微博时间段-结束时间(毫秒)
      */
     outputEndAtMs?: number
-    /**
-     * 是否只进行重抓
-     */
+    /** 仅重试详情，不读取微博列表。 */
     onlyRetry: boolean
     /** 从任务卡补抓时由服务端填写，限定到该任务已登记的微博。 */
     retryDetailOf?: string

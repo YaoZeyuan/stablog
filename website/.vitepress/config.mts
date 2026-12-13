@@ -5,6 +5,11 @@ import { unzipSync } from 'fflate'
 
 // 在线试读与下载使用同一个静态样书。站点构建无需启动插件或浏览器。
 const bookPath = '/showcase/book/'
+const reference = [
+  { text: '异常速查', link: '/guide/exceptions' },
+  { text: '备份与导出规则', link: '/guide/rules' },
+  { text: '常见问题', link: '/guide/faq' },
+]
 const types = {
   html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8',
   jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', png: 'image/png', svg: 'image/svg+xml', webp: 'image/webp',
@@ -54,7 +59,7 @@ export default defineConfig({
       { text: '首页', link: '/' },
       { text: '使用指南', link: '/guide/install', activeMatch: '^/guide/(install|backup|archive)' },
       { text: '排版预览', link: '/preview' },
-      { text: '常见问题', link: '/guide/faq' },
+      { text: '规则与排障', items: reference, activeMatch: '^/guide/(exceptions|rules|faq)' },
     ],
     sidebar: {
       '/guide/': [
@@ -64,9 +69,9 @@ export default defineConfig({
             { text: '安装与登录', link: '/guide/install' },
             { text: '备份微博', link: '/guide/backup' },
             { text: '浏览档案与导出', link: '/guide/archive' },
-            { text: '常见问题', link: '/guide/faq' },
           ],
         },
+        { text: '规则与排障', items: reference },
       ],
     },
     outline: { level: [2, 3], label: '本页目录' },

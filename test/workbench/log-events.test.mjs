@@ -33,6 +33,16 @@ function summary(row) {
   return row.children[0].children.map(item => item.textContent).join(' ')
 }
 
+test('文章权限提示可在普通日志中查看，不进入异常筛选', () => {
+  const list = container()
+  const log = events({ time, event: 'article_unavailable', postId: '123', code: '110133', message: '抱歉，你没有这篇文章的查看权限' })
+  renderLogEvents(list, log, false)
+  assert.equal(list.children[0].dataset.level, 'info')
+  assert.match(summary(list.children[0]), /文章不可见，保留微博正文.*没有这篇文章的查看权限/)
+  renderLogEvents(list, log, true)
+  assert.equal(list.children[0].textContent, '当前日志中没有异常记录')
+})
+
 test('event list puts the latest record first and keeps all original data available', () => {
   const list = container()
   const old = '旧版日志 <img src=x onerror=alert(1)>'

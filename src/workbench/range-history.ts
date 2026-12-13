@@ -1,5 +1,6 @@
 import dayjs from 'dayjs'
 import type { Knex } from 'knex'
+import { SEARCH_PROFILE_PAGE_SIZE } from '../api/weibo-response.js'
 import { weiboDay } from '../library/weibo-date.js'
 import { planInitialRanges, rangeBounds, type DateRange } from './date-range.js'
 
@@ -10,10 +11,12 @@ type Source = Key & {
   parent_id: number | null
   checked_at: number | null
   check_id: number | null
+  failure: string | null
   kind: DateRange['kind']
   start_date: string
   end_date: string
   state: string
+  next_page: number
   expected: number | null
   observed: number
   issue: string
@@ -25,9 +28,10 @@ type Cached = Span & { source: Source; days: Day[] }
 const dayNumber = (date: string) => Date.parse(date) / 86400000
 const isoDate = (day: number) => new Date(day * 86400000).toISOString().slice(0, 10)
 
-function historyEnd(checkedAt: number) {
+function historyEnd(checkedAt: number, fromMonthStart = false) {
   // 北京时间 3 月 31 日查过的记录，闰年从 2 月 29 日（含）起重查。
-  return dayNumber(dayjs.utc(weiboDay(checkedAt / 1000)).subtract(1, 'month').format('YYYY-MM-DD'))
+  const previous = dayjs.utc(weiboDay(checkedAt / 1000)).subtract(1, 'month')
+  return dayNumber((fromMonthStart ? previous.startOf('month') : previous).format('YYYY-MM-DD'))
 }
 
 async function history(db: Knex, key: Key, span: Span) {
@@ -42,11 +46,21 @@ async function history(db: Knex, key: Key, span: Span) {
     .where(q => q.where('c.reused', 0).orWhereNull('c.range_id'))
     .whereNot('r.job_id', key.job_id)
     .where('r.end_date', '>=', span.startDate).where('r.start_date', '<=', span.endDate)
-    .select<Source[]>('r.*', 'c.checked_at', 'c.range_id AS check_id')
+    .select<Source[]>('r.*', 'c.checked_at', 'c.range_id AS check_id', 'c.failure')
     .orderByRaw('coalesce(c.checked_at, j.created_at), r.id')
 }
 
-export async function planWithHistory(db: Knex, key: Key, span: Span) {
+// 跨任务接页要求查询边界完全相同，已提交的 ID 和每日计数也必须完整。
+async function canContinuePage(db: Knex, source: Source, part: Span, days: Day[]) {
+  if (part.startDate !== source.start_date || part.endDate !== source.end_date ||
+      !source.expected || source.next_page > Math.ceil(source.expected / SEARCH_PROFILE_PAGE_SIZE) ||
+      days.reduce((n, day) => n + day.observed, 0) !== source.observed) return false
+  const seen = await db('backup_seen').where({ range_id: source.id, account_uid: source.account_uid })
+    .count({ count: '*' }).first()
+  return Number(seen.count) === source.observed
+}
+
+export async function planWithHistory(db: Knex, key: Key, span: Span, resume = false) {
   const rows = await history(db, key, span)
   const fresh: DateRange[] = []
   const cached: Cached[] = []
@@ -54,6 +68,9 @@ export async function planWithHistory(db: Knex, key: Key, span: Span) {
 
   const first = dayNumber(span.startDate)
   const length = dayNumber(span.endDate) - first + 1
+  // 断点续传对整个账号使用同一条分界线。只有真正取到列表的时段才有 checked_at。
+  const latest = resume ? rows.reduce((last, row) => Math.max(last, row.checked_at ?? 0), 0) : 0
+  const refreshFrom = latest ? historyEnd(latest, true) - first : undefined
   const coverage = new Array<Source | undefined>(length)
   const byId = new Map(rows.map(row => [row.id, row]))
   const byParent = new Map<number, Source[]>()
@@ -70,8 +87,9 @@ export async function planWithHistory(db: Knex, key: Key, span: Span) {
     if (parent || row.state === 'merged') continue
     const start = Math.max(0, dayNumber(row.start_date) - first)
     const end = Math.min(length, dayNumber(row.end_date) + 1 - first)
-    const cutoff = row.checked_at ? historyEnd(row.checked_at) - first : start
-    const reusable = ['verified', 'limited', 'split'].includes(row.state)
+    const cutoff = row.checked_at ? refreshFrom ?? historyEnd(row.checked_at) - first : start
+    const continuation = resume && row.state === 'pending' && row.next_page > 1
+    const reusable = !row.failure && (continuation || ['verified', 'limited', 'split'].includes(row.state))
     coverage.fill(undefined, start, end)
     if (reusable && start < cutoff) coverage.fill(row, start, Math.min(end, cutoff))
   }
@@ -107,7 +125,11 @@ export async function planWithHistory(db: Knex, key: Key, span: Span) {
         const count = counts.get(source.job_id + ':' + isoDate(first + i))
         if (count) days.push(count)
       }
-      cached.push({ ...part, source, days })
+      if (source.state === 'pending' && !await canContinuePage(db, source, part, days)) {
+        fresh.push(...planInitialRanges(part))
+      } else {
+        cached.push({ ...part, source, days })
+      }
     }
     start = end
   }
@@ -117,6 +139,7 @@ export async function planWithHistory(db: Knex, key: Key, span: Span) {
 export async function saveHistory(db: Knex, key: Key, cached: Cached[]) {
   const checks: { account_uid: string; range_id: number; checked_at: number; reused: number }[] = []
   const days: Day[] = []
+  let pages = 0
   for (let offset = 0; offset < cached.length; offset += 80) {
     const batch = cached.slice(offset, offset + 80)
     const rows = batch.map(({ startDate, endDate, source, days: stats }) => {
@@ -126,16 +149,27 @@ export async function saveHistory(db: Knex, key: Key, cached: Cached[]) {
       const expected = full || source.expected === 0 ? source.expected : null
       return {
         ...key, kind: source.kind, start_date: startDate, end_date: endDate,
+        next_page: source.state === 'pending' ? source.next_page : 1,
         expected, observed: stats.reduce((n, day) => n + day.observed, 0), state: source.state,
         issue: full ? source.issue : source.state === 'limited' ? '原时段仅能读取部分可见微博。' : '',
       }
     })
     const inserted = await db('backup_range').insert(rows).returning(['id', 'start_date'])
     const ids = new Map(inserted.map(row => [row.start_date, row.id]))
-    for (const item of batch) {
-      checks.push({ account_uid: key.account_uid, range_id: ids.get(item.startDate), checked_at: item.source.checked_at, reused: 1 })
+    for (const { startDate, source } of batch) {
+      const rangeId = ids.get(startDate)
+      const pending = source.state === 'pending'
+      checks.push({ account_uid: key.account_uid, range_id: rangeId, checked_at: source.checked_at, reused: pending ? 0 : 1 })
+      if (pending) {
+        // 保留原任务的断点。新任务翻完后独立结算，释放自己的临时 ID。
+        await db.raw(`INSERT INTO backup_seen (account_uid, range_id, post_id)
+          SELECT account_uid, ?, post_id FROM backup_seen WHERE range_id = ? AND account_uid = ?`,
+          [rangeId, source.id, key.account_uid])
+        pages += source.next_page - 1
+      }
     }
   }
+  if (pages) await db('backup_target').where(key).increment('pages_committed', pages)
   for (let i = 0; i < checks.length; i += 240) await db('backup_range_check').insert(checks.slice(i, i + 240))
   for (let i = 0; i < days.length; i += 180) await db('backup_day').insert(days.slice(i, i + 180).map(day => ({ ...key, ...day })))
 }

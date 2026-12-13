@@ -13,6 +13,10 @@ async function loadForm() {
   const start = field('fetch-start')
   const end = field('fetch-end')
   start.min = '2009-09-01'
+  const presets = ['all', 'week', 'month', 'year'].map(range => Object.assign(field('preset-' + range), {
+    dataset: { range }, setAttribute(name, value) { this[name] = value },
+  }))
+  field('new-job').querySelectorAll = selector => selector === 'button[data-range]' ? presets : []
   field('targets').value = '123'
   field('job-list').querySelector = () => null
   field('running-list').querySelector = () => null
@@ -38,11 +42,10 @@ async function loadForm() {
         super([
           ['targets', field('targets').value],
           ['order', field('order').value || 'asc'],
-          ['fetchStartDate', start.value], ['fetchEndDate', end.value],
           ['outputFrom', '2024-02-29'], ['outputTo', '2024-02-29'],
         ])
-        if (field('verify-daily').checked) this.set('verifyDaily', 'on')
-        if (field('only-retry').checked) this.set('onlyRetry', 'on')
+        if (!field('fetch-settings').disabled && !start.disabled) this.set('fetchStartDate', start.value)
+        if (!field('fetch-settings').disabled && !end.disabled) this.set('fetchEndDate', end.value)
         if (field('offline').checked) this.set('offline', 'on')
         if (field('export-pdf').checked) this.set('exportPdf', 'on')
         if (field('export-markdown').checked) this.set('exportMarkdown', 'on')
@@ -210,7 +213,7 @@ test('分卷表单使用共用的年份开关，HTML 和 PDF 分别限制条数�
 test('默认整卷按发布时间升序，单独勾选纯文本不检测浏览器', async () => {
   const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
   assert.match(markup, /导出 PDF[\s\S]*导出纯文本[\s\S]*导出 HTML[\s\S]*按年分卷/)
-  assert.match(markup, /自定义导出设置[\s\S]*发布时间排序<\/span>\s*<select name="order"><option value="asc">从旧到新/)
+  assert.match(markup, /高级选项[\s\S]*发布时间排序<\/span>\s*<select name="order"><option value="asc">从旧到新/)
   assert.match(markup, /仅原创微博[\s\S]*仅微博文章/)
   assert.doesNotMatch(markup.split('</form>')[0], /同日排序|填入抓取日期/)
   const { browser, field } = await loadForm()
@@ -368,33 +371,145 @@ test('浏览器检测失败可显式切换为仅导出 HTML，过期结果不会
   assert.equal(opens, 3)
 })
 
-test('daily verification is opt-in, excluded from retry and offline tasks, and enabled by a daily shortcut', async () => {
-  const { browser, start, field } = await loadForm()
-  assert.equal(browser.taskConfig().verifyDaily, false)
-  field('verify-daily').checked = true
-  assert.equal(browser.taskConfig().verifyDaily, true)
-  for (const option of ['only-retry', 'offline']) {
-    field(option).checked = true
-    browser.updateFormOptions()
-    assert.equal(field('daily-option').hidden, true)
-    assert.equal(browser.taskConfig().verifyDaily, false)
-    field(option).checked = false
+test('重新抓取和断点续传互斥，展示执行说明，锁定全部日期，退出后还原之前选择', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  assert.doesNotMatch(markup, /逐日核对|只补抓已记录的失败项|自定义导出设置/)
+  assert.match(markup, /清空缓存，重新抓取[^]*?永久删除[^]*?图片缓存/)
+  assert.match(markup, /断点续传[^]*?尚未覆盖[^]*?长文和文章[^]*?上一个月 1 日[^]*?重叠日期只查一次/)
+  const { browser, start, end, field } = await loadForm()
+  browser.updateDateRange('week')
+  const standard = browser.taskConfig()
+  assert.equal('fetchMode' in standard, false)
+  assert.equal(standard.verifyDaily, false)
+  enableMarkup(browser)
+  for (const [mode, label] of [['rebuild', '清空缓存，重新抓取'], ['resume', '断点续传'], ['rebuild', '清空缓存，重新抓取']]) {
+    changeBackupOption(field, 'fetch-' + mode, true)
+    const other = mode === 'rebuild' ? 'resume' : 'rebuild'
+    assert.equal(field('fetch-' + other).checked, false)
+    assert.equal(field(other + '-hint').hidden, true)
+    assert.equal(field(mode + '-hint').hidden, false)
+    assert.ok(start.disabled && end.disabled && field('preset-week').disabled)
+    assert.equal(field('preset-all')['aria-pressed'], 'true')
+    assert.equal(start.value, '2009-09-01')
+    assert.equal(end.value, '2024-03-01')
+    const config = browser.taskConfig()
+    assert.equal(config.fetchMode, mode)
+    assert.equal(config.fetchStartDate, start.value)
+    assert.equal(config.fetchEndDate, end.value)
+    assert.equal(config.verifyDaily || config.onlyRetry || config.isSkipFetch, false)
+    assert.equal(config.outputStartAtMs, standard.outputStartAtMs)
+    assert.equal(config.outputEndAtMs, standard.outputEndAtMs)
+    assert.equal('rebuildConfirmed' in config, false)
+    const card = browser.jobItem({
+      id: 'task', config, phase: 'fetch', status: 'queued', targets: [{ uid: '123', stage: 'pending' }], artifacts: [],
+    })
+    assert.ok(card.children[0].children[1].children[1].textContent.startsWith(label))
+    assert.ok(card.children.at(-1).children.some(button => button.textContent === '任务明细'))
   }
+  changeBackupOption(field, 'fetch-rebuild', false)
+  assert.equal(start.disabled || end.disabled || field('preset-week').disabled, false)
+  assert.equal(start.value, standard.fetchStartDate)
+  assert.equal(end.value, standard.fetchEndDate)
+  for (const mode of ['rebuild', 'resume']) {
+    changeBackupOption(field, 'fetch-' + mode, true)
+    changeBackupOption(field, 'offline', true)
+    assert.equal(field('fetch-settings').disabled, true)
+    assert.equal(field('fetch-' + mode).checked, false)
+    assert.equal(browser.taskConfig().fetchMode, undefined)
+    changeBackupOption(field, 'offline', false)
+    assert.equal(browser.taskConfig().fetchMode, undefined)
+  }
+})
 
+test('清库确认只对本次所列目标生效，取消和 Esc 不提交，断点续传无需确认', async () => {
+  const markup = await readFile(new URL('../../dist/workbench/web/index.html', import.meta.url), 'utf8')
+  assert.match(markup, /<dialog id="rebuild-dialog"[^]*?旧任务和下载入口[^]*?导入[^]*?不可见[^]*?图片缓存、导出文件和日志[^]*?value="cancel"[^>]*autofocus[^]*?value="confirm"/)
+  const { browser, field } = await loadForm()
+  const calls = []
+  browser.post = async (path, config) => { calls.push([path, config]) }
+  browser.refreshState = async () => {}
+  changeBackupOption(field, 'export-pdf', false)
+  changeBackupOption(field, 'export-html', true)
+  const dialog = field('rebuild-dialog')
+  let opens = 0
+  dialog.showModal = () => { opens++ }
+  field('targets').value = '123\nhttps://weibo.com/u/456'
+  for (const choice of ['cancel', 'confirm', '']) {
+    changeBackupOption(field, 'fetch-rebuild', true)
+    const config = browser.taskConfig()
+    const before = calls.length
+    const submission = browser.createBackup(config)
+    assert.equal(field('rebuild-targets').textContent, '123\nhttps://weibo.com/u/456')
+    assert.equal(calls.length, before)
+    assert.equal(dialog.returnValue, '')
+    if (choice) dialog.returnValue = choice
+    dialog.close()
+    await submission
+    assert.equal(calls.length, before + Number(choice === 'confirm'))
+    assert.equal('rebuildConfirmed' in config, false)
+    assert.equal(field('fetch-rebuild').checked, false)
+  }
+  assert.equal(calls[0][0], '/api/jobs')
+  assert.equal(calls[0][1].fetchMode, 'rebuild')
+  assert.equal(calls[0][1].rebuildConfirmed, true)
+  changeBackupOption(field, 'fetch-resume', true)
+  await browser.createBackup(browser.taskConfig())
+  assert.equal(opens, 3)
+  assert.equal(calls[1][1].fetchMode, 'resume')
+  assert.equal('rebuildConfirmed' in calls[1][1], false)
+})
+
+test('继续重建只确认尚未清理的账号，已开始抓取的账号直接接续', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const calls = []
+  browser.post = async path => { calls.push(path) }
+  browser.refreshState = async () => {}
+  const dialog = field('rebuild-dialog')
+  let opens = 0
+  dialog.showModal = () => { opens++ }
+  const next = { uid: '456', stage: 'pending' }
+  const job = {
+    id: 'rebuild', phase: 'fetch', status: 'paused', artifacts: [],
+    config: { ...browser.taskConfig(), fetchMode: 'rebuild' },
+    targets: [{ uid: '123', stage: 'complete' }, next],
+  }
+  const resume = () => browser.jobItem(job).children.at(-1).children.find(b => b.textContent === '继续').click()
+  resume()
+  assert.equal(field('rebuild-targets').textContent, '456')
+  dialog.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 0)
+  next.stage = 'fetch'
+  resume()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(opens, 1)
+  assert.deepEqual(calls, ['/api/jobs/rebuild/resume'])
+})
+
+test('日历回填始终只重查所选一天，修改目标和日期后取消强制查询', async () => {
+  const { browser, start, field } = await loadForm()
   field('daily-dialog').close = () => {}
   field('notice').scrollIntoView = () => {}
   start.focus = () => {}
-  field('offline').checked = field('only-retry').checked = true
-  field('verify-daily').checked = false
+  changeBackupOption(field, 'fetch-rebuild', true)
   browser.fillDay('456', '2024-02-29')
   const config = browser.taskConfig()
   assert.equal(config.configList[0].uid, '456')
   assert.equal(config.fetchStartDate, '2024-02-29')
   assert.equal(config.fetchEndDate, config.fetchStartDate)
   assert.equal(config.isSkipFetch, false)
+  assert.equal(config.fetchMode, undefined)
   assert.equal(config.onlyRetry, false)
   assert.equal(config.verifyDaily, true)
-  assert.equal(field('daily-option').hidden, false)
+  field('targets').value = '789'
+  field('targets').input()
+  assert.equal(browser.taskConfig().verifyDaily, false)
+  changeBackupOption(field, 'offline', true)
+  browser.fillDay('456', '2024-02-29')
+  assert.equal(browser.taskConfig().verifyDaily, true)
+  browser.updateDateRange('week')
+  assert.equal(browser.taskConfig().verifyDaily, false)
 })
 
 test('task filter keeps recoverable failures and unfinished details under 需处理', async () => {

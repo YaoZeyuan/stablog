@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { isSummary } from '../library/weibo-long-text.js'
-import type { TypeMblog, TypeWeiboUserInfo } from '../type/namespace/weibo.js'
+import type { TypeMblog, TypeWeiboArticleRecord, TypeWeiboUserInfo } from '../type/namespace/weibo.js'
 
 const id = z.string().regex(/^\d+$/)
 const count = z.union([id.transform(Number), z.number()]).pipe(z.int().nonnegative())
@@ -119,6 +119,7 @@ const post: z.ZodType<TypeMblog> = z.looseObject({
     pics,
     article: undefined,
     articleDeleted: undefined,
+    articleUnavailable: undefined,
     longTextLoaded: false,
     retweeted_status: item.retweeted_status ?? undefined,
   }
@@ -157,17 +158,35 @@ export const longTextResponse = z.object({
   }).or(z.strictObject({}).transform(() => null)),
 })
 
-// 仅确认删除时才跳过正文校验。其他错误仍用原 schema 定位到具体缺失字段。
+// 只有明确的删除和权限提示才跳过正文校验。其他异常继续报告具体缺失字段。
 const deletedArticle = z.object({
   code: z.literal([100010, '100010']),
   msg: z.string().trim().regex(/^原文章已被删除[!！]?$/),
   data: z.strictObject({}).nullish(),
 })
 
-function articlePayload<T>(schema: z.ZodType<T>) {
+const restrictedArticle = z.union([
+  z.object({
+    code: z.literal([110133, '110133']),
+    msg: z.string().trim().regex(/^抱歉[，,]你没有这篇文章的查看权限[。!！]?$/),
+    data: z.array(z.unknown()).length(0),
+  }),
+  z.object({
+    code: z.literal([120002, '120002']),
+    msg: z.string().trim().regex(/^因作者设置[，,]无法查看该文章[。!！]?$/),
+    data: z.object({ visible_detail: z.object({ isVisible: z.literal(false) }) }),
+  }),
+])
+
+function articlePayload(schema: z.ZodType<TypeWeiboArticleRecord>) {
   return {
     parse(body: unknown) {
-      return deletedArticle.safeParse(body).success ? { data: null } : schema.parse(body)
+      if (deletedArticle.safeParse(body).success) return { state: 'deleted' as const }
+      const restricted = restrictedArticle.safeParse(body)
+      if (restricted.success) {
+        return { state: 'unavailable' as const, code: restricted.data.code, message: restricted.data.msg }
+      }
+      return { state: 'available' as const, article: schema.parse(body) }
     },
   }
 }
@@ -179,7 +198,7 @@ export const articleResponse = articlePayload(z.object({
     content: z.string().min(1),
     cover_img: z.looseObject({ image: image.optional(), full_image: image.optional() }).optional(),
   }),
-}))
+}).transform(({ data }) => data))
 
 export const legacyArticleResponse = articlePayload(z.object({
   data: z.looseObject({
@@ -187,4 +206,8 @@ export const legacyArticleResponse = articlePayload(z.object({
     article: z.string().min(1),
     config: z.looseObject({ image: z.string().optional() }),
   }),
-}))
+}).transform(({ data }) => ({
+  ...data,
+  content: data.article,
+  cover_img: { image: { url: data.config.image ?? '' } },
+})))

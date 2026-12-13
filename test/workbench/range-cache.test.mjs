@@ -259,6 +259,95 @@ test('北京时间 4 月 1 日零点查询的空段，复用 2 月 29 日并从 
   assert.partialDeepStrictEqual(days[0], { date: '2024-02-29', status: 'verified', expected: 0, observed: 0 })
 })
 
+test('断点续传按同一登录人和博主最近查询的北京时间回溯到上月初，同时补历史空缺、失败和详情', async t => {
+  const f = await fixture(t)
+  f.page = () => list([{ ...post('1', '2018-12-20'), isLongText: true, text: '摘要' }])
+  const early = await f.run(task('2009-09-01', '2018-12-30'))
+  assert.equal(early.pendingErrors, 1)
+  await f.setCheckTime(early, Date.parse('2018-12-30T12:00:00+08:00'))
+  f.page = () => list()
+  const recent = await f.run(task('2019-01-01', '2025-10-01'))
+  await f.setCheckTime(recent, Date.parse('2025-09-30T16:00:01Z'))
+  f.page = () => { throw Object.assign(new Error('列表失败'), { code: 'WEIBO_UNAVAILABLE' }) }
+  const failed = await f.run({ ...task('2023-10-06'), verifyDaily: true }, 'waiting_network')
+
+  // 本次失败没有取得列表，其他博主或登录人的成功查询也不应推迟重查窗口。
+  f.page = () => list()
+  await f.run(task('2025-09-01', '2025-09-30', '456'))
+  f.login = '999'
+  await f.run(task('2025-09-01', '2025-09-30'))
+  f.login = '888'
+  f.calls.length = f.details.length = 0
+  f.complete = record => ({ ...record, longTextLoaded: true, text: '全文' })
+  const next = await f.run({ ...task('2024-01-01'), fetchMode: 'resume' })
+  assert.equal(next.config.fetchStartDate, '2009-09-01')
+  assert.equal(next.config.fetchEndDate, new Date(next.createdAt + 8 * 3600_000).toISOString().slice(0, 10))
+  assert.deepEqual(f.calls.toSorted((a, b) => a.startAt - b.startAt), [
+    query('2018-12-31'), query('2023-10-06'), query('2025-09-01', next.config.fetchEndDate),
+  ])
+  assert.deepEqual(f.details, ['1'])
+  assert.equal(next.pendingErrors, 0)
+  assert.equal((await f.jobs.inspect(failed.id)).status, 'waiting_network')
+})
+
+async function pauseBeforeSecondPage(f, config, first) {
+  const reading = Promise.withResolvers()
+  f.page = async ({ page }, { signal }) => {
+    if (page === 1) return list([first], 51)
+    reading.resolve()
+    await delay(5000, undefined, { signal })
+    assert.fail('第二页应被取消')
+  }
+  const { id } = await f.jobs.create(config)
+  await reading.promise
+  await f.jobs.pause(id)
+  return f.wait(id, 'paused')
+}
+
+test('断点续传保留原任务，接续已提交的页码、去重集合和每日统计', async t => {
+  const f = await fixture(t)
+  const paused = await pauseBeforeSecondPage(f, task('2022-01-01', '2022-01-02'), post('1', '2022-01-02'))
+  const [source] = await f.ranges(paused)
+  await f.open()
+  f.calls.length = 0
+  f.page = ({ page }) => page === 2 ? list([post('2', '2022-01-01')], 51) : list()
+  const next = await f.run({ ...task('2022-01-01'), fetchMode: 'resume' })
+  const original = query('2022-01-01', '2022-01-02')
+  assert.deepEqual(f.calls.filter(c => c.startAt <= original.endAt && c.endAt >= original.startAt), [
+    { ...original, page: 2 },
+  ])
+  assert.equal(next.targets[0].pagesCommitted, f.calls.length + 1)
+  const range = (await f.ranges(next)).find(row => row.startDate === source.startDate)
+  assert.partialDeepStrictEqual(range, { checkedAt: source.checkedAt, pages: 2, observed: 2, state: 'limited' })
+  const { days } = await dailyReport(f.db, next.id, '123', '2022-01')
+  assert.deepEqual(days.slice(0, 2).map(day => day.observed), [1, 1])
+  assert.equal((await f.jobs.inspect(paused.id)).status, 'paused')
+  assert.deepEqual(await f.ranges(paused), [source])
+  assert.deepEqual(await f.db('backup_seen').select('range_id', 'post_id'), [{ range_id: source.id, post_id: '1' }])
+})
+
+test('断点续传遇到失败页、缺失去重记录和被重查窗口截断的时段，从第一页重新查', async t => {
+  const f = await fixture(t)
+  f.page = ({ page }) => {
+    if (page === 1) return list([post('1', '2022-02-02')], 51)
+    throw Object.assign(new Error('翻页失败'), { code: 'WEIBO_UNAVAILABLE' })
+  }
+  const failed = await f.run(task('2022-02-02'), 'waiting_network')
+  await f.setCheckTime(failed, Date.parse('2025-06-20T12:00:00+08:00'))
+  const incomplete = await pauseBeforeSecondPage(f, task('2023-01-01'), post('2', '2023-01-01'))
+  await f.setCheckTime(incomplete, Date.parse('2025-07-20T12:00:00+08:00'))
+  await f.db('backup_seen').where({ post_id: '2' }).delete()
+  const clipped = await pauseBeforeSecondPage(f, task('2025-08-01', '2025-09-30'), post('3', '2025-09-15'))
+  await f.setCheckTime(clipped, Date.parse('2025-10-20T12:00:00+08:00'))
+  f.calls.length = 0
+  f.page = () => list()
+  await f.run({ ...task('2022-01-01'), fetchMode: 'resume' })
+  assert.ok(f.calls.every(c => c.page === 1))
+  for (const day of ['2022-02-02', '2023-01-01', '2025-08-01', '2025-09-01', '2025-09-30']) {
+    assert.equal(f.calls.filter(c => c.startAt <= midnight(day) && c.endAt >= midnight(day)).length, 1, day)
+  }
+})
+
 test('缓存按登录账号和目标账号隔离，逐日核对与单段补查始终访问列表', async t => {
   const f = await fixture(t)
   const config = task('2023-11-03', '2023-11-04')
@@ -372,6 +461,37 @@ test('已按月拆分的年份中断后，新任务跳过年度首批，只查�
   const next = await f.run(config)
   assert.equal(next.targets[0].reusedRanges, 10)
   assert.deepEqual(f.calls, [query('2023-02-01', '2023-02-28'), query('2023-01-01', '2023-01-31')])
+})
+
+test('不可见文章退出待补队列，沿用历史不重试，换账号重新查到时可以补全', async t => {
+  const f = await fixture(t)
+  const config = task('2021-07-08')
+  f.page = () => list([{ ...post('1', '2021-07-08'), text: '转发', retweeted_status: {
+    id: '2', user: { id: '456' }, text: '原文', page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
+  } }])
+  f.complete = record => {
+    record.retweeted_status.articleUnavailable = true
+    return record
+  }
+  const first = await f.run(config)
+  assert.deepEqual(first.targets[0].article, { total: 1, completed: 1, failed: 0 })
+  assert.equal(first.pendingErrors, 0)
+  assert.deepEqual(await f.db('pending_detail'), [])
+  await f.open()
+  const reused = await f.run(config)
+  assert.equal(reused.targets[0].reusedRanges, 1)
+  assert.deepEqual(f.details, ['1'])
+  f.login = '999'
+  f.complete = record => {
+    assert.equal(record.retweeted_status.articleUnavailable, undefined)
+    record.retweeted_status.article = { title: '头条文章', content: '全文' }
+    return record
+  }
+  const next = await f.run(config)
+  assert.deepEqual(f.details, ['1', '1'])
+  assert.equal(next.pendingErrors, 0)
+  const row = await f.db('total_mblog').where({ id: '1' }).first()
+  assert.equal(JSON.parse(row.raw_json).retweeted_status.article.content, '全文')
 })
 
 test('历史列表已完成但详情未补齐，重启后只请求缺失的全文和文章', async t => {

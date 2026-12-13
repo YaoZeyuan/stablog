@@ -1,5 +1,5 @@
 import type { Knex } from 'knex'
-import { articleId, isComplete, pendingArticleId } from '../library/weibo-detail.js'
+import { articleId, articleResolved, isComplete } from '../library/weibo-detail.js'
 import { needsLongText } from '../library/weibo-long-text.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 
@@ -19,7 +19,7 @@ function detailRows(posts: TypeMblog[], unresolved: 'pending' | 'failed') {
     let depth = 0
     for (let part = post; part?.user; part = part.retweeted_status) {
       const longText = needsLongText(part) ? unresolved : (part.longTextLoaded || part.longTextUnavailable) ? 'completed' : null
-      const article = part.article || part.articleDeleted === true ? 'completed' : pendingArticleId(part, post) !== null ? unresolved : null
+      const article = articleResolved(part) ? 'completed' : articleId(part, post) !== null ? unresolved : null
       if (longText || article) rows.push({ post_id: post.id, depth, long_text: longText, article })
       depth++
     }

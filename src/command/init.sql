@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS backup_target (
   PRIMARY KEY (job_id, account_uid)
 );
 
+CREATE INDEX IF NOT EXISTS target_by_account ON backup_target(account_uid, job_id);
+
 CREATE TABLE IF NOT EXISTS backup_range (
   id INTEGER PRIMARY KEY,
   job_id TEXT NOT NULL,
@@ -114,6 +116,9 @@ CREATE TABLE IF NOT EXISTS backup_seen (
   post_id TEXT NOT NULL REFERENCES total_mblog(id),
   PRIMARY KEY (range_id, post_id)
 ) WITHOUT ROWID;
+
+-- Deleting archived posts must not scan other accounts' unfinished pages for each post.
+CREATE INDEX IF NOT EXISTS seen_by_post ON backup_seen(post_id);
 
 CREATE TABLE IF NOT EXISTS backup_artifact (
   account_uid TEXT NOT NULL,

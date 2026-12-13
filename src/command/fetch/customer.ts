@@ -110,17 +110,21 @@ export default class FetchCustomer {
       const id = pendingArticleId(current, post)
       if (id !== null) {
         await load(current, 'article', id, async () => {
-          const article = await this.api.article(id, options.signal)
-          if (article !== null) {
-            current.article = article
+          const result = await this.api.article(id, options.signal)
+          if (result.state === 'available') {
+            current.article = result.article
             return
           }
-          // 转发和原微博可能引用同一篇已删除文章。保留两层的列表正文和分享信息。
+          // 转发和原微博可能引用同一篇文章。两层共用查询结果，保留列表正文和分享信息。
           for (let part = current; part?.user; part = part.retweeted_status) {
-            if (pendingArticleId(part, post) === id) part.articleDeleted = true
+            if (pendingArticleId(part, post) !== id) continue
+            if (result.state === 'deleted') part.articleDeleted = true
+            else part.articleUnavailable = true
           }
           options.onEvent?.({
-            event: 'article_deleted', uid, postId: post.id, detailPostId: current.id, resourceId: id,
+            uid, postId: post.id, detailPostId: current.id, resourceId: id,
+            ...(result.state === 'deleted' ? { event: 'article_deleted' } :
+              { event: 'article_unavailable', code: result.code, message: result.message }),
           })
         })
       }

@@ -48,6 +48,7 @@ export type TypeMblog = {
   longTextLoaded?: boolean
   longTextUnavailable?: boolean
   articleDeleted?: boolean
+  articleUnavailable?: boolean
   reposts_count?: number
   comments_count?: number
   attitudes_count?: number

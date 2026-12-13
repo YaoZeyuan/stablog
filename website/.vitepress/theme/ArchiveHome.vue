@@ -27,6 +27,8 @@ const guides = [
   { title: '安装与登录', detail: '在 DSH 里打开稳部落', slug: 'install' },
   { title: '备份微博', detail: '从一条主页链接开始', slug: 'backup' },
   { title: '浏览与导出', detail: '翻阅本地档案，带走电子书', slug: 'archive' },
+  { title: '异常速查', detail: '对照日志，判断是否需要重试', slug: 'exceptions' },
+  { title: '备份与导出规则', detail: '核对条数、缓存与收录范围', slug: 'rules' },
   { title: '常见问题', detail: '找回进度、数据与图片', slug: 'faq' },
 ]
 

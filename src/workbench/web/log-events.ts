@@ -49,7 +49,7 @@ type LogEvent = {
   level?: string
   message?: string
   text?: string
-  code?: number
+  code?: number | string
   signal?: string
   filename?: string
   volumes?: number
@@ -67,10 +67,11 @@ const labels: Record<string, string> = {
   job_status: '任务状态', job_deleted: '任务已删除', job_failed: '任务失败', worker_failed: '执行失败', queue_failed: '队列异常',
   resume_requested: '继续任务', pause_requested: '暂停任务', login_checked: '登录检查',
   target_started: '开始抓取', target_complete: '抓取结束', needs_rescan: '待核对',
-  ranges_reused: '沿用历史记录',
+  ranges_reused: '沿用历史记录', range_resumed: '接续未读列表页', account_reset: '已清空该博主的档案和旧任务',
   page_started: '抓取列表', page_committed: '列表已保存', detail_started: '获取详情',
   detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文',
   longtext_unavailable: '全文不可见，保留列表正文', article_deleted: '原文章已删除，保留微博正文',
+  article_unavailable: '文章不可见，保留微博正文',
   request: '发出请求', response: '收到响应',
   response_capture_failed: '响应存档失败', request_failed: '请求失败', api_failed: '接口异常',
   html_queued: '等待导出', html_started: '开始导出', html_log: '导出日志', volume_saved: '分卷已保存',

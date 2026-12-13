@@ -1,6 +1,5 @@
 import { ZodError } from 'zod'
 import { fieldEvidence } from './weibo-evidence.js'
-import type { TypeWeiboArticleRecord } from '../type/namespace/weibo.js'
 import {
   articleResponse, legacyArticleResponse, longTextResponse, profileResponse, SEARCH_PROFILE_PAGE_SIZE, searchResponse, showResponse,
 } from './weibo-response.js'
@@ -132,21 +131,16 @@ export default class WeiboApi {
     return value.data
   }
 
-  async article(id: string, signal: AbortSignal): Promise<TypeWeiboArticleRecord | null> {
+  async article(id: string, signal: AbortSignal) {
     if (!id) throw apiFailure('/article/m/aj/detail', 'invalid_input', { field: 'page_info.object_id' })
     const now = Math.floor(Date.now() / 1000)
     if (id.startsWith('100160')) {
-      const { value: { data } } = await this.get('https://card.weibo.com/article/aj/articleshow', { cid: id, _: now },
+      const { value } = await this.get('https://card.weibo.com/article/aj/articleshow', { cid: id, _: now },
         'https://card.weibo.com/article/h5/s', legacyArticleResponse, signal)
-      if (data === null) return null
-      return {
-        ...data,
-        content: data.article,
-        cover_img: { image: { url: data.config.image ?? '' } },
-      }
+      return value
     }
     const { value } = await this.get('https://card.weibo.com/article/m/aj/detail', { id, _t: now },
       `https://card.weibo.com/article/m/show/id/${id}`, articleResponse, signal)
-    return value.data
+    return value
   }
 }

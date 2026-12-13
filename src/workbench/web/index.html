@@ -64,7 +64,7 @@
               <input type="checkbox" name="offline" id="offline"><span>跳过抓取，直接从本地数据导出</span>
             </label>
             <fieldset id="fetch-settings">
-              <legend>抓取日期范围 <span></span></legend>
+              <legend>抓取日期范围 <span>北京时间</span></legend>
               <div class="date-presets" role="group" aria-label="快捷选择抓取日期">
                 <button type="button" data-range="all">全部</button>
                 <button type="button" data-range="week">近 7 天</button>
@@ -75,11 +75,28 @@
                 <label class="field"><span>起始日期</span><input type="date" id="fetch-start" name="fetchStartDate" min="2009-09-01" required></label>
                 <label class="field"><span>结束日期</span><input type="date" id="fetch-end" name="fetchEndDate" required></label>
               </div>
-              <div id="daily-option">
-                <label class="check"><input type="checkbox" name="verifyDaily" id="verify-daily" aria-describedby="daily-cost"><span>逐日核对</span></label>
-                <p id="daily-cost" class="date-hint">默认沿用已查完的历史记录，从上次查询往前一个月起重查。</p>
+              <p id="fetch-hint" class="date-hint"></p>
+              <label class="check">
+                <input type="checkbox" name="fetchMode" value="rebuild" id="fetch-rebuild" autocomplete="off" aria-controls="rebuild-hint" aria-describedby="rebuild-hint">
+                <span>清空缓存，重新抓取</span>
+              </label>
+              <div id="rebuild-hint" class="fetch-hint" hidden>
+                <strong>将永久删除所填账号的本地档案和抓取记录。</strong>
+                核对登录和账号后，移除旧任务和下载入口，再从 2009 年 9 月 1 日抓到今天。磁盘上的图片缓存、导出文件和日志会保留。建议先导出 JSON 备份。
               </div>
-              <label class="check"><input type="checkbox" name="onlyRetry" id="only-retry"><span>只补抓已记录的失败项</span></label>
+              <label class="check">
+                <input type="checkbox" name="fetchMode" value="resume" id="fetch-resume" autocomplete="off" aria-controls="resume-hint" aria-describedby="resume-hint">
+                <span>断点续传</span>
+              </label>
+              <div id="resume-hint" class="fetch-hint" hidden>
+                <strong>保留本地档案，按账号合并补抓范围。</strong>
+                <ol>
+                  <li>查找全部日期中尚未覆盖或抓取失败的时段，补抓微博列表。</li>
+                  <li>接着抓取未完成的内容，补齐失败或中断的长文和文章。</li>
+                  <li>从上次实际查询的上一个月 1 日起，重查到今天并补全详情。例如上次在 2025 年 10 月查询，就从 2025 年 9 月 1 日重查。</li>
+                </ol>
+                重叠日期只查一次，旧任务保持原状。
+              </div>
             </fieldset>
           </div>
           <div class="job-output">
@@ -124,7 +141,7 @@
               </fieldset>
             </fieldset>
             <details class="options">
-              <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>自定义导出设置</summary>
+              <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h4m4 0h8"/><circle cx="13" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>高级选项</summary>
               <div class="export-dates">
                 <p class="date-hint">只导出指定时间范围数据。留空导出全部时段</p>
                 <button type="button" id="clear-export-range" class="secondary">导出全部</button>
@@ -424,6 +441,18 @@
       </div>
       <button type="button" id="fill-day" class="secondary">填入抓取日期</button>
     </div>
+  </dialog>
+  <dialog id="rebuild-dialog" aria-labelledby="rebuild-title" aria-describedby="rebuild-targets rebuild-warning rebuild-message">
+    <form method="dialog">
+      <h2 id="rebuild-title">清空以下账号的本地档案并重新抓取？</h2>
+      <p id="rebuild-targets"></p>
+      <p id="rebuild-warning" class="job-error">此操作无法撤销。数据库中的微博、抓取记录、旧任务和下载入口都会移除。导入过的微博和现在不可见的微博可能无法重新抓到。建议先到「本地档案」导出 JSON。</p>
+      <p id="rebuild-message">多账号任务只移除所选账号。磁盘上的图片缓存、导出文件和日志会保留。</p>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="secondary" autofocus>取消</button>
+        <button type="submit" value="confirm" id="confirm-rebuild">确认清空并重新抓取</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="delete-job-dialog" aria-labelledby="delete-job-title" aria-describedby="delete-job-summary delete-job-message">
     <h2 id="delete-job-title">删除这项任务？</h2>

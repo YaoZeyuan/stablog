@@ -38,6 +38,7 @@ type JobPhase = BackupJobRow['phase']
 type Worker = { active?: ActiveJob; work?: Promise<void>; wake: boolean }
 type RetryRange = { jobId: string; uid: string; rangeId: number }
 type RetryDetails = { jobId: string }
+type NewTask = Partial<BackupTaskConfig> & { rebuildConfirmed?: boolean }
 type JobOptions = {
   knex: Knex
   auth: {
@@ -97,7 +98,7 @@ function integerOption(value: unknown, defaultValue: number | undefined, min: nu
   return number
 }
 
-function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
+function normalizeConfig(input: NewTask): BackupTaskConfig {
   const targets = Array.isArray(input?.configList) ? input.configList : []
   if (targets.length === 0 || targets.length > 100) {
     throw new JobError('INVALID_CONFIG', '请提供一到一百个微博 UID', 400)
@@ -111,9 +112,17 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     used.add(uid)
     return { uid, rawInputText: uid, comment: String(target.comment ?? '').slice(0, 400) }
   })
+  const { fetchMode } = input
+  if (fetchMode !== undefined && ((fetchMode !== 'rebuild' && fetchMode !== 'resume') ||
+    input.isSkipFetch || input.onlyRetry || input.verifyDaily)) {
+    throw new JobError('INVALID_CONFIG', '请选择一种抓取方式', 400)
+  }
+  if (fetchMode === 'rebuild' && input.rebuildConfirmed !== true) {
+    throw new JobError('INVALID_CONFIG', '请先确认清空所选博主的本地档案和旧任务', 400)
+  }
   let range: ReturnType<typeof normalizeFetchRange>
   try {
-    range = input.isSkipFetch === true ? normalizeFetchRange() : normalizeFetchRange(input.fetchStartDate, input.fetchEndDate)
+    range = input.isSkipFetch === true || fetchMode ? normalizeFetchRange() : normalizeFetchRange(input.fetchStartDate, input.fetchEndDate)
   } catch (error) {
     throw new JobError('INVALID_CONFIG', error.message, 400)
   }
@@ -130,6 +139,7 @@ function normalizeConfig(input: Partial<BackupTaskConfig>): BackupTaskConfig {
     enableAutoConfig: input.enableAutoConfig === true,
     fetchStartDate: range.startDate,
     fetchEndDate: range.endDate,
+    ...(fetchMode && { fetchMode }),
     verifyDaily: input.isSkipFetch !== true && input.onlyRetry !== true && input.verifyDaily === true,
     outputStartAtMs: startDate,
     outputEndAtMs: integerOption(input.outputEndAtMs, undefined, startDate),
@@ -298,6 +308,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     return {
       config: normalizeConfig({
         ...config, configList: config.configList.filter(target => target.uid === uid),
+        fetchMode: undefined,
         fetchStartDate: range.start_date, fetchEndDate: range.end_date, onlyRetry: false, isSkipFetch: false,
       }),
       loginUid: original.login_uid, range,
@@ -323,18 +334,40 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       throw new JobError('NO_PENDING_DETAILS', '该任务没有待补全的详情')
     }
     return {
-      config: { ...config, onlyRetry: true, isSkipFetch: false, verifyDaily: false, retryDetailOf: jobId },
+      config: { ...config, fetchMode: undefined, onlyRetry: true, isSkipFetch: false, verifyDaily: false, retryDetailOf: jobId },
       loginUid: original.login_uid, range: undefined,
     }
   }
 
-  async function enqueue(request: { input: Partial<BackupTaskConfig> } | RetryRange | RetryDetails) {
+  // 清理会移除旧任务及下载索引。排队和恢复时都检查，避免另一条队列继续用旧配置写回。
+  async function checkResetConflict(db: Knex, config: BackupTaskConfig, resumingId?: string) {
+    const uids = config.configList.map(target => target.uid)
+    let clearing: string[] = []
+    if (config.fetchMode === 'rebuild') {
+      clearing = resumingId ? await db(TARGETS).where({ job_id: resumingId, stage: 'pending' }).pluck('account_uid') : uids
+    }
+    const query = db('backup_target AS t').join('backup_job AS j', 'j.id', 't.job_id')
+      .whereIn('t.account_uid', uids)
+      .where(q => {
+        q.whereIn('j.status', ACTIVE)
+        // 删除任务会立即隐藏卡片，导出线程还可能在收尾。
+        if (workers.html.active) q.orWhere('j.id', workers.html.active.id)
+      })
+      .where(q => q.whereIn('t.account_uid', clearing).orWhere(pending =>
+        pending.where('t.stage', 'pending').whereRaw("json_extract(j.config, '$.fetchMode') = 'rebuild'")))
+    if (resumingId) query.whereNot('j.id', resumingId)
+    const busy = await query.first('t.account_uid')
+    if (busy) throw new JobError('ACCOUNT_BUSY', `博主 ${busy.account_uid} 有任务正在排队或执行。请等任务结束或先暂停，再清空重抓或创建其他任务。`)
+  }
+
+  async function enqueue(request: { input: NewTask } | RetryRange | RetryDetails) {
     if (shutdown) throw new JobError('SHUTDOWN', '稳部落服务正在停止')
     const { job, config } = await knex.transaction(async database => {
       const account = auth.status()
       const { config, loginUid, range } = 'input' in request
         ? { config: normalizeConfig(request.input), loginUid: account.state === 'authenticated' ? account.uid ?? null : null, range: undefined }
         : 'rangeId' in request ? await retryPlan(database, request) : await detailRetryPlan(database, request.jobId)
+      await checkResetConflict(database, config)
       const now = Date.now()
       const job: BackupJobRow = {
         id: randomUUID(), status: 'queued', phase: config.isSkipFetch ? 'html' : 'fetch',
@@ -580,7 +613,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         return { jobs, jobPage: { page, total, matched, ids } }
       })
     },
-    create(input: Partial<BackupTaskConfig>) {
+    create(input: NewTask) {
       return enqueue({ input })
     },
     retryRange(jobId: string, uid: string, rangeId: number) {
@@ -590,23 +623,20 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       return enqueue({ jobId })
     },
     async resume(id: string) {
-      const job = await getJob(id)
-      onEvent?.(id, { event: 'resume_requested', status: job.status })
-      if (job.status === 'needs_rescan') {
-        await knex.transaction(async database => {
-          const changed = await database(JOBS).where({ id, status: 'needs_rescan' })
-            .update({ status: 'queued', phase: 'fetch', export_progress: null, error: '', updated_at: Date.now() })
-          if (!changed) return
-          await resetMismatches(database, id)
-        })
-      } else if (RESUMABLE.includes(job.status)) {
-        const { retryDetailOf } = savedConfig(job.config)
-        await knex.transaction(async database => {
-          if (retryDetailOf) await checkDetailRetry(database, retryDetailOf, id)
-          await database(JOBS).where({ id, status: job.status }).update({ status: 'queued', error: '', updated_at: Date.now() })
-        })
-      }
-      kick(job.status === 'needs_rescan' ? 'fetch' : job.phase)
+      const phase = await knex.transaction(async database => {
+        const job = await getJob(id, database)
+        onEvent?.(id, { event: 'resume_requested', status: job.status })
+        if (!RESUMABLE.includes(job.status)) return job.phase
+        const config = savedConfig(job.config)
+        await checkResetConflict(database, config, id)
+        if (config.retryDetailOf) await checkDetailRetry(database, config.retryDetailOf, id)
+        const rescan = job.status === 'needs_rescan'
+        if (rescan) await resetMismatches(database, id)
+        const phase = rescan ? 'fetch' : job.phase
+        await setJob(id, { status: 'queued', phase, error: '', ...(rescan && { export_progress: null }) }, database)
+        return phase
+      })
+      kick(phase)
       return snapshot(await getJob(id))
     },
     async pause(id: string) {

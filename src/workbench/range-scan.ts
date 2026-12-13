@@ -6,7 +6,8 @@ import { needsLongText, setFullText } from '../library/weibo-long-text.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { TypeMblog } from '../type/namespace/weibo.js'
 import { detailProgress, recordDetails, registerDetails } from './detail-progress.js'
-import { datesInPeriod, planDailyRanges, rangeBounds, splitRange, trimCoveredRanges, type DateRange } from './date-range.js'
+import { resetAccount } from './account-reset.js'
+import { datesInPeriod, planDailyRanges, planInitialRanges, rangeBounds, splitRange, trimCoveredRanges, type DateRange } from './date-range.js'
 import { planWithHistory, saveHistory } from './range-history.js'
 
 type RangeRow = {
@@ -445,6 +446,16 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
     if (rows.length) {
       await trx('total_mblog').insert(rows.map(({ complete, ...row }) => row))
     }
+    // 权限随登录账号和作者设置变化。只有列表实际再次返回这条微博时才重新核对，复用历史或补抓失败项时不重试。
+    for (const post of saved.values()) {
+      let recheck = false
+      for (let part = post; part?.user; part = part.retweeted_status) {
+        if (part.articleUnavailable !== true) continue
+        delete part.articleUnavailable
+        recheck = true
+      }
+      if (recheck) await trx('total_mblog').where({ id: post.id }).update({ raw_json: JSON.stringify(post) })
+    }
     const archived = ids.map(id => saved.get(id) ?? unique.get(id))
     await registerDetails(trx, job_id, uid, archived)
     const pending = archived.filter(post => !isComplete(post)).map(post => ({ account_uid: uid, post_id: post.id }))
@@ -502,7 +513,7 @@ async function reuseLongText(db: Knex, post: TypeMblog, options: FetchOptions) {
 
 async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskConfig, fetcher: WorkbenchFetcher, options: FetchOptions) {
   const { job_id, account_uid: uid } = target
-  // 表单补抓按日期筛选，任务卡补抓还要求原任务登记过这条微博。执行时已补好的记录会自动跳过。
+  // 断点续传覆盖全部日期，也补其他任务中断时留下的详情。任务卡重试只处理原任务登记的微博。
   let cursor = ''
   while (true) {
     options.assertAccount()
@@ -559,26 +570,39 @@ export async function scanTarget(db: Knex, target: ScanTarget, config: BackupTas
   const key = { job_id, account_uid: uid }
   if (target.stage === 'pending') {
     const span = { startDate: config.fetchStartDate, endDate: config.fetchEndDate }
-    // 手动补查由 jobs 直接从 fetch 开始。逐日核对也必须按操作意图重新查微博。
-    const { fresh, cached } = config.verifyDaily
-      ? { fresh: planDailyRanges(span), cached: [] }
-      : await planWithHistory(db, key, span)
+    const rebuild = config.fetchMode === 'rebuild'
+    const { fresh, cached } = rebuild || config.verifyDaily
+      ? { fresh: rebuild ? planInitialRanges(span) : planDailyRanges(span), cached: [] }
+      : await planWithHistory(db, key, span, config.fetchMode === 'resume')
     options.assertAccount()
     const user = fresh.length || !await db('total_user').where({ account_uid: uid }).first('account_uid')
       ? (await fetcher.fetchWorkbenchUser(uid, options)).user : undefined
     options.assertAccount()
+    if (rebuild && user?.account_uid !== uid) {
+      throw Object.assign(new Error('无法核对重抓的博主，已保留本地档案'), { code: 'WEIBO_UNAVAILABLE', reason: 'profile_mismatch' })
+    }
     await db.transaction(async trx => {
+      // 核对登录和博主后，清理、建计划和推进阶段一次提交。恢复时从 fetch 继续，不会再清一次。
+      if (rebuild) await resetAccount(trx, key)
       if (user) await trx('total_user').insert(user).onConflict('account_uid').merge()
       await saveHistory(trx, key, cached)
       await insertRanges(trx, job_id, uid, fresh)
       await trx('backup_target').where(key).update({ stage: 'fetch' })
       options.assertAccount()
     })
-    if (cached.length) options.onEvent?.({
-      event: 'ranges_reused', uid, ...span, reusedRanges: cached.length,
-      checkedAt: Math.max(...cached.map(item => item.source.checked_at)),
+    if (rebuild) options.onEvent?.({ event: 'account_reset', uid, ...span })
+    const reused = cached.filter(item => item.source.state !== 'pending')
+    if (reused.length) options.onEvent?.({
+      event: 'ranges_reused', uid, ...span, reusedRanges: reused.length,
+      checkedAt: Math.max(...reused.map(item => item.source.checked_at)),
       remaining: fresh.map(({ startDate, endDate }) => ({ startDate, endDate })),
     })
+    for (const item of cached) {
+      if (item.source.state === 'pending') options.onEvent?.({
+        event: 'range_resumed', uid, startDate: item.startDate, endDate: item.endDate,
+        page: item.source.next_page, previousJobId: item.source.job_id,
+      })
+    }
   }
   if (target.stage !== 'details') {
     while (true) {

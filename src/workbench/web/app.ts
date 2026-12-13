@@ -167,8 +167,11 @@ const pdfBrowserDialog = element<HTMLDialogElement>('pdf-browser-dialog')
 const retryPdfBrowser = element<HTMLButtonElement>('retry-pdf-browser')
 const pdfHint = element('pdf-hint')
 const defaultPdfHint = pdfHint.textContent
-const onlyRetry = element<HTMLInputElement>('only-retry')
-const verifyDaily = element<HTMLInputElement>('verify-daily')
+const fetchRebuild = element<HTMLInputElement>('fetch-rebuild')
+const fetchResume = element<HTMLInputElement>('fetch-resume')
+const rebuildDialog = element<HTMLDialogElement>('rebuild-dialog')
+let savedDates: { start: string; end: string } | undefined
+let calendarDay: { uid: string; date: string } | undefined
 const dailyDialog = element<HTMLDialogElement>('daily-dialog')
 const dailyYear = element<HTMLSelectElement>('daily-year')
 const dailyPrev = element<HTMLButtonElement>('daily-prev')
@@ -379,13 +382,13 @@ function dateRange(start: string, end: string) {
 function fillDay(uid: string, date: string) {
   dailyDialog.close()
   if (view !== 'config') document.querySelector<HTMLButtonElement>('nav [data-view="config"]').click()
-  element<HTMLTextAreaElement>('targets').value = uid
-  offline.checked = onlyRetry.checked = false
-  verifyDaily.checked = true
+  offline.checked = fetchResume.checked = fetchRebuild.checked = false
+  updateFormOptions()
+  targetsField.value = uid
+  calendarDay = { uid, date }
   fetchStart.value = fetchEnd.value = date
   updateDateRange()
-  updateFormOptions()
-  showNotice(`已填入账号 ${uid} 和 ${date}，确认后点击「创建备份任务」。`)
+  showNotice(`已填入账号 ${uid} 和 ${date}，点击「创建备份任务」将重新查询这一天，保留本地档案。`)
   notice.scrollIntoView({ block: 'start' })
   fetchStart.focus({ preventScroll: true })
 }
@@ -639,7 +642,7 @@ function selectDay(task: TaskDetails, date: string) {
   element('day-counts').textContent = counts
   element('day-issue').hidden = !day.issue
   element('day-issue').textContent = day.issue || ''
-  element('fill-day').title = `把 ${date} 填入任务，逐日核对会重新查询微博`
+  element('fill-day').title = `把 ${date} 填入任务，重新查询这一天的微博`
 }
 
 function renderCalendar(task: TaskDetails, days: DailyCount[]) {
@@ -858,7 +861,7 @@ function progressTable(target: Target, onlyRetry: boolean) {
     const gap = target.reportedPosts - target.receivedPosts
     const ranges = target.plannedRanges ? `${target.verifiedRanges} / ${target.plannedRanges}` : '—'
     column('时段完成', ranges, '已完成时段 / 已规划时段，按细分后的范围统计')
-    column('已读页数', target.pagesCommitted, '本次从微博读取的列表页数，沿用历史结果的时段无需再翻页')
+    column('已读页数', target.pagesCommitted, '包含从断点接续的已读页。整段沿用的历史记录不计页数。')
     column('微博显示', completeTotal ? target.reportedPosts : '—', '微博给出的总条数，包含可能无法查看的内容')
     column('实际找到', ready ? target.receivedPosts : '—', '包含已有备份和本次抓取的微博，同一条微博只算一次')
     const delta = column('差额', finished ? gap : '—', '抓取完列表后，微博显示的条数减去实际找到的条数')
@@ -1105,7 +1108,10 @@ function jobItem(job: Job) {
   if (job.targets.length > 1) name.append(node('span', ` 等 ${job.targets.length} 个账号`))
   account.append(name)
   const { fetchStartDate, fetchEndDate, isSkipFetch, onlyRetry } = job.config
-  const mode = onlyRetry ? '补抓失败项' : job.config.verifyDaily ? '逐日核对' : '抓取'
+  const mode = onlyRetry ? '重试失败详情'
+    : job.config.fetchMode === 'rebuild' ? '清空缓存，重新抓取'
+    : job.config.fetchMode === 'resume' ? '断点续传'
+    : job.config.verifyDaily ? '按日补查' : '抓取'
   const summary = exportSummary(job)
   const selected = [summary.withPdf && 'PDF', summary.withMarkdown && '纯文本', summary.withHtml && 'HTML'].filter(Boolean)
   const formats = selected.join(selected.length > 2 ? '、' : ' 和 ')
@@ -1141,6 +1147,11 @@ function jobItem(job: Job) {
   if (canResume.has(job.status)) {
     const resumeLabel = job.status === 'needs_rescan' ? '重扫待核对时段' : job.status === 'failed' ? '重试任务' : '继续'
     actions.append(action(resumeLabel, async () => {
+      // 任务可能在首次登录前暂停，此后用户还可能导入新档案。只列出尚未清理的博主。
+      if (job.config.fetchMode === 'rebuild') {
+        const pending = job.targets.filter(target => target.stage === 'pending')
+        if (pending.length && !await confirmRebuild(pending)) return
+      }
       await post(`/api/jobs/${encodeURIComponent(job.id)}/resume`)
       await refreshState()
     }))
@@ -1321,11 +1332,25 @@ confirmDeleteJob.addEventListener('click', async () => {
   await refreshState(true).catch(onError)
 })
 
+function selectedFetchMode(): 'rebuild' | 'resume' | undefined {
+  if (offline.checked) return
+  if (fetchResume.checked) return 'resume'
+  if (fetchRebuild.checked) return 'rebuild'
+}
+
+// 日历只授权重新检查该博主的这一天。改动账号、日期或模式后恢复普通抓取。
+function verifyCalendarDay() {
+  return !!calendarDay && !offline.checked && !selectedFetchMode() && targetsField.value.trim() === calendarDay.uid
+    && fetchStart.value === calendarDay.date && fetchEnd.value === calendarDay.date
+}
+
 let intervalHint = ''
 function updateQueryHint() {
-  element('daily-cost').textContent = verifyDaily.checked
-    ? '逐日重新查询，不沿用历史结果。' + intervalHint
-    : '默认沿用已查完的历史记录，从上次查询往前一个月起重查。'
+  if (!verifyCalendarDay()) calendarDay = undefined
+  element('fetch-hint').textContent = selectedFetchMode()
+    ? '已锁定全部日期。可在「高级选项」单独设置导出日期。' + intervalHint
+    : calendarDay ? '重新查询选中这一天的微博，保留本地档案。' + intervalHint
+    : '默认沿用已查完的历史时段，从上次查询往前一个月起重查。'
 }
 
 async function refreshState(force = false) {
@@ -1360,6 +1385,9 @@ function updateDateRange(preset?: string) {
   const starts: Record<string, string> = {
     all: fetchStart.min, week: daysAgo(6), month: daysAgo(29), year: today.slice(0, 4) + '-01-01',
   }
+  const locked = !!selectedFetchMode()
+  if (locked) preset = 'all'
+  fetchStart.disabled = fetchEnd.disabled = locked
   if (preset) {
     fetchStart.value = starts[preset]
     fetchEnd.value = today
@@ -1367,9 +1395,11 @@ function updateDateRange(preset?: string) {
   fetchStart.max = fetchEnd.max = today
   fetchEnd.min = fetchStart.value || fetchStart.min
   for (const button of rangeButtons) {
+    button.disabled = locked
     const selected = fetchStart.value === starts[button.dataset.range] && fetchEnd.value === today
     button.setAttribute('aria-pressed', String(selected))
   }
+  updateQueryHint()
 }
 
 function dateMs(value: string, end = false) {
@@ -1380,6 +1410,8 @@ function dateMs(value: string, end = false) {
 }
 
 function taskConfig() {
+  const fetchMode = selectedFetchMode()
+  if (fetchMode) updateDateRange('all')
   const values = new FormData(form)
   const get = (name: string) => String(values.get(name) ?? '')
   const withPdf = values.has('exportPdf')
@@ -1401,8 +1433,9 @@ function taskConfig() {
   }
   return {
     configList: targets.map(uid => ({ uid })),
-    fetchStartDate: get('fetchStartDate') || undefined,
-    fetchEndDate: get('fetchEndDate') || undefined,
+    ...(fetchMode && { fetchMode }),
+    fetchStartDate: fetchMode ? fetchStart.value : get('fetchStartDate') || undefined,
+    fetchEndDate: fetchMode ? fetchEnd.value : get('fetchEndDate') || undefined,
     outputStartAtMs,
     outputEndAtMs,
     exportPdf: withPdf,
@@ -1414,8 +1447,8 @@ function taskConfig() {
     postAtOrderBy: get('order'),
     volumeSplitBy: values.has('volumeSplitBy') ? 'year' : 'single',
     volumeSplitCount: withHtml ? Number(get('volumeSplitCount') || 5000) : undefined,
-    verifyDaily: values.has('verifyDaily') && !values.has('offline') && !values.has('onlyRetry'),
-    onlyRetry: values.has('onlyRetry'),
+    verifyDaily: verifyCalendarDay(),
+    onlyRetry: false,
     isSkipFetch: values.has('offline'),
     isOnlyArticle: values.has('onlyArticle'),
     isOnlyOriginal: values.has('onlyOriginal'),
@@ -2381,6 +2414,7 @@ for (const button of rangeButtons) {
 }
 fetchStart.addEventListener('input', () => updateDateRange())
 fetchEnd.addEventListener('input', () => updateDateRange())
+targetsField.addEventListener('input', updateQueryHint)
 window.addEventListener('focus', () => {
   const selected = form.querySelector<HTMLButtonElement>('button[data-range][aria-pressed="true"]')
   updateDateRange(selected?.dataset.range)
@@ -2454,24 +2488,55 @@ element('cancel-pdf').addEventListener('click', () => {
   pdfBrowserDialog.close()
 })
 
+function confirmRebuild(targets: { uid: string }[]) {
+  element('rebuild-targets').textContent = targets.map(({ uid }) => uid).join('\n')
+  // Esc 关闭对话框时浏览器会保留上次的返回值，确认只能对本次提交生效。
+  rebuildDialog.returnValue = ''
+  return new Promise<boolean>(resolve => {
+    rebuildDialog.addEventListener('close', () => resolve(rebuildDialog.returnValue === 'confirm'), { once: true })
+    rebuildDialog.showModal()
+  })
+}
+
 async function createBackup(config: Job['config']) {
   // 若刚勾选就提交，等待同一次本机检测，避免重复请求或静默跳过 PDF。
   if (config.exportPdf && !await (pdfReady ??= checkPdfBrowser())) return
-  await post('/api/jobs', config)
+  if (config.fetchMode === 'rebuild') {
+    if (!fetchRebuild.checked) return
+    const confirmed = await confirmRebuild(config.configList)
+    fetchRebuild.checked = false
+    updateFormOptions()
+    if (!confirmed) return
+    await post('/api/jobs', { ...config, rebuildConfirmed: true })
+  } else {
+    await post('/api/jobs', config)
+  }
   resetJobFilter()
-  showNotice((config.onlyRetry ? '已创建详情补抓任务' : '备份任务已创建') + '，可在任务中心查看进度和保存文件。')
+  const message = config.fetchMode === 'rebuild' ? '已创建重新抓取任务'
+    : config.fetchMode === 'resume' ? '已创建断点续传任务' : '备份任务已创建'
+  showNotice(message + '，可在任务中心查看进度和保存文件。')
   await refreshState(true)
 }
 form.addEventListener('submit', event => {
   event.preventDefault()
   void run(createJob, () => createBackup(taskConfig()))
 })
-function updateFormOptions() {
+function updateFormOptions(event?: Event) {
   element<HTMLFieldSetElement>('fetch-settings').disabled = offline.checked
   element('fetch-settings').hidden = offline.checked
-  verifyDaily.disabled = offline.checked || onlyRetry.checked
-  element('daily-option').hidden = verifyDaily.disabled
-  updateQueryHint()
+  if (offline.checked) fetchRebuild.checked = fetchResume.checked = false
+  else if (event?.target === fetchRebuild && fetchRebuild.checked) fetchResume.checked = false
+  else if (event?.target === fetchResume && fetchResume.checked) fetchRebuild.checked = false
+  const mode = selectedFetchMode()
+  element('rebuild-hint').hidden = mode !== 'rebuild'
+  element('resume-hint').hidden = mode !== 'resume'
+  if (mode && !savedDates) savedDates = { start: fetchStart.value, end: fetchEnd.value }
+  if (!mode && savedDates) {
+    fetchStart.value = savedDates.start
+    fetchEnd.value = savedDates.end
+    savedDates = undefined
+  }
+  updateDateRange()
 }
 form.addEventListener('change', updateFormOptions)
 

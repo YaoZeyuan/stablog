@@ -38,6 +38,7 @@ body {
 .vp-doc h1 { line-height: 1.45; }
 .vp-doc :is(p, li, th, td) { line-height: 1.64; }
 .vp-doc :is(th, td) { font-size: inherit; }
+.vp-doc :is(th, td) code { white-space: normal; overflow-wrap: anywhere; }
 .vp-doc a { text-underline-offset: 3px; }
 
 .archive-home { background: var(--paper); }
@@ -171,9 +172,12 @@ body {
 .book-download a { color: var(--forest); text-decoration: underline; text-underline-offset: 3px; }
 
 .guide-section { padding-block: 50px 65px; }
-.guide-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block: 1px solid var(--rule); }
+.guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--rule); }
 .guide-grid a { padding: 21px 18px; color: var(--quiet); font-size: 14px; }
-.guide-grid a + a { border-left: 1px solid var(--rule); }
+@media (min-width: 901px) {
+  .guide-grid a:not(:nth-child(3n + 1)) { border-left: 1px solid var(--rule); }
+  .guide-grid a:nth-child(n + 4) { border-top: 1px solid var(--rule); }
+}
 .guide-grid a:hover { background: #f0f0e6; }
 .guide-grid strong { display: flex; align-items: center; gap: 12px; margin-bottom: 5px; font-size: 20px; font-weight: 700; color: var(--forest); }
 .guide-grid strong span { font-family: var(--vp-font-family-base); font-size: 15px; }
@@ -184,7 +188,7 @@ body {
   .cover h1 { font-size: clamp(37px, 5.1vw, 45px); }
   .cover-art img { aspect-ratio: 1.12; }
   .guide-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .guide-grid a:nth-child(3) { border-left: 0; }
+  .guide-grid a:nth-child(even) { border-left: 1px solid var(--rule); }
   .guide-grid a:nth-child(n + 3) { border-top: 1px solid var(--rule); }
 }
 @media (max-width: 680px) {
@@ -208,5 +212,19 @@ body {
   .tab-title { justify-content: center; font-size: 16px; }
   .tab-description, .tab-arrow { display: none; }
   .guide-grid a { padding: 14px 10px; font-size: 13px; }
-  .guide-grid strong { font-size: 18px; }
+  .guide-grid strong { font-size: 17px; gap: 6px; }
+  .vp-doc :is(th, td) { padding: 7px 9px; }
+}
+@media (max-width: 540px) {
+  /* 将完整的请求路径放在说明上方，方便在手机上对照日志。 */
+  .vp-doc .endpoint-list thead { position: absolute; clip-path: inset(50%); }
+  .vp-doc .endpoint-list :is(tbody, tr, td) { display: block; }
+  .vp-doc .endpoint-list tr { padding: 10px 0; }
+  .vp-doc .endpoint-list td { border: none; padding-block: 2px; }
+  .vp-doc .endpoint-list code { display: inline-block; max-width: 100%; }
+}
+@media (max-width: 365px) {
+  .guide-grid { grid-template-columns: 1fr; }
+  .guide-grid a:nth-child(even) { border-left: 0; }
+  .guide-grid a + a { border-top: 1px solid var(--rule); }
 }
