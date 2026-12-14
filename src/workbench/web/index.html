@@ -172,6 +172,11 @@
         </div>
         <div id="running-list"></div>
       </section>
+      <div class="pageview-preference" id="pageview-preference" hidden>
+        <label class="check"><input type="checkbox" id="pageviews" autocomplete="off" aria-describedby="pageview-hint">参与页面访问统计</label>
+        <span id="pageview-hint">仅向 Vercel 发送四个主标签的页面名，不含本机地址、账号、微博或日志。</span>
+        <span id="pageview-error" class="job-error" role="alert" hidden></span>
+      </div>
     </section>
 
     <section id="view-jobs" class="task-board" aria-labelledby="job-heading" hidden>

@@ -29,11 +29,24 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
     ...init,
     headers: { 'x-stablog-session': address.hash.slice(1), ...init.headers },
   })
-  assert.match(await (await fetch(address)).text(), /稳部落/)
+  assert.match(address.hash, /^#[a-f0-9]{64}$/)
+  const home = await fetch(address)
+  assert.match(await home.text(), /稳部落/)
+  assert.equal(home.headers.get('referrer-policy'), 'no-referrer')
+  const csp = home.headers.get('content-security-policy')
+  assert.ok(csp.includes("script-src 'self';"))
+  assert.ok(csp.includes("frame-src 'self' https://stablog.yaozeyuan.online/dsh-analytics.html;"))
   assert.equal((await fetch(new URL('/api/state', address))).status, 403)
   const firstState = await fetchApi('/api/state')
   assert.equal(firstState.status, 200)
-  assert.equal((await firstState.json()).version, manifest.version)
+  const initial = await firstState.json()
+  assert.equal(initial.version, manifest.version)
+  assert.equal(initial.pageviews, false)
+  const setPageviews = enabled => ({ method: 'POST', body: JSON.stringify({ enabled }) })
+  assert.equal((await fetch(new URL('/api/pageviews', address), setPageviews(true))).status, 403)
+  assert.equal((await fetchApi('/api/pageviews', setPageviews('false'))).status, 400)
+  assert.equal((await fetchApi('/api/pageviews', { method: 'POST', body: '{"enabled":true,"uid":"42"}' })).status, 400)
+  assert.deepEqual(await (await fetchApi('/api/pageviews', setPageviews(true))).json(), { enabled: true })
   const empty = await (await fetchApi('/api/state?jobPage=2&jobFilter=all')).json()
   assert.deepEqual(empty.jobPage, { page: 1, total: 0, matched: 0, ids: [] })
   assert.deepEqual(empty.jobs, [])
@@ -161,6 +174,11 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
     headers: { 'x-stablog-session': restarted.hash.slice(1) },
   })).json()
   const restored = state.jobs.find(candidate => candidate.id === id)
+  assert.equal(state.pageviews, true)
+  const turnOff = await fetch(new URL('/api/pageviews', restarted), {
+    ...setPageviews(false), headers: { 'x-stablog-session': restarted.hash.slice(1) },
+  })
+  assert.deepEqual(await turnOff.json(), { enabled: false })
   assert.equal(restored?.status, 'complete')
   assert.deepEqual(restored.artifacts, [artifact, markdown, pdf])
   const pdfUrl = new URL(`/api/artifacts/${id}/${pdf.id}`, restarted)

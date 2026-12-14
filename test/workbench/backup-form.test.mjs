@@ -66,6 +66,56 @@ async function loadForm() {
   return { browser, start, end, field }
 }
 
+test('仅主动开启后发送固定标签，加载时暂存切换，关闭后丢弃未发送的记录', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const frames = []
+  const messages = []
+  browser.document.body = { append(frame) {
+    frames.push(frame)
+    frame.remove = () => { frame.removed = true }
+    frame.contentWindow = { postMessage: (data, origin) => messages.push([structuredClone(data), origin]) }
+  } }
+  const toggle = field('pageviews')
+  const changes = []
+  browser.post = async (path, { enabled }) => {
+    changes.push([path, enabled])
+    return Response.json({ enabled })
+  }
+  browser.recordPageview('config')
+  assert.equal(frames.length, 0)
+  toggle.checked = true
+  await toggle.change()
+  const [frame] = frames
+  const origin = 'https://stablog.yaozeyuan.online'
+  assert.equal(frame.src, origin + '/dsh-analytics.html')
+  assert.equal(frame.referrerPolicy, 'no-referrer')
+  assert.equal(frame.sandbox, 'allow-scripts allow-same-origin')
+  browser.recordPageview('jobs')
+  assert.equal(messages.length, 0)
+  frame.load()
+  browser.setPageviews(true)
+  browser.recordPageview('logs?uid=42')
+  browser.recordPageview('logs')
+  assert.equal(frames.length, 1)
+  assert.deepEqual(messages, ['config', 'jobs', 'logs'].map(view => [{ type: 'stablog:pageview', view }, origin]))
+  toggle.checked = false
+  await toggle.change()
+  assert.equal(frame.removed, true)
+  assert.deepEqual(changes, [['/api/pageviews', true], ['/api/pageviews', false]])
+  browser.setPageviews(true)
+  browser.setPageviews(false)
+  frames[1].load()
+  browser.recordPageview('archives')
+  assert.equal(messages.length, 3)
+  browser.post = async () => { throw new Error('保存失败') }
+  toggle.checked = true
+  await toggle.change()
+  assert.equal(toggle.checked, false)
+  assert.equal(field('pageview-error').hidden, false)
+  assert.equal(frames.length, 2)
+})
+
 test('自动更新提示可关闭，同版只手动显示，网络失败不打扰备份', async () => {
   const { browser, field } = await loadForm()
   enableMarkup(browser)

@@ -2,6 +2,7 @@ import { defineConfig } from 'vitepress'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { unzipSync, zipSync } from 'fflate'
+import { dshAnalytics } from './dsh-analytics/build.mjs'
 
 const skillName = 'diagnostic-logging'
 const skillPath = `/skills/${skillName}.zip`
@@ -50,7 +51,7 @@ export default defineConfig({
     }
   },
   vite: {
-    plugins: [{
+    plugins: [dshAnalytics(), {
       name: 'stablog-skill-download',
       configureServer(server) {
         server.middlewares.use((request, response, next) => {

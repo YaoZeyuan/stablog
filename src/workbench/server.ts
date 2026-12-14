@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
@@ -97,6 +98,10 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   const diagnostics = createDiagnostics(dataDir)
   const { version } = diagnostics.environment
   const updates = createVersionCheck(dataDir, version)
+  // 工作台重启会更换端口。只在这个数据目录中保存用户的选择，不保存浏览记录。
+  const pageviewFile = join(dataDir, 'pageviews.txt')
+  let pageviews = dev ? undefined : await readFile(pageviewFile, 'utf8').catch(() => '') === 'enabled'
+  const frameSources = dev ? "'self'" : "'self' https://stablog.yaozeyuan.online/dsh-analytics.html"
   diagnostics.record('service', { event: 'service_started', ...diagnostics.environment })
   const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
   try {
@@ -142,7 +147,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
-            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'",
+            'Content-Security-Policy': `default-src 'self'; script-src 'self'; frame-src ${frameSources}; style-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'`,
           })
           return response.end(asset)
         }
@@ -157,7 +162,16 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             ? await jobs.page(integer(params.get('jobPage'), 1, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
               params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
             : { jobs: await jobs.list() }
-          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, ...cache.usage })
+          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, pageviews, ...cache.usage })
+        }
+        if (!dev && method === 'POST' && path === '/api/pageviews') {
+          const body = await readJson(request, 128)
+          if (url.search || typeof body?.enabled !== 'boolean' || Object.keys(body).length !== 1) {
+            throw new HttpError(400, '请指定是否参与页面访问统计')
+          }
+          writeFileSync(pageviewFile, body.enabled ? 'enabled' : 'disabled', { mode: 0o600 })
+          pageviews = body.enabled
+          return json(response, { enabled: pageviews })
         }
         if (method === 'POST' && path === '/api/cache/open') {
           if (url.search || request.headers['transfer-encoding'] || Number(request.headers['content-length'])) {

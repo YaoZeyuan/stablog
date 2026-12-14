@@ -1,4 +1,5 @@
-type View = 'config' | 'jobs' | 'archives' | 'logs'
+const views = ['config', 'jobs', 'archives', 'logs'] as const
+type View = typeof views[number]
 type Auth = { state: string; uid?: string; message?: string }
 type Artifact = { id: string; filename: string }
 type DetailCounts = { total: number; completed: number; failed: number }
@@ -42,7 +43,7 @@ type Job = {
 }
 type JobPage = { page: number; total: number; matched: number; ids: string[] }
 type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null }
-type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string }
+type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string; pageviews?: boolean }
 type VersionInfo = {
   current: string
   update?: string
@@ -1452,6 +1453,69 @@ confirmCache.addEventListener('click', async () => {
   }
 })
 
+const pageviewSwitch = element<HTMLInputElement>('pageviews')
+const pageviewError = element('pageview-error')
+const analyticsOrigin = 'https://stablog.yaozeyuan.online'
+let pageviewFrame: HTMLIFrameElement | undefined
+let pendingViews: View[] | undefined
+let preferenceRevision = 0
+
+// 只给独立统计页传固定标签名。工作台的 URL 含会话令牌，不能交给第三方脚本。
+function recordPageview(tab: View) {
+  if (!pageviewFrame || !views.includes(tab)) return
+  if (pendingViews) {
+    // 统计页加载慢时只在内存中保留最近的切换，不把访问历史写进本地档案。
+    if (pendingViews.length === 32) pendingViews.shift()
+    pendingViews.push(tab)
+    return
+  }
+  pageviewFrame.contentWindow?.postMessage({ type: 'stablog:pageview', view: tab }, analyticsOrigin)
+}
+
+function setPageviews(enabled: boolean) {
+  if (!enabled) {
+    pageviewFrame?.remove()
+    pageviewFrame = undefined
+    pendingViews = undefined
+    return
+  }
+  if (pageviewFrame) return
+  const frame = node('iframe')
+  frame.hidden = true
+  frame.title = '页面访问统计'
+  frame.referrerPolicy = 'no-referrer'
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
+  frame.addEventListener('load', () => {
+    if (frame !== pageviewFrame) return
+    const queued = pendingViews
+    pendingViews = undefined
+    queued?.forEach(recordPageview)
+  }, { once: true })
+  pageviewFrame = frame
+  pendingViews = [view]
+  frame.src = analyticsOrigin + '/dsh-analytics.html'
+  document.body.append(frame)
+}
+
+pageviewSwitch.addEventListener('change', async () => {
+  const enabled = pageviewSwitch.checked
+  pageviewSwitch.disabled = true
+  pageviewError.hidden = true
+  if (!enabled) setPageviews(false)
+  try {
+    const response = await post('/api/pageviews', { enabled })
+    if ((await response.json()).enabled !== enabled) throw new Error('开关状态未确认')
+    if (enabled) setPageviews(true)
+  } catch {
+    pageviewSwitch.checked = !enabled
+    pageviewError.textContent = '未能保存选择，本页已停止统计。请重新设置。'
+    pageviewError.hidden = false
+  } finally {
+    preferenceRevision++
+    pageviewSwitch.disabled = false
+  }
+})
+
 async function refreshState(force = false) {
   if (statePending && !force) return
   let path = '/api/state'
@@ -1460,12 +1524,19 @@ async function refreshState(force = false) {
     if (dailyDialog.open && details) path += '&focusJob=' + encodeURIComponent(details.jobId)
   }
   // 翻页、筛选和删除可以抢先发出请求。较早的轮询返回时不再覆盖最新选择。
+  const revision = preferenceRevision
   const request = read<State>(path)
   statePending = request
   try {
     const state = await request
     if (statePending !== request) return
     element('current-version').textContent = 'v' + state.version
+    // 其他工作台窗口也可修改开关，忽略本次保存之前发出的轮询。
+    if (typeof state.pageviews === 'boolean' && revision === preferenceRevision && !pageviewSwitch.disabled && pageviewError.hidden) {
+      element('pageview-preference').hidden = false
+      pageviewSwitch.checked = state.pageviews
+      setPageviews(state.pageviews)
+    }
     if (!clearingCache) displayCache(state)
     const busy = state.jobs.some(job => canPause.has(job.status))
     element('cache-busy').hidden = !busy
@@ -2651,6 +2722,7 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('nav [data-view]'
       element(`view-${other.dataset.view}`).hidden = !selected
     }
     if (!validSession) return
+    recordPageview(view)
     lastJobs = ''
     void refreshState(true).catch(onError)
     if (view === 'archives') void listArchives().catch(onError)
@@ -2904,6 +2976,7 @@ if (validSession) {
     void refreshState().catch(onError)
   }, 2500)
   window.addEventListener('pagehide', () => {
+    setPageviews(false)
     stopLogPolling()
     window.clearInterval(timer)
     window.clearInterval(versionTimer)

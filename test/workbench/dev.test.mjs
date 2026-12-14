@@ -43,7 +43,10 @@ test('开发入口从源码启动，无需 dist，刷新可读到修改后的脚
     const session = address.hash.slice(1)
     assert.ok(!log.includes(session))
     const get = path => fetch(new URL(path, address), { headers: { 'x-stablog-session': session } })
-    assert.equal((await get('/api/state')).status, 200)
+    const state = await get('/api/state')
+    assert.equal(state.status, 200)
+    assert.equal((await state.json()).pageviews, undefined)
+    assert.ok(!(await get('/')).headers.get('content-security-policy').includes('dsh-analytics'))
     assert.match(await (await get('/')).text(), /app\.js/)
     for (const path of ['/app.js', '/log-events.js', '/image-viewer.js']) {
       const response = await get(path)
