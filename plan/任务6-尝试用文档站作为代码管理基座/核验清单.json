@@ -1,0 +1,33 @@
+{
+  "coverageCommit": "01aeee697ed69003f17e999546892672abbdc6e7",
+  "scope": ["src/", "test/workbench/", "script/", ".github/workflows/", "package.json", "pnpm-lock.yaml"],
+  "topics": [
+    {
+      "title": "详情可见性与文章筛选",
+      "verifiedCommit": "01aeee697ed69003f17e999546892672abbdc6e7",
+      "review": ["website/guide/exceptions.md", "website/guide/rules.md", "website/guide/backup.md"],
+      "inputs": [
+        "src/api/weibo.ts", "src/api/weibo-response.ts", "src/command/fetch/customer.ts",
+        "src/type/namespace/weibo.d.ts", "src/library/weibo-detail.ts", "src/library/weibo-long-text.ts",
+        "src/workbench/auth.ts", "src/workbench/range-scan.ts", "src/workbench/article-cache.ts",
+        "src/workbench/detail-progress.ts", "src/workbench/diagnostics.ts", "src/workbench/web/log-events.ts",
+        "src/command/generate/customer.ts", "src/model/mblog.ts", "src/workbench/archive-transfer.ts",
+        "test/workbench/weibo-fetch.test.mjs", "test/workbench/request-logs.test.mjs",
+        "test/workbench/log-events.test.mjs", "test/workbench/detail-progress.test.mjs",
+        "test/workbench/range-cache.test.mjs", "test/workbench/archive-transfer.test.mjs"
+      ],
+      "evidence": "已对照源码和测试。四条合成微博筛选实验已复现，500011 的产品口径仍待裁定。"
+    },
+    {
+      "title": "开发入口和启动计时",
+      "verifiedCommit": "01aeee697ed69003f17e999546892672abbdc6e7",
+      "review": ["README.md"],
+      "inputs": [
+        "script/dev.mjs", "script/build.cjs", "src/workbench/server.ts", "src/workbench/host.ts",
+        "src/workbench/diagnostics.ts", "src/workbench/web/log-events.ts",
+        "test/workbench/dev.test.mjs", "test/workbench/log-events.test.mjs"
+      ],
+      "evidence": "已核对两条启动路径。无 dist 启动、源码预览和导出验证记录见任务 5。"
+    }
+  ]
+}
