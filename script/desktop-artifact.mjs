@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { desktopTarget, installerName } from '../packages/electron/platform.cjs'
 
-// Actions 与本地用同一套校验，正式下载地址由维护者上架后填写。
+// 本地和 Actions 使用相同的版本、架构和文件名校验。
 export async function prepareArtifact(directory, manifest, target, env = {}) {
   const { version } = manifest
   if (env.EXPECTED_TARGET && target.id !== env.EXPECTED_TARGET) throw new Error('构建机架构和任务指定的平台不符')
@@ -24,7 +24,9 @@ async function main() {
   const { name, field } = await prepareArtifact(join(dir, 'release'), manifest, target, process.env)
   const installer = 'packages/electron/release/' + name
   console.log(installer + '\n正式发布后，只需将安装包的 HTTPS 地址填入 website/public/version.json 的 ' + field)
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'installer=' + installer + '\n')
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, `installer=${installer}\nversion=${manifest.version}\n`)
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

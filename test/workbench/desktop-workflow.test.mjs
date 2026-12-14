@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { parse } from 'yaml'
+import { installerName, targets } from '../../packages/electron/platform.cjs'
 
 const file = new URL('../../.github/workflows/desktop.yml', import.meta.url)
 const workflow = parse(readFileSync(file, 'utf8'))
-const { build } = workflow.jobs
+const { build, 'sync-r2': sync } = workflow.jobs
 const { steps } = build
 
 test('每次推送 master、推送 desktop-v 标签或手动运行时，独立构建三种桌面安装包', () => {
@@ -14,7 +18,7 @@ test('每次推送 master、推送 desktop-v 标签或手动运行时，独立�
     push: { branches: ['master'], tags: ['desktop-v*'] },
   })
   assert.deepEqual(workflow.permissions, { contents: 'read' })
-  assert.deepEqual(Object.keys(workflow.jobs), ['build'])
+  assert.deepEqual(Object.keys(workflow.jobs), ['build', 'sync-r2'])
   assert.equal(build.permissions, undefined)
   assert.equal(build['runs-on'], '${{ matrix.os }}')
   assert.equal(build.strategy['fail-fast'], false)
@@ -56,7 +60,75 @@ test('只上传校验过的单个安装包，在摘要中区分临时下载链�
   assert.match(summary.run, /"\$TARGET" "\$ARTIFACT_URL"/)
   assert.match(summary.run, />> "\$GITHUB_STEP_SUMMARY"/)
   assert.match(summary.run, /过期.*失效/)
-  assert.match(summary.run, /website\/public\/version\.json/)
-  assert.match(summary.run, /downloads\.%s/)
-  assert.doesNotMatch(summary.run, /sha512|publishedAt|JSON 片段/)
+})
+
+test('只有主仓库的 master 和桌面标签在全部构建成功后才使用 R2 环境', () => {
+  assert.equal(sync.needs, 'build')
+  assert.equal(sync.if, "github.repository == 'YaoZeyuan/stablog' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/desktop-v'))")
+  assert.equal(sync.environment, 'r2')
+  assert.deepEqual(sync.permissions, {})
+  assert.equal(build.environment, undefined)
+  assert.doesNotMatch(JSON.stringify(build), /secrets\./)
+  assert.equal(build.outputs.version, '${{ steps.prepare.outputs.version }}')
+  const [download, upload] = sync.steps
+  assert.equal(sync.steps.length, 2)
+  assert.match(download.uses, /^actions\/download-artifact@[0-9a-f]{40}$/)
+  assert.deepEqual(download.with, {
+    pattern: 'stablog-*', path: 'installers', 'merge-multiple': true, 'skip-decompress': true, 'digest-mismatch': 'error',
+  })
+  assert.equal(upload.env.VERSION, '${{ needs.build.outputs.version }}')
+  assert.equal(upload.env.R2_ACCOUNT_ID, '${{ vars.R2_ACCOUNT_ID }}')
+  assert.equal(upload.env.AWS_ACCESS_KEY_ID, '${{ secrets.R2_ACCESS_KEY_ID }}')
+  assert.equal(upload.env.AWS_SECRET_ACCESS_KEY, '${{ secrets.R2_SECRET_ACCESS_KEY }}')
+})
+
+const bash = process.platform === 'win32' ? join(process.env.ProgramFiles, 'Git/bin/bash.exe') : '/bin/bash'
+
+test('R2 先检查全部文件，再上传同目录的原包，缺少文件或上传失败时不生成公开链接', {
+  skip: !existsSync(bash),
+}, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'stablog-r2-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const version = '4.3.0-beta.1'
+  const names = targets.map(target => installerName(target, version))
+  const summary = join(dir, 'summary.md')
+  const execute = (env = {}) => spawnSync(bash, ['--noprofile', '--norc'], {
+    cwd: dir, encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: version,
+      R2_ACCOUNT_ID: 'a'.repeat(32), AWS_ACCESS_KEY_ID: 'fake-id', AWS_SECRET_ACCESS_KEY: 'fake-secret',
+      GITHUB_STEP_SUMMARY: 'summary.md', FAIL_ON: 'never', ...env,
+    },
+    // 用函数截获真实的工作流命令，既不调用 AWS，也不继承本机凭据。
+    input: `
+      aws() { echo "mock $*"; [[ "$*" != *"$FAIL_ON"* ]]; }
+      date() { [[ "$*" == "-u +%s%3N" ]] && echo 1797264000123; }
+      ${sync.steps[1].run}
+    `,
+  })
+  mkdirSync(join(dir, 'installers'))
+  for (const name of names.slice(0, 2)) writeFileSync(join(dir, 'installers', name), name)
+  const missing = execute()
+  assert.notEqual(missing.status, 0)
+  assert.doesNotMatch(missing.stdout, /mock /)
+  writeFileSync(join(dir, 'installers', names[2]), names[2])
+  writeFileSync(join(dir, 'installers', 'unrelated.txt'), 'ignore')
+  assert.notEqual(execute({ AWS_SECRET_ACCESS_KEY: '' }).status, 0)
+  const failed = execute({ FAIL_ON: names[1] })
+  assert.notEqual(failed.status, 0)
+  assert.equal(failed.stdout.split('mock ').length - 1, 2, failed.stderr + failed.stdout)
+  assert.equal(existsSync(summary), false)
+
+  const result = execute()
+  assert.equal(result.status, 0, result.stderr)
+  const calls = result.stdout.split('\n').filter(line => line.startsWith('mock '))
+  assert.equal(calls.length, names.length)
+  const links = readFileSync(summary, 'utf8')
+  for (const [i, name] of names.entries()) {
+    const key = `${version}-1797264000123/${name}`
+    assert.ok(calls[i].includes(`--bucket stablog --key ${key} --body installers/${name}`))
+    assert.ok(calls[i].includes('--if-none-match *'))
+    assert.ok(links.includes(`https://cdn-stablog.bookflaneur.cn/${key}`))
+  }
+  assert.doesNotMatch(links + result.stdout, /fake-id|fake-secret|unrelated/)
 })

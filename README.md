@@ -166,9 +166,15 @@ pnpm docs:dev
 
 1. 每次推送到 `master` 都会自动构建三个桌面安装包。也可以手动选择分支运行 **Run workflow**，或推送与根目录版本号一致的 `desktop-vX.Y.Z` 标签。
 2. 在 [Actions → Build desktop installers](https://github.com/YaoZeyuan/stablog/actions/workflows/desktop.yml) 打开对应提交的构建记录。另一个流程 **Verify the DSH npm package** 只做插件测试和 npm 打包预演。
-3. 分别从运行摘要下载 Windows x64 的 EXE、Apple 芯片 Mac 和 Intel Mac 的 DMG。三个任务独立测试和上传，只保留 Actions 产物，不发布 GitHub Release 或 npm 包。
-4. 验收后将安装包上传到下载站或网盘。等官网清单同步到本版后，在 `downloads` 下为每个平台填一个长期可用的 HTTPS 地址。可以填直链或分享页。Actions 的临时链接会过期。
+3. 三个平台分别测试并保留 Actions 产物。主仓库的 `master` 和 `desktop-v*` 标签在全部成功后，自动把 Windows x64 的 EXE 和两种 Mac 的 DMG 上传到 Cloudflare R2。其他分支手动运行时只生成 Actions 产物。
+4. 在运行摘要的「R2 公开下载」里验收三个安装包。等官网清单同步到本版后，把这三个链接分别填入 `downloads` 下的 `win-x64`、`mac-arm64` 和 `mac-x64`。不要填会过期的 Actions 临时链接。
 5. 运行 `pnpm docs:build`，确认[下载页](website/desktop.md)后提交并部署官网。
+
+#### R2 上传如何配置？
+
+在 GitHub 的 **Settings → Environments → r2** 只允许分支 `master` 和标签 `desktop-v*` 部署。把 Cloudflare 账户 ID 存为环境变量 `R2_ACCOUNT_ID`。按 [Cloudflare R2 API 令牌说明](https://developers.cloudflare.com/r2/api/tokens/) 创建仅授予 `stablog` 桶「对象读和写」权限的令牌，将 Access Key ID 和 Secret Access Key 分别存为环境密钥 `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。请勿将令牌、密钥写入代码或日志。
+
+同一次上传共用一个 `版本号-Unix 毫秒时间戳/` 目录。`cdn-stablog.bookflaneur.cn` 公开提供桶内文件，包括还没写入官网清单的构建。只放可公开的安装包。工作流不会删除历史文件、修改官网、创建 GitHub Release 或发布 npm 包。若上传中断，已上传的文件会保留，重跑失败任务会写入新目录。
 
 | JSON 字段 | 安装包 | 如何更新 |
 | --- | --- | --- |
