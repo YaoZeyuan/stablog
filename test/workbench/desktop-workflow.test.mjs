@@ -8,8 +8,11 @@ const workflow = parse(readFileSync(file, 'utf8'))
 const { build } = workflow.jobs
 const { steps } = build
 
-test('桌面版只允许手动或推送 desktop-v 标签触发，三种安装包独立构建', () => {
-  assert.deepEqual(workflow.on, { workflow_dispatch: null, push: { tags: ['desktop-v*'] } })
+test('每次推送 master、推送 desktop-v 标签或手动运行时，独立构建三种桌面安装包', () => {
+  assert.deepEqual(workflow.on, {
+    workflow_dispatch: null,
+    push: { branches: ['master'], tags: ['desktop-v*'] },
+  })
   assert.deepEqual(workflow.permissions, { contents: 'read' })
   assert.deepEqual(Object.keys(workflow.jobs), ['build'])
   assert.equal(build.permissions, undefined)

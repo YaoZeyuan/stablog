@@ -164,8 +164,8 @@ pnpm docs:dev
 
 ### 构建三个桌面安装包
 
-1. 确认根目录的版本号和本次发布一致，将对应提交推送到 GitHub。
-2. 在 **Actions → Build desktop installers → Run workflow** 选择分支运行。推送与版本一致的 `desktop-vX.Y.Z` 标签也会触发[同一工作流](.github/workflows/desktop.yml)。
+1. 每次推送到 `master` 都会自动构建三个桌面安装包。也可以手动选择分支运行 **Run workflow**，或推送与根目录版本号一致的 `desktop-vX.Y.Z` 标签。
+2. 在 [Actions → Build desktop installers](https://github.com/YaoZeyuan/stablog/actions/workflows/desktop.yml) 打开对应提交的构建记录。另一个流程 **Verify the DSH npm package** 只做插件测试和 npm 打包预演。
 3. 分别从运行摘要下载 Windows x64 的 EXE、Apple 芯片 Mac 和 Intel Mac 的 DMG。三个任务独立测试和上传，只保留 Actions 产物，不发布 GitHub Release 或 npm 包。
 4. 验收后将安装包上传到下载站或网盘。等官网清单同步到本版后，在 `downloads` 下为每个平台填一个长期可用的 HTTPS 地址。可以填直链或分享页。Actions 的临时链接会过期。
 5. 运行 `pnpm docs:build`，确认[下载页](website/desktop.md)后提交并部署官网。
