@@ -45,6 +45,8 @@ import DshInstallPrompt from '../.vitepress/theme/DshInstallPrompt.vue'
 
 ## 检查与更新插件 {#update}
 
+如果 DSH 的「插件」里显示的是旧包名 `stablog-4-weibo`，请等当前任务结束，在「本地档案」中导出 JSON 备份，停用旧插件，再[添加新版插件](#prompt)。从 4.2.2 起，新包名为 `dsh-plugin-stablog`。下方步骤适用于新包名。
+
 可在[更新日志](../changelog)查看各版本的新功能与修复记录。
 
 工作台左上角会显示当前插件版本。打开工作台时会自动检查更新，保持页面可见时每 6 小时再检查一次。你也可以点版本号旁的 **检查更新**，立即查看结果。

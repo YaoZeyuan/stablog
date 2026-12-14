@@ -16,6 +16,8 @@
 
 打开[安装指南](https://stablog.yaozeyuan.online/guide/install.html#prompt)，点击「复制 DSH 安装提示词」，在 DSH 中新建对话，粘贴并发送。遇到安装审批时请在 DSH 中确认。已经安装过的用户请看[更新步骤](https://stablog.yaozeyuan.online/guide/install.html#update)。
 
+从 4.2.2 起，DSH 插件的包名改为 `dsh-plugin-stablog`。如果已安装 `stablog-4-weibo`，请等备份和导出完成，在「本地档案」中导出 JSON 备份，停用旧插件后再添加新插件。
+
 需要手动安装时，在 DSH 的「插件 → 添加插件」中输入 `dsh-plugin-stablog@latest`，试用 Beta 版时输入 `dsh-plugin-stablog@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/boot/plugin-manager/README.zh.md)
 
 | 系统 | 本机环境 | 默认数据目录 |
@@ -167,8 +169,25 @@ pnpm docs:dev
 1. 每次推送到 `master` 都会自动构建三个桌面安装包。也可以手动选择分支运行 **Run workflow**，或推送与根目录版本号一致的 `desktop-vX.Y.Z` 标签。
 2. 在 [Actions → Build desktop installers](https://github.com/YaoZeyuan/stablog/actions/workflows/desktop.yml) 打开对应提交的构建记录。另一个流程 **Verify the DSH npm package** 只做插件测试和 npm 打包预演。
 3. 三个平台分别测试并保留 Actions 产物。主仓库的 `master` 和 `desktop-v*` 标签在全部成功后，自动把 Windows x64 的 EXE 和两种 Mac 的 DMG 上传到 Cloudflare R2。其他分支手动运行时只生成 Actions 产物。
-4. 在运行摘要的「R2 公开下载」里验收三个安装包。等官网清单同步到本版后，把这三个链接分别填入 `downloads` 下的 `win-x64`、`mac-arm64` 和 `mac-x64`。不要填会过期的 Actions 临时链接。
+4. 在运行摘要的「R2 公开下载」里验收三个安装包，复制摘要里的命令到本地运行，按提交更新官网清单。不要填会过期的 Actions 临时链接。
 5. 运行 `pnpm docs:build`，确认[下载页](website/desktop.md)后提交并部署官网。
+
+#### 按提交更新 version.json
+
+在仓库根目录运行。把示例里的 `cd0c440` 换成已验收的提交哈希，支持本地 Git 能唯一识别的 7 至 40 位哈希。
+
+```sh
+# 先预览，不改文件
+pnpm run sync-version --commit cd0c440 --dry-run
+
+# 核对后写入本地清单
+pnpm run sync-version --commit cd0c440
+git diff -- website/public/version.json
+```
+
+命令从指定提交的 `package.json` 读取版本号，从同一提交的 `website/changelog.md` 提取对应版本标题下的摘要。`publishedAt` 使用安装包上传当天的北京时间。若只有「尚未发布」且缺少本版摘要，先归档更新日志并重新构建。
+
+脚本会检查三个 R2 地址，再一起写入清单。保留官网首页地址，同版本保留 `downloads.dsh`，换版本时将旧插件地址清空。命令不需要 R2 密钥，不会自动提交或部署。**选择旧提交也会把清单切换到旧版**，请先预览。省略 `--commit` 时仍按 npm 已发布版本同步。
 
 #### R2 上传如何配置？
 
@@ -182,7 +201,9 @@ pnpm docs:dev
 
 页面顶部的「令牌值」和底部的「终结点」都不用填。请勿将凭据写入代码或日志。若同步任务报签名错误，重新保存同一组 S3 凭据后，在当次运行中选择 **Re-run jobs → Re-run failed jobs**，可以复用已经构建好的安装包。
 
-同一次上传共用一个 `版本号-Unix 毫秒时间戳/` 目录。`cdn-stablog.bookflaneur.cn` 公开提供桶内文件，包括还没写入官网清单的构建。只放可公开的安装包。工作流不会删除历史文件、修改官网、创建 GitHub Release 或发布 npm 包。若上传中断，已上传的文件会保留，重跑失败任务会写入新目录。
+同一次上传共用一个 `版本号-Unix 毫秒时间戳/` 目录。三个安装包都上传成功后，工作流才写入 `builds/<完整提交哈希>.json`，其中只有提交哈希、版本号和时间戳。同一提交重跑成功后，索引指向最近成功上传的目录，旧链接仍然可用。上传中断时保留上次成功的索引。
+
+`cdn-stablog.bookflaneur.cn` 公开提供桶内文件，包括还没写入官网清单的构建和索引。工作流不会删除历史文件、修改官网、创建 GitHub Release 或发布 npm 包。
 
 | JSON 字段 | 安装包 | 如何更新 |
 | --- | --- | --- |
@@ -191,7 +212,7 @@ pnpm docs:dev
 | `downloads.mac-x64` | `stablog-X.Y.Z-mac-x64.dmg` | 在浏览器中下载，手动安装 |
 | `downloads.dsh` | `dsh-plugin-stablog-X.Y.Z.tgz`，可选 | 官网提供手动下载，插件内通过 DSH 更新 |
 
-未上架的地址留 `null`。没有对应地址的桌面端不会提示升级。重新同步同一版本会保留手填地址，切换版本会清空旧链接。无需提供文件大小、校验值或额外的更新文件。
+未上架的地址留 `null`。没有对应地址的桌面端不会提示升级。通过 npm 同步同一版本时保留桌面地址，按提交同步时替换三个桌面地址。无需手填文件大小、校验值或额外的更新文件。
 
 本地用 Node.js 26 和 pnpm 11，在对应系统上执行相同命令，每次只构建本机架构。
 

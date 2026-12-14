@@ -14,6 +14,7 @@ jobs:
     name: ${{ matrix.target }}
     outputs:
       version: ${{ steps.prepare.outputs.version }}
+      commit: ${{ steps.prepare.outputs.commit }}
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +82,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.build.outputs.version }}
+          COMMIT_SHA: ${{ needs.build.outputs.commit }}
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -98,6 +100,7 @@ jobs:
           fi
           [[ "$R2_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo '::error::请检查 r2 环境变量 R2_ACCOUNT_ID'; exit 1; }
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo '::error::缺少有效的构建版本号'; exit 1; }
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::缺少构建提交哈希'; exit 1; }
 
           files=("stablog-$VERSION-win-x64.exe" "stablog-$VERSION-mac-arm64.dmg" "stablog-$VERSION-mac-x64.dmg")
           for name in "${files[@]}"; do
@@ -108,7 +111,8 @@ jobs:
             fi
           done
 
-          folder="$VERSION-$(date -u +%s%3N)"
+          timestamp=$(date -u +%s%3N)
+          folder="$VERSION-$timestamp"
           endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
           echo '检查 R2 身份验证和存储桶访问权限'
           if ! aws s3api list-objects-v2 --region auto --endpoint-url "$endpoint" \
@@ -126,11 +130,19 @@ jobs:
               --if-none-match '*' --no-cli-pager
           done
 
+          # 同一提交重跑时，只在三份安装包全部上传后替换索引，旧目录仍可下载。
+          printf '{"commit":"%s","version":"%s","timestamp":%s}\n' "$COMMIT_SHA" "$VERSION" "$timestamp" > build.json
+          aws s3api put-object --region auto --endpoint-url "$endpoint" \
+            --bucket stablog --key "builds/$COMMIT_SHA.json" --body build.json \
+            --content-type application/json --cache-control no-store \
+            --content-md5 "$(openssl dgst -md5 -binary build.json | openssl base64 -A)" --no-cli-pager
+
           {
             printf '### R2 公开下载 · %s\n\n' "$folder"
             for name in "${files[@]}"; do
               printf -- '- [%s](https://cdn-stablog.bookflaneur.cn/%s/%s)\n' "$name" "$folder" "$name"
             done
             echo
-            echo '验收后将对应链接填入 `website/public/version.json` 的 `downloads`。本次构建不会自动更新官网。'
+            printf '本地预览 `pnpm run sync-version --commit %s --dry-run`。\n\n' "$COMMIT_SHA"
+            printf '验收后运行 `pnpm run sync-version --commit %s` 更新 `website/public/version.json`。本次构建不会自动更新官网。\n' "$COMMIT_SHA"
           } >> "$GITHUB_STEP_SUMMARY"

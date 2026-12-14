@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, lstatSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,9 +24,10 @@ async function main() {
   const manifest = JSON.parse(readFileSync(join(dir, '../../package.json'), 'utf8'))
   const { name, field } = await prepareArtifact(join(dir, 'release'), manifest, target, process.env)
   const installer = 'packages/electron/release/' + name
-  console.log(installer + '\n正式发布后，只需将安装包的 HTTPS 地址填入 website/public/version.json 的 ' + field)
+  console.log(installer + ' 对应 website/public/version.json 的 ' + field)
   if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `installer=${installer}\nversion=${manifest.version}\n`)
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+    appendFileSync(process.env.GITHUB_OUTPUT, `installer=${installer}\nversion=${manifest.version}\ncommit=${commit}\n`)
   }
 }
 

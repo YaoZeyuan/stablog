@@ -70,6 +70,7 @@ test('只有主仓库的 master 和桌面标签在全部构建成功后才使用
   assert.equal(build.environment, undefined)
   assert.doesNotMatch(JSON.stringify(build), /secrets\./)
   assert.equal(build.outputs.version, '${{ steps.prepare.outputs.version }}')
+  assert.equal(build.outputs.commit, '${{ steps.prepare.outputs.commit }}')
   const [download, upload] = sync.steps
   assert.equal(sync.steps.length, 2)
   assert.match(download.uses, /^actions\/download-artifact@[0-9a-f]{40}$/)
@@ -77,6 +78,7 @@ test('只有主仓库的 master 和桌面标签在全部构建成功后才使用
     pattern: 'stablog-*', path: 'installers', 'merge-multiple': true, 'skip-decompress': true, 'digest-mismatch': 'error',
   })
   assert.equal(upload.env.VERSION, '${{ needs.build.outputs.version }}')
+  assert.equal(upload.env.COMMIT_SHA, '${{ needs.build.outputs.commit }}')
   assert.equal(upload.env.R2_ACCOUNT_ID, '${{ vars.R2_ACCOUNT_ID }}')
   assert.equal(upload.env.AWS_ACCESS_KEY_ID, '${{ secrets.R2_ACCESS_KEY_ID }}')
   assert.equal(upload.env.AWS_SECRET_ACCESS_KEY, '${{ secrets.R2_SECRET_ACCESS_KEY }}')
@@ -90,12 +92,13 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
   const dir = mkdtempSync(join(tmpdir(), 'stablog-r2-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const version = '4.3.0-beta.1'
+  const commit = '1234567890'.repeat(4)
   const names = targets.map(target => installerName(target, version))
   const summary = join(dir, 'summary.md')
   const execute = (env = {}) => spawnSync(bash, ['--noprofile', '--norc'], {
     cwd: dir, encoding: 'utf8',
     env: {
-      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: version,
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: version, COMMIT_SHA: commit,
       R2_ACCOUNT_ID: 'a'.repeat(32), AWS_ACCESS_KEY_ID: 'b'.repeat(32), AWS_SECRET_ACCESS_KEY: 'c'.repeat(64),
       GITHUB_STEP_SUMMARY: 'summary.md', FAIL_ON: 'never', ...env,
     },
@@ -118,6 +121,9 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
   writeFileSync(join(dir, 'installers', names[2]), names[2])
   writeFileSync(join(dir, 'installers', 'unrelated.txt'), 'ignore')
   assert.notEqual(execute({ AWS_SECRET_ACCESS_KEY: '' }).status, 0)
+  const invalidHash = execute({ COMMIT_SHA: '../invalid' })
+  assert.notEqual(invalidHash.status, 0)
+  assert.doesNotMatch(invalidHash.stdout, /mock /)
   const wrongField = execute({ AWS_SECRET_ACCESS_KEY: 'fake-secret' })
   assert.notEqual(wrongField.status, 0)
   assert.match(wrongField.stdout, /API 令牌值/)
@@ -129,12 +135,15 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
   const failed = execute({ FAIL_ON: names[1] })
   assert.notEqual(failed.status, 0)
   assert.equal(failed.stdout.split('mock ').length - 1, 2, failed.stderr + failed.stdout)
+  assert.doesNotMatch(failed.stdout, /builds\//)
+  const failedIndex = execute({ FAIL_ON: 'builds/' })
+  assert.notEqual(failedIndex.status, 0)
   assert.equal(existsSync(summary), false)
 
   const result = execute({ AWS_ACCESS_KEY_ID: ' ' + 'b'.repeat(32), AWS_SECRET_ACCESS_KEY: 'c'.repeat(64) + '\r\n' })
   assert.equal(result.status, 0, result.stderr)
   const calls = result.stdout.split('\n').filter(line => line.startsWith('mock '))
-  assert.equal(calls.length, names.length)
+  assert.equal(calls.length, names.length + 1)
   const links = readFileSync(summary, 'utf8')
   for (const [i, name] of names.entries()) {
     const key = `${version}-1797264000123/${name}`
@@ -142,5 +151,13 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
     assert.ok(calls[i].includes('--if-none-match *'))
     assert.ok(links.includes(`https://cdn-stablog.bookflaneur.cn/${key}`))
   }
+  const index = calls.at(-1)
+  assert.ok(index.includes(`--bucket stablog --key builds/${commit}.json --body build.json`))
+  assert.ok(index.includes('--content-type application/json --cache-control no-store'))
+  assert.doesNotMatch(index, /--if-none-match/)
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'build.json'), 'utf8')), {
+    commit, version, timestamp: 1797264000123,
+  })
+  assert.ok(links.includes(`pnpm run sync-version --commit ${commit} --dry-run`))
   assert.doesNotMatch(links + result.stdout + result.stderr, /b{32}|c{64}|unrelated/)
 })
