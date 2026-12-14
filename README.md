@@ -1,14 +1,22 @@
 # 稳部落
 
-稳部落是 DeepSeek Harness（DSH）插件，用于备份微博和浏览本地档案。默认导出可搜索正文的 PDF，还可选择纯文本（`.md`）和离线 HTML 电子书，三种格式可多选。
+稳部落可以在 Windows 和 macOS 独立运行，也可以作为 DeepSeek Harness（DSH）插件使用。用它备份微博、浏览本地档案，默认导出可搜索正文的 PDF，还可选择纯文本（`.md`）和离线 HTML 电子书，三种格式可多选。
 
-[安装与登录](website/guide/install.md) · [备份微博](website/guide/backup.md) · [浏览档案与导出](website/guide/archive.md) · [常见问题](website/guide/faq.md) · [更新日志](website/changelog.md)
+[下载桌面版](https://stablog.yaozeyuan.online/desktop.html) · [安装 DSH 插件](https://stablog.yaozeyuan.online/guide/install.html#prompt) · [备份微博](https://stablog.yaozeyuan.online/guide/backup.html) · [浏览档案与导出](https://stablog.yaozeyuan.online/guide/archive.html) · [常见问题](https://stablog.yaozeyuan.online/guide/faq.html) · [更新日志](https://stablog.yaozeyuan.online/changelog.html)
 
 ## 安装
 
-在 DSH 的「插件 → 添加插件」中输入 `stablog-4-weibo@latest`，按提示安装并启用。也可以复制[文档站的安装提示词](https://stablog.yaozeyuan.online/guide/install.html#prompt)发给 DSH。已经安装过的用户请看[更新步骤](website/guide/install.md#update)。
+### Windows 和 macOS 桌面版
 
-试用 Beta 版时输入 `stablog-4-weibo@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/boot/plugin-manager/README.zh.md)
+[官网下载页](https://stablog.yaozeyuan.online/desktop.html)会推荐适合当前电脑的安装包。要给另一台电脑下载，点「更多」。Windows 版沿用 3.x 安装标识，安装前请先从旧版导出 JSON 到安装目录外，退出旧版。macOS 版没有 Apple 开发者签名。更新时点「下载新版」，在浏览器中下载对应的 EXE 或 DMG，退出旧版后手动安装。
+
+桌面版与 DSH 分别保存账号、任务和档案，两边可以通过 JSON 转移档案。Windows 桌面版使用 `%LOCALAPPDATA%\stablog-desktop`，Mac 使用 `~/Library/Application Support/stablog-desktop`。
+
+### DSH 插件
+
+打开[安装指南](https://stablog.yaozeyuan.online/guide/install.html#prompt)，点击「复制 DSH 安装提示词」，在 DSH 中新建对话，粘贴并发送。遇到安装审批时请在 DSH 中确认。已经安装过的用户请看[更新步骤](https://stablog.yaozeyuan.online/guide/install.html#update)。
+
+需要手动安装时，在 DSH 的「插件 → 添加插件」中输入 `dsh-plugin-stablog@latest`，试用 Beta 版时输入 `dsh-plugin-stablog@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/boot/plugin-manager/README.zh.md)
 
 | 系统 | 本机环境 | 默认数据目录 |
 | --- | --- | --- |
@@ -19,7 +27,7 @@
 使用 DSH 命令行时，可将 npm 上的正式版添加到 Web profile。
 
 ```sh
-dsh plugin --profile web add stablog-4-weibo@latest
+dsh plugin --profile web add dsh-plugin-stablog@latest
 dsh --profile web
 ```
 
@@ -64,9 +72,9 @@ PDF 和 HTML 的「图片清晰度」默认选「自动」，超过 300 KB 的�
 
 工作台首屏的「本机备份服务」开关控制稳部落后台。重启 DSH 或备份服务后，原先运行和排队的任务都会显示为「已暂停」。在想恢复的任务上点「继续」，即可从已保存的进度续跑。新建任务照常排队执行。
 
-「备份配置」底部的「参与页面访问统计」默认关闭。勾选后，工作台通过官网向 Vercel 发送四个主标签的页面名，不发送工作台地址、会话令牌、微博或日志。[统计范围和关闭方式](https://stablog.yaozeyuan.online/guide/faq.html#pageviews)
+桌面版和 DSH 插件各有一个「参与页面访问统计」开关，默认都关闭。在「备份配置」底部勾选后，工作台通过官网向 Vercel 发送当前版本类型和四个主标签对应的固定页面路径，不发送工作台地址、会话令牌、微博或日志。[统计范围和关闭方式](https://stablog.yaozeyuan.online/guide/faq.html#pageviews)
 
-工作台顶部显示当前版本，并提供「检查更新」。发现新版时会显示可关闭的提示，关闭后不再自动提醒同一版本。更新由用户决定，不会自动安装。[检查与更新插件](website/guide/install.md#update)
+工作台顶部显示当前版本，并提供「检查更新」。关闭更新提示后，同一版本不再自动提醒。需要更新时，可手动[下载桌面版](https://stablog.yaozeyuan.online/desktop.html#update)或[在 DSH 中更新插件](https://stablog.yaozeyuan.online/guide/install.html#update)。
 
 插件启动时会用保存的 Cookie 校验账号。登录失效时，用原账号重新登录，再到对应任务上点「继续」。每页数据与所在日期段的进度一起写入 SQLite。
 
@@ -152,6 +160,39 @@ pnpm docs:dev
 
 ## 发布
 
+桌面版和 DSH 插件都使用[根目录 package.json](package.json) 的 `version`，更新说明只写在[文档站更新日志](website/changelog.md)。插件发布后，脚本用 npm 的发布日期和更新说明生成 [version.json](website/public/version.json)。官网首页、下载页和工作台都读这一份。根目录是 `dsh-plugin-stablog`，`packages/electron` 是私有工作区包 `stablog`。两者共用 `src` 和 `dist`，请依次构建。官网的新包名安装指引需在该包首次发布到 npm 后上线。
+
+### 构建三个桌面安装包
+
+1. 确认根目录的版本号和本次发布一致，将对应提交推送到 GitHub。
+2. 在 **Actions → Build desktop installers → Run workflow** 选择分支运行。推送与版本一致的 `desktop-vX.Y.Z` 标签也会触发[同一工作流](.github/workflows/desktop.yml)。
+3. 分别从运行摘要下载 Windows x64 的 EXE、Apple 芯片 Mac 和 Intel Mac 的 DMG。三个任务独立测试和上传，只保留 Actions 产物，不发布 GitHub Release 或 npm 包。
+4. 验收后将安装包上传到下载站或网盘。等官网清单同步到本版后，在 `downloads` 下为每个平台填一个长期可用的 HTTPS 地址。可以填直链或分享页。Actions 的临时链接会过期。
+5. 运行 `pnpm docs:build`，确认[下载页](website/desktop.md)后提交并部署官网。
+
+| JSON 字段 | 安装包 | 如何更新 |
+| --- | --- | --- |
+| `downloads.win-x64` | `stablog-X.Y.Z-win-x64.exe` | 在浏览器中下载，手动安装 |
+| `downloads.mac-arm64` | `stablog-X.Y.Z-mac-arm64.dmg` | 在浏览器中下载，手动安装 |
+| `downloads.mac-x64` | `stablog-X.Y.Z-mac-x64.dmg` | 在浏览器中下载，手动安装 |
+| `downloads.dsh` | `dsh-plugin-stablog-X.Y.Z.tgz`，可选 | 官网提供手动下载，插件内通过 DSH 更新 |
+
+未上架的地址留 `null`。没有对应地址的桌面端不会提示升级。重新同步同一版本会保留手填地址，切换版本会清空旧链接。无需提供文件大小、校验值或额外的更新文件。
+
+本地用 Node.js 26 和 pnpm 11，在对应系统上执行相同命令，每次只构建本机架构。
+
+```sh
+pnpm build:electron
+pnpm test:electron
+pnpm prepare:electron
+```
+
+产物位于 `packages/electron/release`。仅构建解压目录可以使用 `pnpm build:electron --dir`。`pnpm test:electron` 使用独立临时目录检查页面、更新入口、JSON 读写和退出。`pnpm prepare:electron` 校验完整安装包并打印发布信息，不上传文件或写入官网。Windows 签名构建可配置 `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD` 和 `STABLOG_PUBLISHER_NAME`。
+
+### DSH 插件
+
+执行 `pnpm build:dsh` 编译本地插件。正式发布可用 `pnpm publish:dsh`，它和 `pnpm run publish-prod` 调用同一套脚本。
+
 先提交要发布的代码并确认 Git 工作区干净，然后用有发布权限的账号登录 npm 官方 registry。
 
 ```sh
@@ -160,11 +201,11 @@ npm login --registry=https://registry.npmjs.org/
 
 两条发布命令共用测试、打包、版本提交、上传和发布结果核对流程。`--dry-run` 只查询和预览目标版本与标签。
 
-发布前，在[文档站更新日志](website/changelog.md)的页标题下添加 `## Unreleased` 或本次版本号（如 `## 4.1.2`）。紧接着用顶格的纯文本列表写更新弹窗摘要，每条占一行。从第一个三级标题开始的详细说明只在文档站显示。发布脚本会把草稿标题替换为实际版本号，缺少摘要时会在上传前提示补充。
+发布前，在[文档站更新日志](website/changelog.md)的页标题下添加 `## 尚未发布`、`## Unreleased` 或本次版本号（如 `## 4.1.2`）。紧接着用顶格的纯文本列表写更新弹窗摘要，每条占一行。从第一个三级标题开始的详细说明只在文档站显示。发布脚本会把草稿标题替换为实际版本号，缺少摘要时会在上传前提示补充。
 
 npm 上传并核验成功后，脚本从所有已发布版本中按 SemVer 选出最高版本，包含预发布版。脚本将版本号、按北京时间计算的发布日期、变更说明和官网地址同步到 [文档站版本清单](website/public/version.json)，有变更时单独提交。推送并部署文档站后，新清单生效。
 
-可选的 `.tgz` 安装包托管在 GitHub Releases。将 npm 发布时生成的原包作为 `v<版本号>` 的附件上传，文件名为 `stablog-4-weibo-<版本号>.tgz`。同步时先校验下载内容与 npm 的 SHA-512 是否一致，通过才写入 `downloadUrl`。没有安装包时弹窗通过 `homepageUrl` 引导用户打开官网。脚本不会自动创建 GitHub Release。
+官网可在 `downloads.dsh` 填入插件离线包的镜像或网盘链接。也可以将 npm 发布时生成的原包作为 GitHub Release `v<版本号>` 的附件上传，文件名为 `dsh-plugin-stablog-<版本号>.tgz`。没有手填镜像时，同步脚本会自动查找与 npm 原包一致的附件并填写地址。插件弹窗优先打开 DSH 插件详情页，也可以复制更新提示词。插件发版脚本不会自动创建 GitHub Release。
 
 若 npm 已发布，仅需修复版本清单，运行 `pnpm run sync-version`，检查并提交清单后部署文档站即可。这个命令不会发布 npm 包或自动提交。
 

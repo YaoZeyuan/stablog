@@ -1,5 +1,5 @@
 - insert:
     - id: stablog-host
-      name: stablog-4-weibo
+      name: dsh-plugin-stablog
     - id: stablog-desktop
       name: ./dist/workbench/desktop/index.js

@@ -32,7 +32,10 @@ export function dshAnalytics() {
       html = isProduction && !build.ssr ? renderPage(env) : undefined
     },
     generateBundle() {
-      if (html) this.emitFile({ type: 'asset', fileName: 'dsh-analytics.html', source: html })
+      if (!html) return
+      for (const fileName of ['dsh-analytics.html', 'electron-analytics.html']) {
+        this.emitFile({ type: 'asset', fileName, source: html })
+      }
     },
   }
 }

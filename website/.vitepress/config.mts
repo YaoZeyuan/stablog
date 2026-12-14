@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { unzipSync, zipSync } from 'fflate'
 import { dshAnalytics } from './dsh-analytics/build.mjs'
+import { siteRelease } from '../../script/electron-feed.mjs'
 
 const skillName = 'diagnostic-logging'
 const skillPath = `/skills/${skillName}.zip`
@@ -38,8 +39,15 @@ function sampleBook() {
 export default defineConfig({
   lang: 'zh-CN',
   title: '稳部落',
-  description: '在 DeepSeek Harness 中备份微博，浏览本地档案，导出可搜索正文的 PDF 或离线 HTML 电子书。',
+  description: '用稳部落 Windows、macOS 桌面版或 DeepSeek Harness 插件备份微博，浏览本地档案，导出可搜索正文的 PDF 或离线 HTML 电子书。',
   appearance: false,
+  transformPageData(page) {
+    if (page.relativePath === 'desktop.md' || page.relativePath === 'index.md') {
+      page.frontmatter.release = siteRelease(new URL('../public/version.json', import.meta.url))
+    } else if (page.relativePath === 'guide/install.md') {
+      page.frontmatter.dshDownload = siteRelease(new URL('../public/version.json', import.meta.url)).downloads.dsh
+    }
+  },
   buildEnd({ outDir }) {
     const zipPath = join(outDir, skillPath)
     mkdirSync(dirname(zipPath), { recursive: true })
@@ -86,6 +94,7 @@ export default defineConfig({
     logo: '/favicon.svg',
     nav: [
       { text: '首页', link: '/' },
+      { text: '下载与安装', link: '/desktop' },
       { text: '使用指南', link: '/guide/install', activeMatch: '^/guide/(install|backup|archive)' },
       { text: '排版预览', link: '/preview' },
       { text: '规则与排障', items: reference, activeMatch: '^/guide/(exceptions|rules|faq)' },

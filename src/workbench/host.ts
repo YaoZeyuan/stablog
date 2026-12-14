@@ -61,6 +61,7 @@ export class WorkbenchService {
     private readonly dataDir: string,
     private readonly entry = fileURLToPath(new URL('./server.js', import.meta.url)),
     private readonly diagnose?: Diagnosis,
+    private readonly distribution: 'dsh' | 'electron' = 'dsh',
   ) {}
 
   status() { return this.current }
@@ -78,6 +79,7 @@ export class WorkbenchService {
         ...process.env,
         ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
         STABLOG_DSH_DATA_DIR: this.dataDir,
+        STABLOG_DISTRIBUTION: this.distribution,
         STABLOG_WORKBENCH_SESSION: session,
       },
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
@@ -85,9 +87,10 @@ export class WorkbenchService {
     })
     this.child = child
     child.stderr.setEncoding('utf8').on('data', text => record('service', { event: 'child_stderr', text }))
-    attachDiagnosis(child, this.diagnose)
+    if (this.distribution === 'dsh') attachDiagnosis(child, this.diagnose)
     this.opening = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => fail('稳部落服务启动超时'), 20000)
+      // Windows 首次打开解压版时，磁盘繁忙可能让服务加载原生模块超过 20 秒。
+      const timer = setTimeout(() => fail('稳部落服务启动超时'), this.distribution === 'electron' ? 60000 : 20000)
       let ready = false
       let settled = false
       const fail = (message: string) => {
@@ -117,7 +120,7 @@ export class WorkbenchService {
       })
       child.on('error', error => {
         record('service', { event: 'child_error', error })
-        fail('无法使用 DSH 的 Node.js 启动稳部落服务')
+        fail('无法启动稳部落本机服务')
       })
       child.once('close', (code, signal) => {
         record('service', { event: 'child_exit', code, signal, state: this.current.state })

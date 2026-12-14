@@ -4,7 +4,7 @@ import test from 'node:test'
 import { githubDownloadUrl } from '../../script/github-release.mjs'
 
 const version = '4.0.1-beta.2'
-const name = 'stablog-4-weibo-' + version + '.tgz'
+const name = 'dsh-plugin-stablog-' + version + '.tgz'
 const url = 'https://github.com/YaoZeyuan/stablog/releases/download/v' + version + '/' + name
 const endpoint = 'https://api.github.com/repos/YaoZeyuan/stablog/releases/tags/v' + version
 const release = { tag_name: 'v' + version, assets: [{ name, state: 'uploaded', browser_download_url: url }] }

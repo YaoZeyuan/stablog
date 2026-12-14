@@ -389,7 +389,7 @@ function apiDetails(document: Document, entry: LogEvent, inferred: boolean) {
     const note = document.createElement('span')
     note.className = 'log-note'
     note.textContent = hasBody
-      ? '排障信息含诊断目录和完整返回原文。复制后可在 DSH 中新建对话，检查内容后粘贴发送。'
+      ? '排障信息含诊断目录和完整返回原文。请先检查正文、账号和本机路径等隐私信息，再分享给排障人员。'
       : '本次请求没有保存返回原文，可复制请求参数和异常信息。'
     actions.append(note)
     block.append(actions)

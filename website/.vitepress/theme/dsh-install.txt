@@ -1,0 +1,6 @@
+请在当前 DSH profile 安装并启用稳部落。仅使用 plugin_manager，直接执行下面的安装请求。
+{"action":"install_bundle","target":"dsh-plugin-stablog@latest","enabled":true,"registry":"https://registry.npmmirror.com"}
+仅当返回 already-installed 时，调用一次 set_bundle，target 为 dsh-plugin-stablog，enabled 为 true。保留已有版本。
+需要审批时等我确认。成功后只按返回值报告版本、启用状态和是否提示重启，未提供的字段可省略，然后结束。
+其他错误只报告原始错误和下一步。不要列出所有插件、运行命令、扫描文件、检查兼容性、卸载或升级。
+若没有 plugin_manager，告诉我在「插件 → 添加插件」中输入 dsh-plugin-stablog@latest，然后结束。

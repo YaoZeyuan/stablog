@@ -46,12 +46,15 @@ test('DSH can load the desktop bundle as a classic script and open the footer en
   assert.equal(compact.children[1].children[0], '稳')
 })
 
-test('DSH only opens HTTP links from the active workbench frame with a user gesture', async () => {
+test('DSH only opens HTTP links or its own plugin details from the active workbench frame with a user gesture', async () => {
   const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
   const origin = 'http://127.0.0.1:6135'
   const status = { state: 'running', url: origin + '/#' + 'a'.repeat(64) }
-  const source = {}
+  const replies = []
+  const source = { postMessage(data, target) { replies.push([structuredClone(data), target]) } }
   const opened = []
+  const bundles = []
+  let navigation = { openBundle: name => bundles.push(name) }
   let client, render, mount, listener
   const browser = createContext({
     URL, AbortController, navigator: { userActivation: { isActive: true } },
@@ -80,6 +83,10 @@ test('DSH only opens HTTP links from the active workbench frame with a user gest
     useEffect(effect, dependencies) { if (dependencies.length) mount = effect },
   })).apply({
     effect: setup => setup(),
+    get(name) {
+      assert.equal(name, 'pluginNavigation')
+      return navigation
+    },
     sidebarRightTabs: { register() {} },
     slots: {
       inject: (_slot, register) => register(),
@@ -102,6 +109,25 @@ test('DSH only opens HTTP links from the active workbench frame with a user gest
   browser.navigator.userActivation.isActive = true
   await message(url)
   assert.deepEqual(opened, [[url, '_blank', 'noopener,noreferrer']])
+  const plugin = (overrides = {}) => message(null, {
+    data: { type: 'stablog:open-plugin', name: 'unrelated-plugin', url: 'https://example.org/' }, ...overrides,
+  })
+  await plugin({ origin: 'https://example.org' })
+  await plugin({ source: {} })
+  await plugin({ isTrusted: false })
+  browser.navigator.userActivation.isActive = false
+  await plugin()
+  assert.deepEqual(bundles, [])
+  browser.navigator.userActivation.isActive = true
+  await plugin()
+  assert.deepEqual(bundles, ['dsh-plugin-stablog'])
+  assert.deepEqual(replies, [])
+  navigation = undefined
+  await plugin()
+  navigation = { openBundle() { throw new Error('no permission') } }
+  await plugin()
+  assert.deepEqual(replies, Array(2).fill([{ type: 'stablog:plugin-unavailable' }, origin]))
+  assert.equal(opened.length, 1)
   cleanup()
   assert.equal(listener, undefined)
 })

@@ -174,7 +174,7 @@
       </section>
       <div class="pageview-preference" id="pageview-preference" hidden>
         <label class="check"><input type="checkbox" id="pageviews" autocomplete="off" aria-describedby="pageview-hint">参与页面访问统计</label>
-        <span id="pageview-hint">仅向 Vercel 发送四个主标签的页面名，不含本机地址、账号、微博或日志。</span>
+        <span id="pageview-hint">通过 Vercel 分别统计桌面版和 DSH 插件四个主标签的访问量，不含本机地址、账号、微博或日志。</span>
         <span id="pageview-error" class="job-error" role="alert" hidden></span>
       </div>
     </section>
@@ -310,8 +310,8 @@
       </div>
       <p id="log-folder" class="log-note"></p>
       <p id="log-write-error" class="job-error" role="alert" hidden></p>
-      <p id="log-hint" class="log-note" hidden>选择服务日志或备份任务后可使用 DSH 排障。</p>
-      <section id="diagnostics" aria-label="DSH 排障" hidden>
+      <p id="log-hint" class="log-note" hidden></p>
+      <section id="diagnostics" aria-label="日志排障" hidden>
         <div class="job-actions">
           <button type="button" id="analyze-log"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.4 6 2.5 8.5 8 9-5.5.5-7.6 3-8 9-.4-6-2.5-8.5-8-9 5.5-.5 7.6-3 8-9ZM18 2v6m-3-3h6"/></svg><span id="analysis-label">让 DSH 排障</span></button>
           <button type="button" id="copy-report" class="secondary">复制排障提示词</button>
@@ -520,10 +520,13 @@
       <h3>本次更新</h3>
       <ul id="version-changes"></ul>
     </div>
+    <p id="update-status" role="status" hidden></p>
+    <textarea id="update-prompt" aria-label="更新提示词" readonly rows="5" hidden></textarea>
     <p id="version-hint" hidden>关闭后不再自动提醒此版本。你仍可在工作台顶部检查更新。</p>
     <div class="dialog-actions">
       <button type="button" id="dismiss-version" class="secondary" autofocus>关闭</button>
-      <button type="button" id="update-guide" hidden><span id="update-action">打开官网</span>
+      <button type="button" id="copy-update" hidden>复制更新提示词</button>
+      <button type="button" id="update-guide" hidden><span id="update-action">去 DSH 更新</span>
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14m0-9H5v14h14v-5"/></svg>
       </button>
     </div>

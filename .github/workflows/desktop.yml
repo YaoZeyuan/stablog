@@ -1,0 +1,59 @@
+name: Build desktop installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['desktop-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win-x64
+            os: windows-2025
+          - target: mac-arm64
+            os: macos-15
+          - target: mac-x64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:electron
+      - run: pnpm test:electron
+      - id: prepare
+        run: pnpm prepare:electron
+        env:
+          EXPECTED_TARGET: ${{ matrix.target }}
+      - id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.prepare.outputs.installer }}
+          archive: false
+          if-no-files-found: error
+      - name: 安装包下载与上架说明
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          {
+            printf '### [下载 %s 安装包](%s)\n\n' "$TARGET" "$ARTIFACT_URL"
+            echo '此链接需要登录 GitHub，产物过期后会失效。请勿用作官网发布地址。'
+            echo
+            printf '验收后请上传安装包，只需将正式的 HTTPS 下载地址填入 `website/public/version.json` 的 `downloads.%s`。\n' "$TARGET"
+          } >> "$GITHUB_STEP_SUMMARY"

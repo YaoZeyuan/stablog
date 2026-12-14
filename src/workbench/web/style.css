@@ -576,6 +576,8 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 #version-changes { margin: 7px 0 0; padding-left: 1.4em }
 #version-changes li + li { margin-top: 5px }
 #version-changes li::marker { color: var(--accent) }
+#update-status { margin-top: 12px; font-size: 14px }
+#update-prompt { width: 100%; margin-top: 8px; font-size: 13px }
 #version-hint { margin-top: 12px; color: var(--muted); font-size: 13px }
 #daily-dialog { width: min(860px, calc(100% - 24px)); max-width: none; max-height: min(800px, calc(100% - 24px)) }
 #daily-dialog[open] { display: flex; flex-direction: column }

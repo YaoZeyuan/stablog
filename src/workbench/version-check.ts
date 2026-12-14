@@ -12,6 +12,8 @@ const manifest = z.object({
   publishedAt: z.string().trim().min(1),
   changes: z.array(z.string().trim().min(1)).min(1),
   homepageUrl: z.literal('https://stablog.yaozeyuan.online/'),
+  downloads: z.object({ dsh: z.string().nullish() }).optional().catch(null),
+  // 兼容官网仍在提供的旧清单。新清单明确留空时不能退回旧链接。
   downloadUrl: z.string().optional().catch(undefined),
 })
 
@@ -37,12 +39,13 @@ export function createVersionCheck(dataDir: string, current: string, fetcher = f
       signal: AbortSignal.timeout(5000), redirect: 'error', cache: 'no-store', credentials: 'omit',
     })
     if (!response.ok) throw new Error('版本清单请求失败，HTTP ' + response.status)
-    const { version, publishedAt, changes, homepageUrl, downloadUrl } = manifest.parse(await response.json())
+    const { version, publishedAt, changes, homepageUrl, downloads, downloadUrl } = manifest.parse(await response.json())
     if (!semver.gt(version, current)) return { current }
 
-    // 安装包可以缺省。其他仓库、标签或版本的链接同样回退到官网。
-    const expected = `https://github.com/YaoZeyuan/stablog/releases/download/v${version}/stablog-4-weibo-${version}.tgz`
-    return { current, update: version, publishedAt, changes, homepageUrl, downloadUrl: downloadUrl === expected ? downloadUrl : undefined }
+    // 桌面版的下载地址不参与插件版本判断。
+    const dsh = downloads === undefined ? downloadUrl : downloads?.dsh
+    const expected = `https://github.com/YaoZeyuan/stablog/releases/download/v${version}/dsh-plugin-stablog-${version}.tgz`
+    return { current, update: version, publishedAt, changes, homepageUrl, downloadUrl: dsh === expected ? dsh : undefined }
   }
 
   async function check(manual = false) {

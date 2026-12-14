@@ -116,11 +116,12 @@ test('仅主动开启后发送固定标签，加载时暂存切换，关闭后�
   assert.equal(frames.length, 2)
 })
 
-test('自动更新提示可关闭，同版只手动显示，网络失败不打扰备份', async () => {
+test('浏览器可复制插件更新提示词，自动提示可关闭，同版只手动显示，网络失败不打扰备份', async () => {
   const { browser, field } = await loadForm()
   enableMarkup(browser)
-  const links = []
-  browser.openExternalLink = url => links.push(url.href)
+  browser.window.parent = browser.window
+  const copied = []
+  browser.navigator = { clipboard: { writeText(text) { copied.push(text) } } }
   field('version-changes').replaceChildren = (...rows) => { field('version-changes').children = rows }
   const check = field('check-version')
   check.disabled = false
@@ -139,21 +140,23 @@ test('自动更新提示可关闭，同版只手动显示，网络失败不打�
   assert.deepEqual(field('version-changes').children.map(item => item.textContent), info.changes)
   assert.match(field('version-heading').textContent, /v4\.0\.1/)
   assert.equal(field('version-message').textContent, '当前版本 v4.0.0 · 2026-12-05 发布')
-  assert.equal(field('update-guide').hidden, false)
-  assert.equal(field('update-action').textContent, '打开官网')
-  field('update-guide').click()
-  assert.deepEqual(links, [info.homepageUrl])
+  assert.equal(field('update-guide').hidden, true)
+  assert.equal(field('copy-update').hidden, false)
+  await field('copy-update').click()
+  assert.match(copied[0], /plugin_manager.*dsh-plugin-stablog.*目标版本为 4\.0\.1/)
+  assert.match(copied[0], /不要卸载、降级/)
+  assert.doesNotMatch(copied[0], /预览|跳页|https?:|install_bundle/)
+  assert.match(field('update-status').textContent, /已复制更新提示词/)
   dialog.open = false
   dialog.close()
   info.dismissed = true
   await browser.checkUpdates()
   assert.equal(dialog.open, false)
-  info.downloadUrl = 'https://github.com/YaoZeyuan/stablog/releases/download/v4.0.1/stablog-4-weibo-4.0.1.tgz'
+  info.downloadUrl = 'https://github.com/YaoZeyuan/stablog/releases/download/v4.0.1/dsh-plugin-stablog-4.0.1.tgz'
   await browser.checkUpdates(true)
   assert.equal(dialog.open, true)
-  assert.equal(field('update-action').textContent, '下载安装包')
-  field('update-guide').click()
-  assert.deepEqual(links, [info.homepageUrl, info.downloadUrl])
+  assert.equal(field('update-guide').hidden, true)
+  assert.equal(field('copy-update').hidden, false)
   assert.deepEqual(calls, ['/api/version', ['/api/version/dismiss', '4.0.1'], '/api/version', '/api/version?refresh=1'])
   dialog.open = false
   browser.read = async () => ({ current: '4.0.1' })
@@ -163,6 +166,8 @@ test('自动更新提示可关闭，同版只手动显示，网络失败不打�
   assert.equal(field('version-heading').textContent, '暂未发现新版本')
   assert.equal(field('update-guide').hidden, true)
   assert.equal(field('update-guide').dataset.url, '')
+  assert.equal(field('copy-update').hidden, true)
+  assert.equal(field('update-prompt').value, '')
   assert.equal(field('version-notes').hidden, true)
   dialog.open = false
   browser.read = async () => { throw new Error('offline') }
@@ -171,6 +176,66 @@ test('自动更新提示可关闭，同版只手动显示，网络失败不打�
   await browser.checkUpdates(true)
   assert.equal(field('version-heading').textContent, '暂时无法检查更新')
   assert.equal(check.disabled, false)
+})
+
+test('内嵌工作台只请求打开插件详情，权限不足时提示手动更新并允许手动复制', async () => {
+  const { browser, field } = await loadForm()
+  const messages = []
+  const origin = 'https://dsh.example'
+  browser.location.ancestorOrigins = [origin]
+  browser.window.parent = { postMessage(data, target) { messages.push([structuredClone(data), target]) } }
+  const dialog = field('version-dialog')
+  dialog.showModal = () => { dialog.open = true }
+  field('version-changes').replaceChildren = () => {}
+  browser.showVersion({ current: '4.2.1', update: '4.2.2-beta.1', distribution: 'dsh' })
+  assert.equal(field('update-guide').hidden, false)
+  assert.equal(field('copy-update').hidden, false)
+  assert.equal(field('update-action').textContent, '去 DSH 更新')
+  assert.deepEqual(messages, [])
+  field('update-guide').click()
+  assert.deepEqual(messages, [[{ type: 'stablog:open-plugin' }, origin]])
+  const data = { type: 'stablog:plugin-unavailable' }
+  browser.window.message({ source: {}, data })
+  assert.doesNotMatch(field('update-status').textContent, /无法打开/)
+  browser.window.message({ source: browser.window.parent, origin, data })
+  assert.match(field('update-status').textContent, /无法打开.*复制/)
+  const prompt = field('update-prompt')
+  let selected = false
+  prompt.focus = () => {}
+  prompt.select = () => { selected = true }
+  await field('copy-update').click()
+  assert.equal(prompt.hidden, false)
+  assert.equal(selected, true)
+  assert.match(prompt.value, /dsh-plugin-stablog.*4\.2\.2-beta\.1/)
+  assert.equal(dialog.open, true)
+})
+
+test('桌面版由主进程检查更新，浏览器打开桌面服务时只链接官网', async () => {
+  const { browser, field } = await loadForm()
+  const links = []
+  const homepageUrl = 'https://stablog.yaozeyuan.online/windows.html'
+  browser.openExternalLink = url => links.push(url.href)
+  field('version-changes').replaceChildren = () => {}
+  field('version-dialog').showModal = () => {}
+  browser.showVersion({ distribution: 'electron', current: '4.2.1', update: '4.2.2', homepageUrl, downloadUrl: 'https://example.org/file.tgz' })
+  assert.equal(field('copy-update').hidden, true)
+  assert.equal(field('update-status').hidden, true)
+  assert.equal(field('update-action').textContent, '前往官网下载')
+  field('update-guide').click()
+  assert.deepEqual(links, [homepageUrl])
+  let checks = 0, requests = 0
+  browser.window.stablogUpdater = { checkForUpdates: async () => { checks++ } }
+  browser.read = async () => { requests++ }
+  field('check-version').disabled = false
+  await browser.checkUpdates()
+  assert.equal(checks, 0)
+  await browser.checkUpdates(true)
+  assert.equal(checks, 1)
+  browser.window.stablogUpdater.checkForUpdates = async () => { throw new Error('offline') }
+  await browser.checkUpdates(true)
+  assert.equal(requests, 0)
+  assert.equal(field('check-version').disabled, false)
+  assert.match(field('notice').textContent, /暂时无法检查桌面版更新/)
 })
 
 test('workbench presets include today in Beijing and keep the HTML date filter independent', async () => {
@@ -1270,6 +1335,28 @@ test('独立工作台按统计结果选择 JSON 保存位置，取消时不读�
   assert.match(field('export-json-progress').textContent, /已读取 2,357 \/ 2,357 条，正在保存文件/)
   browser.fetch = async () => new Response(input.subarray(0, -3), { headers: { 'x-stablog-record-count': '2357' } })
   await assert.rejects(browser.saveArchive(request), /传输不完整/)
+})
+
+test('桌面版仅在选好保存位置后流式下载，取消或文件选择器不可用时不下载', async () => {
+  const { browser } = await loadForm()
+  const request = { type: 'stablog:save', jobId: 'test', id: '1-1-pdf', filename: '测试.pdf' }
+  browser.window.stablogUpdater = { checkForUpdates: async () => {} }
+  browser.window.parent = browser.window
+  const calls = []
+  browser.fetch = async path => { calls.push(path); return new Response('stream') }
+  await assert.rejects(browser.saveArchive(request), /无法打开保存对话框/)
+  browser.window.showSaveFilePicker = async () => { throw new DOMException('无权限', 'NotAllowedError') }
+  await assert.rejects(browser.saveArchive(request), /无法打开保存对话框/)
+  browser.window.showSaveFilePicker = async () => { throw new DOMException('取消', 'AbortError') }
+  await browser.saveArchive(request)
+  assert.deepEqual(calls, [])
+  const chunks = []
+  browser.window.showSaveFilePicker = async () => ({
+    createWritable: () => new WritableStream({ write(chunk) { chunks.push(chunk) } }),
+  })
+  await browser.saveArchive(request)
+  assert.equal(calls.length, 1)
+  assert.equal(Buffer.concat(chunks).toString(), 'stream')
 })
 
 test('浏览器直接下载 JSON 使用本次导出响应中的完整文件名，只读取一次档案', async () => {

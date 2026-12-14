@@ -9,15 +9,17 @@ description: 排查安装入口、微博登录、续跑、图片与离线电子�
 
 ## 安装后从哪里打开？
 
-进入一个 DSH 会话，展开左侧栏，在底部点击 **稳部落**。如果没有入口，打开 **插件**，核对 `stablog-4-weibo` 是否已启用，并按安装提示重启 DSH。
+如果安装的是[独立桌面版](../desktop)，在 Windows 开始菜单或 Mac 的「应用程序」里打开 **稳部落**。
 
-如果安装的是 `4.0.0-beta.1`，且 DSH 报找不到 `stablog` 模块，该版本的后台入口引用了旧包名。请使用包含入口修复的后续 Beta 或通过 DSH 加载修复后的本地构建。 [查看 npm 上的版本](https://www.npmjs.com/package/stablog-4-weibo?activeTab=versions)
+如果安装的是 DSH 插件，进入一个 DSH 会话，展开左侧栏，在底部点击 **稳部落**。如果没有入口，打开 **插件**，核对 `dsh-plugin-stablog` 是否已启用，并按安装提示重启 DSH。
+
+如果安装的是 `4.0.0-beta.1`，且 DSH 报找不到 `stablog` 模块，该版本的后台入口引用了旧包名。请使用包含入口修复的后续 Beta 或通过 DSH 加载修复后的本地构建。 [查看 npm 上的版本](https://www.npmjs.com/package/dsh-plugin-stablog?activeTab=versions)
 
 ## 工作台会统计我看了哪些页面吗？ {#pageviews}
 
-默认关闭。勾选 **备份配置 → 参与页面访问统计** 后，工作台会统计「备份配置」「任务中心」「本地档案」「运行日志」四个标签的浏览次数。开关保存在本机，重启后仍然有效。取消勾选即可停止。
+默认关闭。勾选 **备份配置 → 参与页面访问统计** 后，工作台会统计「备份配置」「任务中心」「本地档案」「运行日志」四个标签的浏览次数。桌面版和 DSH 插件分别在本机保存这个选择，在一边勾选不影响另一边。重启后仍然有效，取消勾选即可停止。
 
-比如，打开工作台，点两次「任务中心」，再回到「备份配置」，一共算 3 次浏览。搜索微博、翻页、刷新日志和创建任务都不会额外计数。
+比如，打开工作台，点两次「任务中心」，再回到「备份配置」，一共算 3 次浏览。搜索微博、翻页、刷新日志和创建任务都不会额外计数。为了区分两边的访问量，桌面版的「任务中心」记为 `/electron/jobs`，DSH 插件的同一页记为 `/dsh/jobs`。
 
 工作台只向官网统计页发送标签名。Vercel 会收到对应的固定页面路径，以及 IP、浏览器类型等常规网络信息。统计中不包含本机地址、会话令牌、账号、微博正文、搜索词或日志。[Vercel 如何处理访问数据](https://vercel.com/docs/analytics/privacy-policy)
 
@@ -46,6 +48,8 @@ description: 排查安装入口、微博登录、续跑、图片与离线电子�
 比如 `data.list.2.mid` 指返回列表中第 3 条微博的 `mid`。可以直接核对「字段原值」和「记录 ID」，用同一次请求的 `requestId` 对照其他事件。连接中断且未收到响应时，`rawBody` 为 `null`。
 
 ## 如何让 DSH 定位中断原因？
+
+**让 DSH 排障** 只在 DSH 插件中提供。使用独立桌面版时，可以在日志里点 **复制排障信息**，检查微博正文、账号和本机路径后，再粘贴到 DSH 新对话里发送。
 
 1. 在出错任务上点击 **排查问题**，也可以打开 **运行日志**，选择一项备份任务。登录或后台服务异常时选择 **服务日志**。选择 **仅异常**，点击事件可展开详细字段。要核对原始记录，切换到 **日志原文**。
 2. 开启 **开发者模式**，点击 **让 DSH 排障**。DSH 会结合任务进度、接口请求和错误信息给出排查建议。分析结果保存在本机，不会自动修改档案或重跑任务。
@@ -95,10 +99,10 @@ description: 排查安装入口、微博登录、续跑、图片与离线电子�
 
 稳部落在本机数据目录中保存 `stablog.sqlite`，里面有微博档案、任务和续跑进度。你在工作台下载的 ZIP 和 PDF 可以单独保管和分享。
 
-| 系统 | 默认数据目录 |
-| --- | --- |
-| Windows | `%LOCALAPPDATA%\stablog` |
-| macOS | `~/Library/Application Support/stablog` |
-| Linux | `$XDG_DATA_HOME/stablog`，未设置时使用 `~/.local/share/stablog` |
+| 系统 | 独立桌面版 | DSH 插件 |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\stablog-desktop` | `%LOCALAPPDATA%\stablog` |
+| macOS | `~/Library/Application Support/stablog-desktop` | `~/Library/Application Support/stablog` |
+| Linux | 暂无 | `$XDG_DATA_HOME/stablog`，未设置时使用 `~/.local/share/stablog` |
 
 微博登录状态按系统保护。Windows 使用 DPAPI，macOS 通过登录钥匙串保存加密密钥，Linux 使用 Secret Service 密钥环。

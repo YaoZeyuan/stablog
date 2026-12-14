@@ -9,5 +9,11 @@
     "长微博或文章明确限制查看时，保留能看到的内容，减少无效重试。",
     "新增缓存和日志占用统计，支持手动清理。备份任务启动时会自动清理旧日志。"
   ],
-  "homepageUrl": "https://stablog.yaozeyuan.online/"
+  "homepageUrl": "https://stablog.yaozeyuan.online/",
+  "downloads": {
+    "win-x64": null,
+    "mac-arm64": null,
+    "mac-x64": null,
+    "dsh": null
+  }
 }

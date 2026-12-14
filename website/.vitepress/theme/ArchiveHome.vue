@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { withBase } from 'vitepress'
+import ReleaseDownloads from './ReleaseDownloads.vue'
 
 const previews = [
   {
@@ -67,30 +68,14 @@ function navigateTabs(event: KeyboardEvent, current: number) {
   <div class="catalog">
     <section class="cover spread" aria-labelledby="cover-title">
       <div class="cover-copy">
-        <p class="plugin-label"><span aria-hidden="true"></span>DeepSeek Harness 插件</p>
+        <p class="plugin-label"><span aria-hidden="true"></span>独立桌面版 · DeepSeek Harness 插件</p>
         <h1 id="cover-title">把微博，<br /><em>收进自己的书架。</em></h1>
         <p class="intro">
           用稳部落把微博文字、转发和图片保存在本地。随时翻阅自己的时间线，也可以导出 PDF 或离线 HTML 电子书。
         </p>
-        <div class="cover-actions">
-          <a class="preview-link" href="#workbench">看看工作台 </a>
-          <a class="install-link" :href="guideUrl('install')">安装稳部落 <span aria-hidden="true">→</span></a>
-        </div>
-        <p class="platforms">
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 22 18"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.35"
-            stroke-linejoin="round"
-          >
-            <rect x="3.2" y="2" width="15.6" height="10.5" rx="1.4" />
-            <path d="m3.2 12.6-2 2.8h19.6l-2-2.8" />
-          </svg>
-          Windows <i>·</i> macOS <i>·</i> Linux
-          <a :href="guideUrl('install') + '#update'">更新插件</a>
-        </p>
+        <ReleaseDownloads>
+          <a class="preview-link" href="#workbench">看看工作台</a>
+        </ReleaseDownloads>
       </div>
       <div class="cover-art">
         <img

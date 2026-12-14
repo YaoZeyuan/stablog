@@ -8,6 +8,7 @@ type React = {
 }
 type Context = {
   effect(setup: () => () => void): void
+  get?(name: 'pluginNavigation'): { openBundle(name: string): void } | undefined
   slots: {
     inject(slot: string, register: () => () => void): void
     register(options: { name: string; id?: string; key?: string }, component: (props: { wide: boolean }) => unknown): () => void
@@ -278,6 +279,21 @@ type Loader = {
               async function handleWorkbenchMessage(event: MessageEvent) {
                 if (!event.source || event.origin !== origin || event.source !== frame.current?.contentWindow) return
                 const request = event.data
+                if (request?.type === 'stablog:open-plugin') {
+                  if (!event.isTrusted || !navigator.userActivation?.isActive) return
+                  // 插件管理器可能未启用。仅打开本插件详情，安装由用户在 DSH 中确认。
+                  try {
+                    const navigation = context.get?.('pluginNavigation')
+                    if (navigation) {
+                      navigation.openBundle('dsh-plugin-stablog')
+                      return
+                    }
+                  } catch {
+                    // 管理权限不足时保留工作台里的手动更新入口。
+                  }
+                  event.source.postMessage({ type: 'stablog:plugin-unavailable' }, origin)
+                  return
+                }
                 if (request?.type === 'stablog:open-link') {
                   if (!event.isTrusted || !navigator.userActivation?.isActive ||
                       typeof request.url !== 'string' || !/^https?:\/\//i.test(request.url)) return

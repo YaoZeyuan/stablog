@@ -43,14 +43,17 @@ type Job = {
 }
 type JobPage = { page: number; total: number; matched: number; ids: string[] }
 type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null }
-type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string; pageviews?: boolean }
+type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string; distribution: 'dsh' | 'electron'; pageviews?: boolean }
+interface Window {
+  stablogUpdater?: { checkForUpdates(): Promise<void> }
+}
 type VersionInfo = {
   current: string
+  distribution?: 'dsh' | 'electron'
   update?: string
   publishedAt?: string
   changes?: string[]
   homepageUrl?: string
-  downloadUrl?: string
   dismissed?: boolean
 }
 type ArchiveUser = { id?: string | number; idstr?: string; uid?: string; screen_name?: string }
@@ -147,6 +150,10 @@ const checkLogin = element<HTMLButtonElement>('check-login')
 const loginCheckDialog = element<HTMLDialogElement>('login-check-dialog')
 const checkVersion = element<HTMLButtonElement>('check-version')
 const versionDialog = element<HTMLDialogElement>('version-dialog')
+const updateGuide = element<HTMLButtonElement>('update-guide')
+const updateStatus = element('update-status')
+const copyUpdate = element<HTMLButtonElement>('copy-update')
+const updatePrompt = element<HTMLTextAreaElement>('update-prompt')
 const createJob = element<HTMLButtonElement>('create-job')
 const deleteJobDialog = element<HTMLDialogElement>('delete-job-dialog')
 const confirmDeleteJob = element<HTMLButtonElement>('confirm-delete-job')
@@ -283,18 +290,33 @@ function action(label: string, operation: (control: HTMLButtonElement) => Promis
   return button
 }
 
+function pluginUpdatePrompt(version: string) {
+  return `请用当前 DSH 的 plugin_manager 检查 dsh-plugin-stablog 的版本和启用状态，目标版本为 ${version}。已是该版本或更高版本就结束。
+若支持原地更新，请在我确认后更新，保留启用状态和本地档案，完成后核对版本。
+否则请指引我打开「插件 → 已安装 → dsh-plugin-stablog」，点击「更新到」。如果没有对应版本，请说明能确认的原因。
+不要卸载、降级、扫描磁盘或改用命令行。需要审批或重启时提醒我。`
+}
+
 function showVersion(info?: VersionInfo) {
   const update = info?.update
-  const destination = info?.downloadUrl || info?.homepageUrl
+  const desktop = info?.distribution === 'electron'
+  const embedded = !!window.parent && window.parent !== window
   element('version-heading').textContent = !info ? '暂时无法检查更新' : update ? '发现新版本 v' + update : '暂未发现新版本'
   element('version-message').textContent = !info ? '无法获取官网的版本信息。你可以继续使用稳部落，稍后再试。'
     : update ? `当前版本 v${info.current} · ${info.publishedAt} 发布` : `当前版本为 v${info.current}。`
   element('version-changes').replaceChildren(...(info?.changes || []).map(change => node('li', change)))
   element('version-notes').hidden = !info?.changes?.length
   element('version-hint').hidden = !update
-  element('update-guide').hidden = !update || !destination
-  element('update-action').textContent = info?.downloadUrl ? '下载安装包' : '打开官网'
-  element('update-guide').dataset.url = destination || ''
+  updateGuide.hidden = !update || (desktop ? !info.homepageUrl : !embedded)
+  element('update-action').textContent = desktop ? '前往官网下载' : '去 DSH 更新'
+  updateGuide.dataset.url = desktop ? info.homepageUrl || '' : ''
+  copyUpdate.hidden = updateStatus.hidden = !update || desktop
+  copyUpdate.className = embedded ? 'secondary' : ''
+  updatePrompt.hidden = true
+  updatePrompt.value = update && !desktop ? pluginUpdatePrompt(update) : ''
+  updateStatus.textContent = embedded
+    ? '请等备份和导出完成后，在 DSH 的插件详情页点击「更新到」。'
+    : '请在 DSH 打开「插件 → 已安装 → dsh-plugin-stablog」，或复制提示词到 DSH 新对话。'
   element('dismiss-version').textContent = update ? '暂不更新' : '知道了'
   versionDialog.dataset.update = update || ''
   versionDialog.showModal()
@@ -302,16 +324,23 @@ function showVersion(info?: VersionInfo) {
 
 async function checkUpdates(manual = false) {
   if (checkVersion.disabled || versionDialog.open) return
+  const updater = window.stablogUpdater
+  if (updater && !manual) return
   checkVersion.disabled = true
   if (manual) checkVersion.textContent = '正在检查…'
   try {
+    if (updater) {
+      await updater.checkForUpdates()
+      return
+    }
     const info = await read<VersionInfo>(manual ? '/api/version?refresh=1' : '/api/version')
     checkVersion.dataset.update = String(!!info.update)
     if (!manual && (!info.update || info.dismissed)) return
     // 自动检查返回时，用户可能已经打开了登录结果、任务明细或大图。
     if (!document.querySelector('dialog[open]')) showVersion(info)
   } catch {
-    if (manual && !document.querySelector('dialog[open]')) showVersion()
+    if (updater) showNotice('暂时无法检查桌面版更新，请稍后重试', true)
+    else if (manual && !document.querySelector('dialog[open]')) showVersion()
   } finally {
     checkVersion.textContent = '检查更新'
     checkVersion.disabled = false
@@ -327,9 +356,26 @@ versionDialog.addEventListener('close', () => {
     showNotice('已关闭提示，但未能保存提醒设置。下次打开时可能再次提醒。', true)
   })
 })
-element('update-guide').addEventListener('click', () => {
-  const url = element('update-guide').dataset.url
-  if (url) openExternalLink(new URL(url))
+updateGuide.addEventListener('click', () => {
+  if (updateGuide.hidden) return
+  if (updateGuide.dataset.url) openExternalLink(new URL(updateGuide.dataset.url))
+  else postToPanel({ type: 'stablog:open-plugin' })
+})
+copyUpdate.addEventListener('click', async () => {
+  const prompt = updatePrompt.value
+  if (!prompt) return
+  try {
+    await navigator.clipboard.writeText(prompt)
+    if (prompt !== updatePrompt.value) return
+    updatePrompt.hidden = true
+    updateStatus.textContent = '已复制更新提示词。请在 DSH 中新建对话，粘贴后发送。'
+  } catch {
+    if (prompt !== updatePrompt.value) return
+    updateStatus.textContent = '无法自动复制。请手动复制下方提示词，粘贴到 DSH 新对话中。'
+    updatePrompt.hidden = false
+    updatePrompt.focus()
+    updatePrompt.select()
+  }
 })
 
 function updateAuth(auth: Auth, notify = true) {
@@ -1456,6 +1502,7 @@ confirmCache.addEventListener('click', async () => {
 const pageviewSwitch = element<HTMLInputElement>('pageviews')
 const pageviewError = element('pageview-error')
 const analyticsOrigin = 'https://stablog.yaozeyuan.online'
+let analyticsPage = '/dsh-analytics.html'
 let pageviewFrame: HTMLIFrameElement | undefined
 let pendingViews: View[] | undefined
 let preferenceRevision = 0
@@ -1493,7 +1540,7 @@ function setPageviews(enabled: boolean) {
   }, { once: true })
   pageviewFrame = frame
   pendingViews = [view]
-  frame.src = analyticsOrigin + '/dsh-analytics.html'
+  frame.src = analyticsOrigin + analyticsPage
   document.body.append(frame)
 }
 
@@ -1533,6 +1580,7 @@ async function refreshState(force = false) {
     element('current-version').textContent = 'v' + state.version
     // 其他工作台窗口也可修改开关，忽略本次保存之前发出的轮询。
     if (typeof state.pageviews === 'boolean' && revision === preferenceRevision && !pageviewSwitch.disabled && pageviewError.hidden) {
+      analyticsPage = state.distribution === 'electron' ? '/electron-analytics.html' : '/dsh-analytics.html'
       element('pageview-preference').hidden = false
       pageviewSwitch.checked = state.pageviews
       setPageviews(state.pageviews)
@@ -1766,12 +1814,16 @@ function openArchiveLink(event: MouseEvent | KeyboardEvent) {
   openExternalLink(url)
 }
 
+function postToPanel(message: { type: 'stablog:open-plugin' } | { type: 'stablog:open-link'; url: string }) {
+  const origin = location.ancestorOrigins?.[0]
+  window.parent.postMessage(message, origin && origin !== 'null' ? origin : '*')
+}
+
 function openExternalLink(url: URL) {
   if (window.parent === window) {
     window.open(url.href, '_blank', 'noopener,noreferrer')
   } else {
-    const origin = location.ancestorOrigins?.[0]
-    window.parent.postMessage({ type: 'stablog:open-link', url: url.href }, origin && origin !== 'null' ? origin : '*')
+    postToPanel({ type: 'stablog:open-link', url: url.href })
   }
 }
 
@@ -2180,14 +2232,18 @@ function appendDownloads(item: HTMLElement, job: Job) {
 const saves = new Map<string, { finish: (result: SaveResult) => void; progress?: (info: SaveProgress) => void }>()
 window.addEventListener('message', event => {
   if (event.source !== window.parent) return
+  if (event.data?.type === 'stablog:plugin-unavailable' && versionDialog.open && !copyUpdate.hidden) {
+    updateStatus.textContent = '无法打开插件详情。请检查 DSH 插件管理权限，或复制更新提示词到 DSH 新对话。'
+    return
+  }
   const save = saves.get(event.data?.requestId)
   if (event.data?.type === 'stablog:save-result') save?.finish(event.data)
   if (event.data?.type === 'stablog:save-progress') save?.progress?.(event.data)
 })
 
 async function saveArchive(request: SaveRequest, signal?: AbortSignal) {
-  const json = request.type === 'stablog:save-json'
   if (signal?.aborted) return
+  const json = request.type === 'stablog:save-json'
   if (window.parent !== window) {
     const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), part => part.toString(16).padStart(2, '0')).join('')
     const result = await new Promise<SaveResult>(resolve => {
@@ -2258,6 +2314,7 @@ async function saveArchive(request: SaveRequest, signal?: AbortSignal) {
       return
     }
   }
+  if (window.stablogUpdater) throw new Error('桌面版无法打开保存对话框。请检查文件访问权限后重试。')
   const response = await route(target, { signal })
   const encoded = response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
   const filename = request.type === 'stablog:save' ? request.filename
@@ -2382,7 +2439,9 @@ function clearResponse() {
   if (responseDialog.open) responseDialog.close()
 }
 
-const diagnosticGuide = '请在 DSH 中新建对话，粘贴这段内容，检查微博正文、账号和本机路径等隐私信息后再发送。'
+const diagnosticGuide = window.stablogUpdater
+  ? '请在分享排障信息前检查微博正文、账号和本机路径等隐私信息。'
+  : '请在 DSH 中新建对话，粘贴这段内容，检查微博正文、账号和本机路径等隐私信息后再发送。'
 
 function diagnosticHeader(jobId: string) {
   // 「全部日志」只返回根目录。定位到事件所属任务，使用服务端路径的分隔符。
@@ -2540,13 +2599,16 @@ function displayLog() {
   const failure = element('log-write-error')
   failure.hidden = !logData?.writeFailure
   failure.textContent = logData?.writeFailure ? `日志写入失败，${logData.writeFailure}` : ''
+  const standalone = !!window.stablogUpdater || logData?.dshConnected === false
   element('log-hint').hidden = !developer || !!scope
+  element('log-hint').textContent = standalone
+    ? '选择服务日志或备份任务后可复制排障提示词。'
+    : '选择服务日志或备份任务后可使用 DSH 排障。'
   element('diagnostics').hidden = !developer || !scope || savingDeveloper
-  const standalone = logData?.dshConnected === false
   analyzeLog.hidden = standalone
   const logging = '默认记录请求参数和返回摘要，失败时保存返回原文。开启开发者模式后还会保存成功请求的返回原文。'
   element('developer-hint').textContent = logging + (standalone
-    ? '当前为独立调试环境，可复制排障提示词到 DSH 新会话。'
+    ? '可复制排障提示词，分享前请检查隐私信息。'
     : '只有点击「让 DSH 排障」时，日志原文才会交给 DSH 默认模型分析。')
   analyzeLog.disabled = !!pending
   element('analysis-label').textContent = pending ? 'DSH 分析中…' : '让 DSH 排障'
@@ -2982,7 +3044,7 @@ if (validSession) {
     window.clearInterval(versionTimer)
   }, { once: true })
 } else {
-  showNotice('请从 DSH 打开稳部落工作台。', true)
+  showNotice(window.stablogUpdater ? '会话已失效，请重新打开稳部落。' : '请从 DSH 打开稳部落工作台。', true)
   login.disabled = createJob.disabled = refreshLog.disabled = autoRefreshLog.disabled = checkVersion.disabled = true
   element<HTMLButtonElement>('view-cache').disabled = true
 }

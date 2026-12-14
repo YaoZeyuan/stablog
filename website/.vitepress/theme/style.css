@@ -108,31 +108,9 @@ body {
 }
 .cover h1 em { font-style: normal; color: var(--forest); white-space: nowrap; }
 .intro { max-width: 31em; color: var(--quiet); }
-.cover-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; margin-top: 28px; }
-.cover-actions a { display: inline-flex; align-items: center; gap: 18px; font-size: 15px; font-weight: 650; }
-.install-link {
-  border: 1px solid var(--forest);
-  border-radius: 5px;
-  background-color: var(--forest);
-  color: white;
-  padding: 10px 19px;
-}
-.install-link:hover { border-color: #153c2a; background-color: #153c2a; }
-.preview-link { color: var(--forest); border-bottom: 1px solid #93aa98; padding-block: 5px; }
+.preview-link { margin-left: 6px; color: var(--forest); border-bottom: 1px solid #93aa98; padding-block: 5px; }
 .preview-link:hover { border-color: var(--forest); }
-.cover-actions a span { font-family: Arial, sans-serif; font-size: 18px; }
-.platforms {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  color: var(--quiet);
-  font-size: 12px;
-  margin-top: 22px;
-}
-.platforms svg { width: 18px; margin-right: 1px; }
-.platforms a { padding-inline-start: 10px; border-inline-start: 1px solid #a5b2aa; color: var(--forest); text-decoration: underline; text-underline-offset: 3px; }
-.platforms i, .shot-bar i { font-style: normal; }
+.shot-bar i { font-style: normal; }
 .cover-art { border-radius: 3px; overflow: hidden; background: #a3a68b; }
 .cover-art img { display: block; width: 100%; height: auto; aspect-ratio: 1.49; object-fit: cover; }
 
@@ -182,6 +160,14 @@ body {
 .guide-grid strong { display: flex; align-items: center; gap: 12px; margin-bottom: 5px; font-size: 20px; font-weight: 700; color: var(--forest); }
 .guide-grid strong span { font-family: var(--vp-font-family-base); font-size: 15px; }
 
+/* 平板横向菜单多了下载入口，给右上角的 GitHub 链接留出位置。 */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .VPNavBar .VPNavBarSearch { padding-left: 8px; }
+  .VPNavBarSearch .DocSearch-Button :is(.DocSearch-Button-Keys, .DocSearch-Button-Placeholder) { display: none; }
+  .VPNavBarMenu .VPNavBarMenuLink { padding-inline: 6px; }
+  .archive-home .VPNavBar .wrapper { padding-right: 88px; padding-left: 16px; }
+  .archive-home .fork-corner { transform: scale(.75); transform-origin: top right; }
+}
 @media (max-width: 900px) {
   .catalog .spread { width: calc(100% - 64px); }
   .cover { gap: 26px; grid-template-columns: 1fr 1fr; }
@@ -200,8 +186,6 @@ body {
   .cover { grid-template-columns: 1fr; gap: 29px; padding-block: 38px 30px; }
   .cover h1 { font-size: clamp(34px, 8.5vw, 52px); margin-bottom: 15px; }
   .plugin-label { margin-bottom: 14px; }
-  .cover-actions { margin-top: 20px; }
-  .platforms { margin-top: 14px; }
   .cover-art img { aspect-ratio: 1.7; }
   .workbench-section, .guide-section { padding-block: 32px; }
   .section-title { margin-bottom: 18px; }

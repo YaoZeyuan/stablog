@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
-import { githubDownloadUrl } from './github-release.mjs'
+import { githubDownloadUrl, pluginDownloadUrl } from './github-release.mjs'
 
 export const registry = 'https://registry.npmjs.org/'
 export const versionFile = 'website/public/version.json'
@@ -45,7 +45,7 @@ function changesFor(text, version) {
 // 发布之前把草稿归入确定的版本。独立同步只读正式归档的标题，避免复用上次说明。
 export function prepareChangelog(text, version) {
   if (changesFor(text, version)) return text
-  const next = text.replace(/^(#{1,2})[ \t]+Unreleased[ \t]*$/m, '$1 ' + version)
+  const next = text.replace(/^(#{1,2})[ \t]+(?:Unreleased|尚未发布)[ \t]*$/m, '$1 ' + version)
   if (!changesFor(next, version)) {
     throw new Error('请在 ' + changelogFile + ' 中添加 ## ' + version + ' 或 ## Unreleased，并用列表填写本版更新说明')
   }
@@ -70,6 +70,7 @@ export function versionManifest({ versions, time }, text = readFileSync(changelo
     publishedAt: new Date(stamp).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
     changes,
     homepageUrl: 'https://stablog.yaozeyuan.online/',
+    downloads: { 'win-x64': null, 'mac-arm64': null, 'mac-x64': null, dsh: null },
   }
 }
 
@@ -78,8 +79,18 @@ function existing(file) {
 }
 
 export function syncVersion(manifest, file = siteFile) {
-  const next = JSON.stringify(manifest, null, 2) + '\n'
-  if (existing(file) === next) return false
+  const before = existing(file)
+  const previous = before.trim() ? JSON.parse(before) : {}
+  // 桌面安装包由维护者手工填写，只在同步同一版本时保留。
+  const downloads = { ...manifest.downloads }
+  if (previous.version === manifest.version) {
+    for (const target of ['win-x64', 'mac-arm64', 'mac-x64']) {
+      const url = previous.downloads?.[target]
+      if (typeof url === 'string' && url.trim()) downloads[target] = url
+    }
+  }
+  const next = JSON.stringify({ ...manifest, downloads }, null, 2) + '\n'
+  if (before === next) return false
   writeFileSync(file, next)
   return true
 }
@@ -87,8 +98,11 @@ export function syncVersion(manifest, file = siteFile) {
 export async function syncPublishedVersion(published, { beforeWrite, file = siteFile, text, lookup = githubDownloadUrl } = {}) {
   const previous = existing(file)
   const manifest = versionManifest(published, text)
-  const downloadUrl = await lookup(manifest.version, published.versions[manifest.version].dist?.integrity)
-  if (downloadUrl) manifest.downloadUrl = downloadUrl
+  const prior = previous.trim() ? JSON.parse(previous) : {}
+  const plugin = prior.version === manifest.version && pluginDownloadUrl(manifest.version, prior.downloads?.dsh)
+  manifest.downloads.dsh = plugin && new URL(plugin).hostname !== 'github.com'
+    ? plugin
+    : await lookup(manifest.version, published.versions[manifest.version].dist?.integrity) ?? null
   beforeWrite?.()
   if (previous !== existing(file)) throw new Error('同步期间文档站版本清单已被修改，未覆盖本地改动')
   return syncVersion(manifest, file)

@@ -88,8 +88,28 @@ type DevOptions = {
   ready(): { loadMs: number; initMs: number; durationMs: number }
 }
 
+// 部分 Windows 主机的动态端口范围包含 6665～6669 等浏览器保留端口。
+// 即使 listen 成功，Chromium 与 fetch 也会拒绝连接。见 https://fetch.spec.whatwg.org/#port-blocking
+const reservedPorts = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000,
+  6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
+
+export async function listenForWorkbench(server: ReturnType<typeof createServer>) {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
+    })
+    const address = server.address()
+    if (address && typeof address !== 'string' && address.port >= 1024 && !reservedPorts.has(address.port)) {
+      return address.port
+    }
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+  throw new Error('无法分配可供浏览器访问的本机端口')
+}
+
 export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth,
-  requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS, dev?: DevOptions) {
+  requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS, dev?: DevOptions, distribution: 'dsh' | 'electron' = 'dsh') {
   if (!isAbsolute(dataDir) || !/^[a-f0-9]{64}$/.test(session)) throw new Error('启动参数无效')
   process.env.STABLOG_DSH_DATA_DIR = dataDir
   await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -97,12 +117,14 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   const knex = require('../library/knex.js').default as typeof import('../library/knex.js').default
   const diagnostics = createDiagnostics(dataDir)
   const { version } = diagnostics.environment
-  const updates = createVersionCheck(dataDir, version)
+  // DSH Desktop 也使用 Electron。按启动入口区分，桌面安装包由主进程检查更新。
+  const desktop = distribution === 'electron'
+  const updates = desktop ? undefined : createVersionCheck(dataDir, version)
   // 工作台重启会更换端口。只在这个数据目录中保存用户的选择，不保存浏览记录。
   const pageviewFile = join(dataDir, 'pageviews.txt')
   let pageviews = dev ? undefined : await readFile(pageviewFile, 'utf8').catch(() => '') === 'enabled'
-  const frameSources = dev ? "'self'" : "'self' https://stablog.yaozeyuan.online/dsh-analytics.html"
-  diagnostics.record('service', { event: 'service_started', ...diagnostics.environment })
+  const frameSources = dev ? "'self'" : `'self' https://stablog.yaozeyuan.online/${distribution}-analytics.html`
+  diagnostics.record('service', { event: 'service_started', distribution, ...diagnostics.environment })
   const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
   try {
     const config = require('../config/path.js').default
@@ -154,7 +176,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         const servePreview = () => preview.serve(path, request, response)
         if (await (path.startsWith('/archive-images/') ? cache.use(servePreview) : servePreview())) return
         if (!hasSession(request, session) || request.headers['sec-fetch-site'] === 'cross-site') {
-          throw new HttpError(403, '请通过 DSH 打开稳部落')
+          throw new HttpError(403, desktop ? '请重新打开稳部落' : '请通过 DSH 打开稳部落')
         }
         if (method === 'GET' && path === '/api/state') {
           const params = url.searchParams
@@ -162,9 +184,9 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             ? await jobs.page(integer(params.get('jobPage'), 1, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
               params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
             : { jobs: await jobs.list() }
-          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, pageviews, ...cache.usage })
+          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, distribution, pageviews, ...cache.usage })
         }
-        if (!dev && method === 'POST' && path === '/api/pageviews') {
+        if (pageviews !== undefined && method === 'POST' && path === '/api/pageviews') {
           const body = await readJson(request, 128)
           if (url.search || typeof body?.enabled !== 'boolean' || Object.keys(body).length !== 1) {
             throw new HttpError(400, '请指定是否参与页面访问统计')
@@ -193,6 +215,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           return json(response, { available: await hasPdfBrowser() })
         }
         if (method === 'GET' && path === '/api/version') {
+          if (!updates) return json(response, { current: version, distribution, homepageUrl: 'https://stablog.yaozeyuan.online/desktop.html' })
           try {
             return json(response, await updates.check(url.searchParams.get('refresh') === '1'))
           } catch (error) {
@@ -200,7 +223,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             return json(response, { error: '暂时无法获取版本信息，请稍后重试。' }, 502)
           }
         }
-        if (method === 'POST' && path === '/api/version/dismiss') {
+        if (updates && method === 'POST' && path === '/api/version/dismiss') {
           const body = await readJson(request, 256)
           if (!await updates.dismiss(body?.version)) throw new HttpError(400, '更新提示已失效')
           return json(response, { dismissed: true })
@@ -264,7 +287,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         if (method === 'GET' && path === '/api/log') {
           const id = url.searchParams.get('jobId') || undefined
           if (id && !/^(?:service|[a-f0-9-]{36})$/.test(id)) throw new HttpError(400, '无效的任务编号')
-          return json(response, { ...await diagnostics.logs(id), dshConnected: Boolean(process.send && process.connected) })
+          return json(response, { ...await diagnostics.logs(id), dshConnected: !desktop && Boolean(process.send && process.connected) })
         }
         const raw = /^\/api\/diagnostics\/(service|[a-f0-9-]{36})\/responses\/([^/]+)$/.exec(path)
         if (method === 'GET' && raw && responseFilename.test(raw[2])) {
@@ -291,6 +314,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         const diagnosis = /^\/api\/diagnostics\/(service|[a-f0-9-]{36})\/(report|analyze)$/.exec(path)
         if (method === 'POST' && diagnosis) {
+          if (desktop && diagnosis[2] === 'analyze') throw new HttpError(403, '桌面版请复制排障信息')
           if (!diagnostics.enabled) throw new HttpError(403, '请先开启开发者模式')
           return await cache.use(async () => {
             const id = diagnosis[1]
@@ -350,14 +374,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
           known ? Number(error.status) : missing ? 404 : 500)
       }
     })
-    let port = 0
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
-    })
-    const address = server.address()
-    if (!address || typeof address === 'string') throw new Error('无法启动稳部落监听端口')
-    port = address.port
+    const port = await listenForWorkbench(server)
     if (dev) diagnostics.record('service', { event: 'dev_ready', ...dev.ready() })
     cache.refresh()
     let closing: Promise<void>
@@ -384,7 +401,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
 
 if (process.send && process.env.STABLOG_WORKBENCH_SESSION) {
   let stopping = false
-  const workbench = startWorkbench(process.env.STABLOG_DSH_DATA_DIR, process.env.STABLOG_WORKBENCH_SESSION)
+  const workbench = startWorkbench(process.env.STABLOG_DSH_DATA_DIR, process.env.STABLOG_WORKBENCH_SESSION,
+    undefined, undefined, undefined, process.env.STABLOG_DISTRIBUTION === 'electron' ? 'electron' : 'dsh')
   const shutdown = async () => {
     if (stopping) return
     stopping = true

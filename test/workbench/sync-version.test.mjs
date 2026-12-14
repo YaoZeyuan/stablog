@@ -20,7 +20,7 @@ function tempFile(t) {
 
 test('从完整 npm 元数据选择最高 SemVer，预发布版参与比较，不按标签或发布时间挑选', async t => {
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url.href, 'https://registry.npmjs.org/stablog-4-weibo')
+    assert.equal(url.href, 'https://registry.npmjs.org/dsh-plugin-stablog')
     assert.equal(options.headers.Accept, 'application/json')
     return Response.json({
       'dist-tags': { latest: '4.9.0', beta: '4.10.0-beta.11' },
@@ -31,12 +31,13 @@ test('从完整 npm 元数据选择最高 SemVer，预发布版参与比较，�
       time: { '4.9.0': '2026-12-13T00:00:00Z', '4.10.0-rc.10': stamp },
     })
   })
-  const data = await readRegistry('stablog-4-weibo')
+  const data = await readRegistry('dsh-plugin-stablog')
   const log = '# Unreleased\n- 后续工作\n# 4.10.0-rc.10\n\n- 增加更新提示\n1.  允许关闭  \n# 4.10.0-rc.2\n- 旧说明'
   assert.deepEqual(versionManifest(data, log), {
     schemaVersion: 1, version: '4.10.0-rc.10', publishedAt: '2026-12-12',
     changes: ['增加更新提示', '允许关闭'],
     homepageUrl: 'https://stablog.yaozeyuan.online/',
+    downloads: { 'win-x64': null, 'mac-arm64': null, 'mac-x64': null, dsh: null },
   })
 })
 
@@ -55,6 +56,45 @@ test('同一基础版本优先正式版，允许同版本重新同步变更文�
 test('清单按北京时间记录发布日期，跨年时也只输出 YYYY-MM-DD', () => {
   const data = { ...oneVersion, time: { '4.0.0': '2026-12-31T16:00:00.000Z' } }
   assert.equal(versionManifest(data, change).publishedAt, '2027-01-01')
+})
+
+test('同一版本保留三个桌面下载链接，更新版本时清空过期链接', async t => {
+  const file = tempFile(t)
+  const downloads = {
+    'win-x64': 'https://example.com/windows.exe',
+    'mac-arm64': 'https://example.com/apple.dmg',
+    'mac-x64': 'https://example.com/intel.dmg',
+    dsh: null,
+  }
+  writeFileSync(file, JSON.stringify({ version: '4.0.0', downloads }))
+  const options = { file, text: change, lookup: async () => undefined }
+  assert.equal(await syncPublishedVersion(oneVersion, options), true)
+  assert.deepEqual(JSON.parse(readFileSync(file)), { ...versionManifest(oneVersion, change), downloads })
+  assert.equal(await syncPublishedVersion(oneVersion, options), false)
+  const newer = { versions: { '4.0.1': metadata }, time: { '4.0.1': stamp } }
+  options.text = '# 4.0.1\n- 新版本'
+  assert.equal(await syncPublishedVersion(newer, options), true)
+  assert.deepEqual(JSON.parse(readFileSync(file)), versionManifest(newer, options.text))
+})
+
+test('官网另填的同版本插件下载地址不会被 GitHub 覆盖', async t => {
+  const file = tempFile(t)
+  const dsh = 'https://pan.example.org/s/abcd?code=123'
+  writeFileSync(file, JSON.stringify({ version: '4.0.0', downloads: { dsh } }))
+  const options = { file, text: change, lookup: async () => assert.fail('已有手填地址') }
+  assert.equal(await syncPublishedVersion(oneVersion, options), true)
+  assert.equal(JSON.parse(readFileSync(file)).downloads.dsh, dsh)
+  assert.equal(await syncPublishedVersion(oneVersion, options), false)
+})
+
+test('旧清单升级时移除 desktop 和顶层 downloadUrl，仅保留新版本允许的字段', async t => {
+  const file = tempFile(t)
+  writeFileSync(file, JSON.stringify({
+    version: '4.0.0', desktop: { 'win-x64': { version: '4.0.0', downloadUrl: 'https://example.com/old.exe' } },
+    downloadUrl: 'https://example.com/old.tgz',
+  }))
+  await syncPublishedVersion(oneVersion, { file, text: change, lookup: async () => undefined })
+  assert.deepEqual(JSON.parse(readFileSync(file)), versionManifest(oneVersion, change))
 })
 
 test('最高版本缺少可信元数据、说明缺失或留空时禁止沿用其他版本', () => {
@@ -83,6 +123,7 @@ test('文档站的二级标题可归档草稿，更新弹窗只收录该版本�
     '## 3.9.0', '- 上一版说明',
   ].join('\r\n')
   const prepared = prepareChangelog(log, '4.0.0')
+  assert.equal(prepareChangelog(log.replace('Unreleased', '尚未发布'), '4.0.0'), prepared)
   assert.equal(prepared, log.replace('## Unreleased', '## 4.0.0'))
   assert.equal(prepareChangelog(prepared, '4.0.0'), prepared)
   assert.deepEqual(versionManifest(oneVersion, prepared).changes, ['支持导出 PDF', '修复抓取失败'])
@@ -100,7 +141,7 @@ test('默认从文档站读取历史版本，根目录只保留更新日志链�
 test('仅核验通过的 GitHub 安装包提供链接，未提供安装包也能同步，后续可以补上', async t => {
   const file = tempFile(t)
   const manifest = versionManifest(oneVersion, change)
-  const downloadUrl = 'https://github.com/YaoZeyuan/stablog/releases/download/v4.0.0/stablog-4-weibo-4.0.0.tgz'
+  const downloadUrl = 'https://github.com/YaoZeyuan/stablog/releases/download/v4.0.0/dsh-plugin-stablog-4.0.0.tgz'
   const options = { file, text: change, lookup: async () => undefined }
   assert.equal(await syncPublishedVersion(oneVersion, options), true)
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), manifest)
@@ -110,7 +151,11 @@ test('仅核验通过的 GitHub 安装包提供链接，未提供安装包也能
     return downloadUrl
   }
   assert.equal(await syncPublishedVersion(oneVersion, options), true)
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...manifest, downloadUrl })
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...manifest, downloads: { ...manifest.downloads, dsh: downloadUrl } })
+  // 即使同版，重新同步时也不能继续提供这次未核验的插件包。
+  options.lookup = async () => undefined
+  assert.equal(await syncPublishedVersion(oneVersion, options), true)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), manifest)
 })
 
 test('未查到对应安装包时不保留上一版链接，缺少校验值也可发布版本信息', async t => {

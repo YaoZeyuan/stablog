@@ -3,11 +3,25 @@ import semver from 'semver'
 
 const repository = 'YaoZeyuan/stablog'
 
+// 官网可另填国内镜像或网盘。GitHub 上的官方附件仍由原有发布流程核对。
+export function pluginDownloadUrl(version, value) {
+  if (value == null || value === '') return null
+  const url = typeof value === 'string' && URL.parse(value)
+  const expected = `https://github.com/${repository}/releases/download/v${version}/dsh-plugin-stablog-${version}.tgz`
+  if (!url || url.protocol !== 'https:' || url.username || url.password ||
+      (url.hostname === 'github.com' && url.href !== expected) ||
+      /\.(?:exe|dmg)$/i.test(url.pathname) ||
+      (/\/dsh-plugin-stablog-[^/]+\.tgz$/.test(url.pathname) && !url.pathname.endsWith(`/dsh-plugin-stablog-${version}.tgz`))) {
+    throw new Error('请核对 version.json 中的 downloads.dsh，填写当前版本的 HTTPS 下载地址')
+  }
+  return url.href
+}
+
 // 只在生成官网清单时访问 GitHub。插件本身无需逐次探测 Release。
 export async function githubDownloadUrl(version, integrity, fetcher = fetch) {
   if (!semver.valid(version) || !integrity?.startsWith('sha512-')) return
   const tag = 'v' + version
-  const filename = 'stablog-4-weibo-' + version + '.tgz'
+  const filename = 'dsh-plugin-stablog-' + version + '.tgz'
   const url = `https://github.com/${repository}/releases/download/${tag}/${filename}`
   try {
     const response = await fetcher(`https://api.github.com/repos/${repository}/releases/tags/${tag}`, {

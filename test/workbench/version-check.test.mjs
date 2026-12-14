@@ -11,7 +11,10 @@ function manifest(version) {
     publishedAt: '2026-12-05',
     changes: ['改善预览', '修复年度日历'],
     homepageUrl: 'https://stablog.yaozeyuan.online/',
-    downloadUrl: `https://github.com/YaoZeyuan/stablog/releases/download/v${version}/stablog-4-weibo-${version}.tgz`,
+    downloads: {
+      'win-x64': null, 'mac-arm64': null, 'mac-x64': null,
+      dsh: `https://github.com/YaoZeyuan/stablog/releases/download/v${version}/dsh-plugin-stablog-${version}.tgz`,
+    },
   }
 }
 
@@ -48,6 +51,31 @@ test('正式版与预发布版按同一个清单的 SemVer 顺序提示更新，
   }
 })
 
+test('DSH 只比较清单版本，只有桌面版下载链接时也能提示更新', async t => {
+  const data = manifest('4.2.1')
+  data.downloads = { 'win-x64': 'https://example.com/6.0.0.exe', 'mac-arm64': null, 'mac-x64': null, dsh: null }
+  const dir = await temporaryDirectory(t)
+  const check = current => createVersionCheck(dir, current, async () => Response.json(data)).check()
+  assert.deepEqual(await check('4.2.1'), { current: '4.2.1' })
+  const result = await check('4.2.0')
+  assert.equal(result.update, '4.2.1')
+  assert.equal(result.downloadUrl, undefined)
+})
+
+test('旧版清单可缺省地址，也能读取已核准格式的旧链接，新版留空不恢复旧链接', async t => {
+  const dir = await temporaryDirectory(t)
+  const { downloads, ...release } = manifest('4.2.1')
+  const check = fields => createVersionCheck(dir, '4.2.0', async () => Response.json({ ...release, ...fields })).check()
+  assert.equal((await check({})).update, '4.2.1')
+  assert.equal((await check({ downloadUrl: downloads.dsh })).downloadUrl, downloads.dsh)
+  assert.equal((await check({ downloadUrl: 'https://example.com/other.tgz' })).downloadUrl, undefined)
+  for (const links of [{ dsh: null }, {}, null, { dsh: 1 }, 'invalid']) {
+    const result = await check({ downloads: links, downloadUrl: downloads.dsh })
+    assert.equal(result.update, '4.2.1')
+    assert.equal(result.downloadUrl, undefined)
+  }
+})
+
 test('只读文档站清单，不发送登录信息，并发和重复自动检查只请求一次', async t => {
   const dir = await temporaryDirectory(t)
   const requests = []
@@ -66,7 +94,7 @@ test('只读文档站清单，不发送登录信息，并发和重复自动检�
     assert.deepEqual(result.changes, release.changes)
     assert.equal(result.publishedAt, release.publishedAt)
     assert.equal(result.homepageUrl, release.homepageUrl)
-    assert.equal(result.downloadUrl, release.downloadUrl)
+    assert.equal(result.downloadUrl, release.downloads.dsh)
   }
   assert.equal(requests.length, 1)
   assert.equal(requests[0].method, 'GET')
@@ -136,25 +164,26 @@ test('清单必须指定稳部落文档站首页', async t => {
   }
 })
 
-test('下载链接缺失或不匹配官方 GitHub Release 时仍提示新版本，只提供官网入口', async t => {
+test('downloads.dsh 缺失或不匹配官方 GitHub Release 时仍提示新版本，不返回下载链接', async t => {
   const dir = await temporaryDirectory(t)
   const release = manifest('4.0.1')
-  for (const downloadUrl of [
+  const url = release.downloads.dsh
+  for (const dsh of [
     undefined, null, '', '   ',
-    'https://stablog.yaozeyuan.online/downloads/stablog-4-weibo-4.0.1.tgz',
-    release.downloadUrl.replace('https:', 'http:'),
-    release.downloadUrl.replace('github.com/', 'github.com.example.org/'),
-    release.downloadUrl.replace('YaoZeyuan', 'other-user'),
-    release.downloadUrl.replace('/stablog/', '/other-repo/'),
-    release.downloadUrl.replace('/v4.0.1/', '/v4.0.2/'),
-    release.downloadUrl.replace('stablog-4-weibo', 'other-package'),
-    release.downloadUrl.replace('4.0.1.tgz', '4.0.2.tgz'),
-    manifest('4.0.2').downloadUrl,
+    'https://stablog.yaozeyuan.online/downloads/dsh-plugin-stablog-4.0.1.tgz',
+    url.replace('https:', 'http:'),
+    url.replace('github.com/', 'github.com.example.org/'),
+    url.replace('YaoZeyuan', 'other-user'),
+    url.replace('/stablog/', '/other-repo/'),
+    url.replace('/v4.0.1/', '/v4.0.2/'),
+    url.replace('dsh-plugin-stablog', 'other-package'),
+    url.replace('4.0.1.tgz', '4.0.2.tgz'),
+    manifest('4.0.2').downloads.dsh,
   ]) {
-    const service = createVersionCheck(dir, '4.0.0', async () => Response.json({ ...release, downloadUrl }))
+    const service = createVersionCheck(dir, '4.0.0', async () => Response.json({ ...release, downloads: { dsh } }))
     const result = await service.check()
     assert.equal(result.update, release.version)
     assert.equal(result.homepageUrl, release.homepageUrl)
-    assert.equal(result.downloadUrl, undefined, String(downloadUrl))
+    assert.equal(result.downloadUrl, undefined, String(dsh))
   }
 })

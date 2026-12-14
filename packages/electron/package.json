@@ -1,0 +1,13 @@
+{
+  "name": "stablog",
+  "productName": "稳部落",
+  "private": true,
+  "description": "稳部落 · 微博备份工作台",
+  "author": "姚泽源",
+  "license": "MIT",
+  "main": "main.cjs",
+  "devDependencies": {
+    "electron": "43.3.0",
+    "electron-builder": "26.18.0"
+  }
+}
