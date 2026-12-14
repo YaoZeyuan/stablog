@@ -1,43 +1,40 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readFileSync, watch, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const dataDir = join(root, 'tmp', 'workbench-dev')
 
-function watchWeb() {
-  const input = join(root, 'src', 'workbench', 'web')
-  const output = join(root, 'dist', 'workbench', 'web')
-  return watch(input, { persistent: false }, (_, name) => {
-    if (!['index.html', 'style.css', 'app.ts', 'log-events.ts', 'image-viewer.ts'].includes(name)) return
-    try {
-      const source = readFileSync(join(input, name), 'utf8')
-      if (name.endsWith('.ts')) {
-        const code = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })
-        writeFileSync(join(output, name.replace(/\.ts$/, '.js')), code)
-      } else {
-        writeFileSync(join(output, name), source)
-      }
-    } catch (error) {
-      console.error(`无法更新 ${name}`, error.message)
-    }
-  })
+// 只转译服务端白名单内的浏览器脚本。每次刷新都读取新源码，不写发布目录。
+async function readScript(file) {
+  const sourcefile = file.replace(/\.js$/, '.ts')
+  const source = await readFile(new URL('../src/workbench/web/' + sourcefile, import.meta.url), 'utf8')
+  const { transform } = await import('esbuild')
+  const { code } = await transform(source, { sourcefile, loader: 'ts', target: 'es2022', format: 'esm' })
+  return code
 }
 
 async function serve() {
-  await import('./build.cjs')
+  const startedAt = performance.now()
   process.env.STABLOG_DSH_DATA_DIR = dataDir
-  const { startWorkbench } = await import('../dist/workbench/server.js')
+  console.log('正在加载工作台 TS/TSX 源码…')
+  await import('tsx')
+  const { startWorkbench } = await import('../src/workbench/server.ts')
+  const loadMs = Math.round(performance.now() - startedAt)
+  console.log(`源码加载 ${loadMs} ms，正在初始化工作台…`)
   const session = randomBytes(32).toString('hex')
-  const service = await startWorkbench(dataDir, session)
-  const watcher = watchWeb()
-  const stop = () => {
-    watcher.close()
-    void service.close()
-  }
+  const service = await startWorkbench(dataDir, session, undefined, undefined, {
+    readScript,
+    ready() {
+      const durationMs = Math.round(performance.now() - startedAt)
+      const initMs = durationMs - loadMs
+      console.log(`工作台初始化 ${initMs} ms，启动总耗时 ${durationMs} ms`)
+      return { loadMs, initMs, durationMs }
+    },
+  })
+  const stop = () => { void service.close() }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   if (process.argv[2] === '--child') process.stdin.once('end', stop).resume()

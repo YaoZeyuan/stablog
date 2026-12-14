@@ -15,6 +15,7 @@ export type TypeWeiboArticleRecord = {
   object_id?: string
   title: string
   content: string
+  clientOnly?: boolean
   cover_img?: {
     image?: { url: string }
     full_image?: { url: string }
@@ -56,6 +57,7 @@ export type TypeMblog = {
   pics?: Array<{ pid: string; url: string; large: { url: string } }>
   page_info?: {
     type?: string | number
+    page_title?: string
     page_pic?: { url: string }
     page_url?: string
     page_id?: string

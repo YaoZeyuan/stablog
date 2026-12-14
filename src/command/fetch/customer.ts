@@ -120,7 +120,17 @@ export default class FetchCustomer {
             if (pendingArticleId(part, post) !== id) continue
             if (result.state === 'available') part.article = result.article
             else if (result.state === 'deleted') part.articleDeleted = true
-            else part.articleUnavailable = true
+            else {
+              part.articleUnavailable = true
+              if (result.state === 'client_only') {
+                // 仅保存文章卡片标题与已核对的提示语，不把响应里的设备、账号等查询参数写入档案。
+                const title = part.page_info?.page_title
+                part.article = {
+                  object_id: id, title: typeof title === 'string' && title.trim() ? title.trim() : '微博文章',
+                  content: result.message, clientOnly: true,
+                }
+              }
+            }
           }
           if (result.state === 'available') return
           options.onEvent?.({

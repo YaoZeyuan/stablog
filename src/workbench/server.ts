@@ -82,8 +82,13 @@ function dataLease(dataDir: string) {
   }
 }
 
+type DevOptions = {
+  readScript(file: string): Promise<string>
+  ready(): { loadMs: number; initMs: number; durationMs: number }
+}
+
 export async function startWorkbench(dataDir: string, session: string, authFactory = createWeiboAuth,
-  requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS) {
+  requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS, dev?: DevOptions) {
   if (!isAbsolute(dataDir) || !/^[a-f0-9]{64}$/.test(session)) throw new Error('启动参数无效')
   process.env.STABLOG_DSH_DATA_DIR = dataDir
   await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -131,6 +136,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         const method = request.method
         if (method === 'GET' && assetTypes.has(path)) {
           const [file, type] = assetTypes.get(path)
+          const asset = dev && file.endsWith('.js') ? await dev.readScript(file) : await readFile(new URL(file, web))
           response.writeHead(200, {
             'Content-Type': type,
             'Cache-Control': 'no-store',
@@ -138,7 +144,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             'Referrer-Policy': 'no-referrer',
             'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'",
           })
-          return response.end(await readFile(new URL(file, web)))
+          return response.end(asset)
         }
         const servePreview = () => preview.serve(path, request, response)
         if (await (path.startsWith('/archive-images/') ? cache.use(servePreview) : servePreview())) return
@@ -338,6 +344,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('无法启动稳部落监听端口')
     port = address.port
+    if (dev) diagnostics.record('service', { event: 'dev_ready', ...dev.ready() })
     cache.refresh()
     let closing: Promise<void>
     return {

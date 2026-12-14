@@ -216,6 +216,16 @@ export const longTextResponse = z.object({
   }).or(z.strictObject({}).transform(() => null)),
 })
 
+// 仅长文接口用 HTTP 400 表示这条微博的全文不可见。其他 400 仍是请求失败。
+const deniedLongText = z.strictObject({
+  ok: z.literal([0, '0']),
+  message: z.string().trim().regex(/^暂无查看权限[。!！]?$/),
+})
+
+export function longTextDenied(status: number, body: unknown) {
+  return status === 400 && deniedLongText.safeParse(body).success
+}
+
 // 只有明确的删除和权限提示才跳过正文校验。其他异常继续报告具体缺失字段。
 const deletedArticle = z.object({
   code: z.literal([100010, '100010']),
@@ -225,6 +235,11 @@ const deletedArticle = z.object({
 
 const timeLimitedArticle = z.strictObject({ article_version: z.int().positive() })
 const hiddenArticle = z.object({ visible_detail: z.object({ isVisible: z.literal(false) }) })
+const clientOnlyArticle = z.object({
+  code: z.literal([500011, '500011']),
+  msg: z.string().trim().regex(/^该内容请至客户端查看[。!！]?$/),
+  data: hiddenArticle,
+})
 const restrictedArticle = z.union([
   z.object({
     code: z.literal([110133, '110133']),
@@ -280,6 +295,10 @@ function articlePayload(schema: z.ZodType<TypeWeiboArticleRecord>, legacy = fals
   return {
     parse(body: unknown) {
       if (deletedArticle.safeParse(body).success) return { state: 'deleted' as const }
+      const clientOnly = !legacy && clientOnlyArticle.safeParse(body)
+      if (clientOnly && clientOnly.success) {
+        return { state: 'client_only' as const, code: clientOnly.data.code, message: clientOnly.data.msg }
+      }
       const restricted = restrictedArticle.safeParse(body)
       if (restricted.success) {
         return { state: 'unavailable' as const, code: restricted.data.code, message: restricted.data.msg }

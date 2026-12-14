@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
-import { archiveRow } from '../../dist/command/fetch/customer.js'
+import fetchModule, { archiveRow } from '../../dist/command/fetch/customer.js'
 import databaseModule from '../../dist/library/knex.js'
 import { createJobs } from '../../dist/workbench/jobs.js'
 import { dailyReport, rangeReport } from '../../dist/workbench/range-scan.js'
@@ -20,7 +20,7 @@ const query = (start, end = start, uid = '123') => ({
 const post = (id, day, seconds = 0) => ({ id, user: { id: '123' }, created_timestamp_at: midnight(day) + seconds })
 const list = (posts = [], total = posts.length) => ({ posts, total })
 
-async function fixture(t) {
+async function fixture(t, detailFetcher) {
   const dir = await mkdtemp(join(tmpdir(), 'stablog-range-cache-'))
   const auth = () => ({ state: 'authenticated', uid: f.login })
   const f = {
@@ -49,8 +49,9 @@ async function fixture(t) {
             f.calls.push({ uid, ...page })
             return f.page(page, options)
           },
-          async fetchDetail(uid, record) {
+          async fetchDetail(uid, record, options) {
             f.details.push(record.id)
+            if (detailFetcher) return detailFetcher.fetchDetail(uid, record, options)
             return archiveRow(uid, f.complete(record))
           },
         }),
@@ -574,6 +575,50 @@ test('不可见文章退出待补队列，沿用历史不重试，换账号重�
   assert.equal(next.pendingErrors, 0)
   const row = await f.db('total_mblog').where({ id: '1' }).first()
   assert.equal(JSON.parse(row.raw_json).retweeted_status.article.content, '全文')
+})
+
+test('仅客户端可见的提示不作全文缓存，重查列表恢复权限后能替换为文章正文', async t => {
+  const articleId = '2309404080000000000001'
+  const requests = []
+  let visible = false
+  const f = await fixture(t, new fetchModule.default(async url => {
+    requests.push(url.searchParams.get('id'))
+    if (url.pathname === '/ajax/statuses/longtext') {
+      return Response.json({ ok: 0, message: '暂无查看权限' }, { status: 400 })
+    }
+    if (visible) return Response.json({ code: 100000, data: { title: '文章标题', content: '文章全文' } })
+    return Response.json({ code: 500011, msg: '该内容请至客户端查看', data: { visible_detail: { isVisible: false } } })
+  }))
+  const original = () => ({ ...post('1', '2021-07-08'), text: '可见摘要', isLongText: true, bid: 'ABC',
+    page_info: { type: 'article', object_id: '1022:' + articleId, page_title: '文章标题' } })
+  f.page = ({ startAt }) => list([startAt === midnight('2021-07-08') ? original()
+    : { ...post('2', '2021-07-09'), text: '转发', retweeted_status: original() }])
+  const saved = async id => JSON.parse((await f.db('total_mblog').where({ id }).first('raw_json')).raw_json)
+  const first = await f.run(task('2021-07-08'))
+  const done = { total: 1, completed: 1, failed: 0 }
+  assert.partialDeepStrictEqual(first.targets[0], { longText: done, article: done })
+  assert.equal(first.pendingErrors, 0)
+  assert.deepEqual(await f.db('pending_detail'), [])
+  assert.partialDeepStrictEqual(await saved('1'), { longTextLoaded: false, longTextUnavailable: true, text: '可见摘要',
+    articleUnavailable: true, article: { clientOnly: true, content: '该内容请至客户端查看' } })
+
+  await f.open()
+  const reused = await f.run(task('2021-07-08'))
+  assert.equal(reused.targets[0].reusedRanges, 1)
+  assert.deepEqual(requests, ['ABC', articleId])
+  await f.run(task('2021-07-09'))
+  assert.deepEqual(requests, ['ABC', articleId, 'ABC', articleId])
+  assert.equal((await saved('2')).retweeted_status.article.clientOnly, true)
+
+  f.login = '999'
+  visible = true
+  const next = await f.run(task('2021-07-09'))
+  assert.equal(next.pendingErrors, 0)
+  assert.equal(requests.filter(id => id === articleId).length, 3)
+  const quoted = (await saved('2')).retweeted_status
+  assert.equal(quoted.articleUnavailable, undefined)
+  assert.deepEqual(quoted.article, { title: '文章标题', content: '文章全文' })
+  assert.deepEqual(await f.db('pending_detail'), [])
 })
 
 test('历史列表已完成但详情未补齐，重启后只请求缺失的全文和文章', async t => {

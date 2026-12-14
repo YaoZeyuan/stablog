@@ -369,6 +369,43 @@ test('无权限和作者限制仅标记文章不可见，同一篇文章只请�
   }
 })
 
+test('仅客户端可见的文章保留卡片标题与提示，转发和原文共用一次请求，HTML 和 Markdown 只展示一次', async () => {
+  const { default: View } = (await import('../../dist/view/weibo.js')).default
+  const { renderMarkdownPost } = await import('../../dist/library/weibo-markdown-export.js')
+  const id = '2309404080000000000001'
+  const msg = '该内容请至客户端查看'
+  for (const quoted of [false, true]) {
+    const code = quoted ? 500011 : '500011'
+    const calls = [], events = []
+    const client = new FetchCustomer(async url => {
+      calls.push(url.searchParams.get('id'))
+      return Response.json({ code, msg, data: { visible_detail: { isVisible: false }, query: { device: '不应入库' } } })
+    }, () => ({ response() {}, failure: assert.fail }))
+    const page_info = { type: 'article', object_id: '1022:' + id, page_title: quoted ? '示例文章标题' : ' ' }
+    const post = { id: '1', user: { id: uid, screen_name: '甲' }, text: '分享正文', created_timestamp_at: 1, page_info }
+    if (quoted) post.retweeted_status = { id: '2', user: { id: '3', screen_name: '乙' }, text: '原博正文', page_info }
+    const row = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+    assert.equal(row.complete, true)
+    assert.doesNotMatch(row.raw_json, /不应入库/)
+    const saved = JSON.parse(row.raw_json)
+    const title = quoted ? '示例文章标题' : '微博文章'
+    for (const part of [saved, saved.retweeted_status].filter(Boolean)) {
+      assert.equal(part.articleUnavailable, true)
+      assert.deepEqual(part.article, { object_id: id, title, content: msg, clientOnly: true })
+    }
+    assert.equal((await client.fetchDetail(uid, saved, options)).complete, true)
+    assert.deepEqual(calls, [id])
+    assert.deepEqual(events, [{ event: 'article_unavailable', uid, postId: '1', detailPostId: '1',
+      resourceId: id, code, message: msg }])
+    for (const output of [View.render([saved]), renderMarkdownPost(saved)]) {
+      assert.match(output, /分享正文/)
+      if (quoted) assert.match(output, /原博正文/)
+      assert.equal(output.split(title).length, 2)
+      assert.equal(output.split(msg).length, 2)
+    }
+  }
+})
+
 test('旧版文章返回成功但正文区只有 120002 权限提示时，保留分享且不记失败', async () => {
   const id = '1001603853762379791477'
   const post = () => ({ id: '1', user: { id: uid }, text: '推荐阅读', page_info: { type: 'article', object_id: '1022:' + id } })
@@ -413,6 +450,10 @@ test('文章权限限制不掩盖登录失效、限流、异常结构和其他�
     { code: 120005, msg: '博主设置仅展示三年内的微博', data: { article_version: 2, content: '意外的正文' } },
     { code: 120006, msg: '博主设置仅展示24以后的微博', data: { article_version: 2 } },
     { code: 120006, msg: '博主设置仅展示2024以后的微博', data: {} },
+    { code: 500011, msg: '服务暂不可用', data: { visible_detail: { isVisible: false } } },
+    { code: 500011, msg: '该内容请至客户端查看', data: { visible_detail: { isVisible: true } } },
+    { code: '500011', msg: '该内容请至客户端查看', data: {} },
+    { code: 500012, msg: '该内容请至客户端查看', data: { visible_detail: { isVisible: false } } },
   ]) {
     const events = []
     const client = new FetchCustomer(async url => Response.json(url.searchParams.has('cid') ?
@@ -683,15 +724,19 @@ test('after an article failure a nested rate limit still interrupts the backup',
   assert.equal(events[0].resourceId, '2309404080000000000001')
 })
 
-test('成功但空的全文响应保留列表摘要，原博和转发都不再补抓或显示展开按钮', async () => {
+test('空全文或明确的 HTTP 400 权限提示保留列表摘要，原博和转发都不再补抓或显示展开按钮', async () => {
   const { default: View } = (await import('../../dist/view/weibo.js')).default
   const { archiveSearchText } = await import('../../dist/library/archive-search-text.js')
-  for (const quoted of [false, true]) {
+  for (const [status, body] of [
+    [200, { ok: 1, data: {} }],
+    [400, { ok: 0, message: '暂无查看权限' }],
+    [400, { ok: '0', message: '暂无查看权限。' }],
+  ]) for (const quoted of [false, true]) {
     const events = []
     let requests = 0
     const client = new FetchCustomer(async () => {
       requests++
-      return Response.json({ ok: 1, data: {} })
+      return Response.json(body, { status })
     })
     const target = { id: '123', bid: 'ABC', user: { id: uid, screen_name: '甲' }, isLongText: true,
       isMarkdown: true, text: '可见的摘要 ...<span class="expand">展开</span>', created_timestamp_at: 1 }
@@ -699,8 +744,9 @@ test('成功但空的全文响应保留列表摘要，原博和转发都不再�
       isLongText: false, retweeted_status: target } : target
     const first = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
     assert.equal(first.complete, true)
-    assert.deepEqual(events.map(event => event.event), ['longtext_unavailable'])
+    assert.deepEqual(events, [{ event: 'longtext_unavailable', uid, postId: post.id, detailPostId: target.id, resourceId: 'ABC' }])
     const saved = JSON.parse(first.raw_json)
+    assert.equal((saved.retweeted_status ?? saved).longTextUnavailable, true)
     assert.equal((saved.retweeted_status ?? saved).longTextLoaded, false)
     assert.equal((await client.fetchDetail(uid, saved, options)).complete, true)
     assert.equal(requests, 1)
@@ -709,6 +755,29 @@ test('成功但空的全文响应保留列表摘要，原博和转发都不再�
     assert.doesNotMatch(html, /展开|全文待补全/)
     assert.equal(archiveSearchText(saved)[quoted ? 'quote' : 'body'], '可见的摘要 ...')
   }
+})
+
+test('仅长文接口的明确 HTTP 400 权限提示可跳过，其余错误保留失败和原始响应', async () => {
+  const denied = { ok: 0, message: '暂无查看权限' }
+  for (const [status, body] of [
+    [200, denied], [403, denied], [500, denied], [400, { ...denied, ok: 1 }],
+    [400, { ...denied, message: '服务不可用' }], [400, { ...denied, data: { login: false } }],
+    [400, '<html>拒绝访问</html>'],
+  ]) {
+    const rawBody = typeof body === 'string' ? body : JSON.stringify(body)
+    const client = new FetchCustomer(async () => new Response(rawBody, { status }))
+    const post = { id: '1', bid: 'ABC', user: { id: uid }, isLongText: true, text: '摘要' }
+    const events = []
+    const result = await client.fetchDetail(uid, post, { ...options, onEvent: event => events.push(event) })
+    assert.equal(result.complete, false)
+    assert.equal(post.longTextUnavailable, undefined)
+    assert.deepEqual(events.map(event => event.event), ['detail_failed'])
+    assert.equal(events[0].error.reason, status === 200 ? 'schema' : 'http')
+    assert.equal(events[0].error.httpStatus, status)
+    assert.equal(events[0].error.rawBody, rawBody)
+  }
+  const client = new FetchCustomer(async () => Response.json(denied, { status: 400 }))
+  await assert.rejects(client.fetchWorkbenchPage(uid, page, options), { reason: 'http', httpStatus: 400 })
 })
 
 test('其他异常全文响应仍可重试', async () => {

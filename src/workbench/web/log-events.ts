@@ -15,6 +15,7 @@ type LogEvent = {
   headers?: Record<string, string>
   query?: Record<string, string | string[]>
   result?: Record<string, unknown>
+  outcome?: 'unavailable'
   responseFile?: string
   uid?: string
   loginUid?: string
@@ -47,6 +48,8 @@ type LogEvent = {
   config?: { configList?: { uid: string }[]; fetchStartDate?: string; fetchEndDate?: string; isSkipFetch?: boolean }
   httpStatus?: number
   durationMs?: number
+  loadMs?: number
+  initMs?: number
   processed?: number
   url?: string
   error?: {
@@ -72,6 +75,7 @@ const labels: Record<string, string> = {
   service_stopped: '服务停止', startup_failed: '启动失败', child_error: '进程错误',
   child_stderr: '进程输出', child_exit: '进程退出',
   service_started: '服务启动', startup_error: '启动失败', recovery_failed: '恢复失败', auth_failed: '登录异常',
+  dev_ready: '开发工作台已就绪',
   developer_mode: '开发者模式', http_error: '服务错误', diagnosis_failed: '排障失败',
   archive_imported: '档案导入完成',
   archive_export_started: '开始导出 JSON', archive_export_ready: '已确定导出范围', archive_export_progress: '读取 JSON 档案',
@@ -100,6 +104,8 @@ function severity(entry: LogEvent, status: number): Level {
   if (name === 'job_stopped') return 'info'
   if (name === 'child_exit') return entry.state === 'stopping' && !entry.code && !entry.signal ? 'info' : 'error'
   if (name === 'child_stderr') return 'warning'
+  // 明确的可见性限制仍保留真实 HTTP 状态码和 ok 字段。
+  if (name === 'response' && entry.outcome === 'unavailable' && !entry.error && !entry.responseWriteError) return 'info'
   const ok = entry.result?.ok
   if (entry.error || entry.responseWriteError || status >= 400 || ok === false || ok === 0 || ok === '0' || /_(failed|error)$/.test(name) ||
     entry.status === 'failed' || /^(error|fatal)$/i.test(entry.level)) return 'error'
@@ -179,6 +185,7 @@ function summarize(entry: LogEvent) {
     if (entry.added !== undefined) metric.push(`新增 ${entry.added} 条`)
   }
   if (name === 'service_started' && entry.version) description.push('稳部落 v' + entry.version)
+  if (name === 'dev_ready') description.push(`源码加载 ${entry.loadMs} ms，工作台初始化 ${entry.initMs} ms`)
   if (name === 'archive_imported') {
     description.push(`${entry.accounts} 个账号`)
     metric.push(`新增 ${entry.imported} 条，跳过 ${entry.skipped} 条`)

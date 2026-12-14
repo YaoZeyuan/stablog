@@ -511,9 +511,13 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
       for (let part = post; part?.user; part = part.retweeted_status) {
         if (part.articleUnavailable !== true) continue
         delete part.articleUnavailable
+        // 客户端限定的提示语只供阅读，重新核对时不能把它当作已取得的全文。
+        if (part.article?.clientOnly) delete part.article
         recheck = true
       }
-      if (recheck) await trx('total_mblog').where({ id: post.id }).update({ raw_json: JSON.stringify(post) })
+      if (recheck) await trx('total_mblog').where({ id: post.id }).update({
+        raw_json: JSON.stringify(post), is_article: Number(!!post.article),
+      })
     }
     const archived = ids.map(id => saved.get(id) ?? unique.get(id))
     await registerDetails(trx, job_id, uid, archived)

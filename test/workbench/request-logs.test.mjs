@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { join } from 'node:path'
 import test from 'node:test'
 import apiModule from '../../dist/api/weibo.js'
+import fetchModule from '../../dist/command/fetch/customer.js'
 import { createDiagnostics } from '../../dist/workbench/diagnostics.js'
 
 const signal = new AbortController().signal
@@ -111,6 +112,41 @@ test('stopping a backup while waiting for the response does not create a failure
   await assert.rejects(api.searchProfile('123', page, controller.signal), /paused/)
   assert.deepEqual((await entries('events.jsonl')).map(row => row.event), ['request'])
   assert.deepEqual(await readdir(folder), ['events.jsonl'])
+})
+
+test('长文无权限和仅客户端可见的文章保留请求结果，不写失败日志，其他 HTTP 400 仍可复盘', async t => {
+  const { diagnostics, id, folder, entries } = await setup(t)
+  const articleId = '2309404080000000000001'
+  const post = { id: '1', bid: 'ABC', user: { id: '123' }, isLongText: true, text: '可见摘要',
+    page_info: { type: 'article', object_id: '1022:' + articleId } }
+  const options = { signal, async beforeRequest() {}, onEvent: event => diagnostics.record(id, event) }
+  const client = new fetchModule.default(async url => {
+    if (url.pathname === '/article/m/aj/detail') {
+      return Response.json({ code: 500011, msg: '该内容请至客户端查看', data: { visible_detail: { isVisible: false } } })
+    }
+    return Response.json({ ok: 0, message: url.searchParams.get('id') === 'ABC' ? '暂无查看权限' : '错误参数' }, { status: 400 })
+  }, diagnostics.traceRequest(id))
+  assert.equal((await client.fetchDetail('123', post, options)).complete, true)
+  const log = await entries('events.jsonl')
+  assert.deepEqual(log.map(row => row.event), [
+    'request', 'response', 'longtext_unavailable', 'request', 'response', 'article_unavailable',
+  ])
+  assert.partialDeepStrictEqual(log[1], { requestId: log[0].requestId, httpStatus: 400, outcome: 'unavailable',
+    result: { ok: 0, message: '暂无查看权限' } })
+  assert.partialDeepStrictEqual(log[4], { requestId: log[3].requestId, httpStatus: 200,
+    result: { code: 500011, message: '该内容请至客户端查看' } })
+  assert.deepEqual(await readdir(folder), ['events.jsonl'])
+
+  const other = { id: '2', bid: 'DEF', user: { id: '123' }, isLongText: true, text: '另一条摘要' }
+  assert.equal((await client.fetchDetail('123', other, options)).complete, false)
+  const failures = await entries('failures.jsonl')
+  assert.equal(failures.length, 1)
+  assert.partialDeepStrictEqual(failures[0], { event: 'request_failed', query: { id: 'DEF' }, httpStatus: 400,
+    error: { reason: 'http' } })
+  assert.deepEqual(JSON.parse(failures[0].rawBody), { ok: 0, message: '错误参数' })
+  assert.partialDeepStrictEqual((await entries('events.jsonl')).at(-1), {
+    event: 'detail_failed', requestId: failures[0].requestId, postId: '2',
+  })
 })
 
 test('HTTP, malformed JSON and transport errors retain one failure per request with accurate bodies', async t => {

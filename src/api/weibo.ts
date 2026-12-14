@@ -1,12 +1,12 @@
 import { ZodError } from 'zod'
 import { fieldEvidence } from './weibo-evidence.js'
 import {
-  articleResponse, legacyArticleResponse, longTextResponse, profileResponse, SEARCH_PROFILE_PAGE_SIZE, searchEnvelope, parseSearchItems, showResponse,
+  articleResponse, legacyArticleResponse, longTextDenied, longTextResponse, profileResponse, SEARCH_PROFILE_PAGE_SIZE, searchEnvelope, parseSearchItems, showResponse,
 } from './weibo-response.js'
 
 export type WeiboRequest = (input: URL, init: RequestInit) => Promise<Response>
 export type WeiboTrace = (url: URL, init: RequestInit) => {
-  response(httpStatus: number, rawBody: string, parsed?: unknown): void
+  response(httpStatus: number, rawBody: string, parsed?: unknown, outcome?: 'unavailable'): void
   failure(error: Error): void
 }
 export type SearchPage = { startAt: number; endAt: number; page: number }
@@ -40,7 +40,7 @@ export default class WeiboApi {
   constructor(private readonly request: WeiboRequest, private readonly trace?: WeiboTrace) {}
 
   private async get<T>(endpoint: string, params: Record<string, number | string>, referer: string,
-    schema: { parse(input: unknown): T }, signal: AbortSignal) {
+    schema: { parse(input: unknown): T }, signal: AbortSignal, unavailable?: (status: number, body: unknown) => boolean) {
     const url = new URL(endpoint, 'https://weibo.com')
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value))
     const path = url.pathname
@@ -72,14 +72,17 @@ export default class WeiboApi {
     }
     signal.throwIfAborted()
     const context = { httpStatus, rawBody, trace }
-    if (!response.ok) {
-      throw apiFailure(path, 'http', context)
-    }
     let body
     try {
       body = JSON.parse(rawBody)
     } catch (cause) {
+      if (!response.ok) throw apiFailure(path, 'http', context)
       throw apiFailure(path, 'invalid_json', { ...context, cause })
+    }
+    if (!response.ok) {
+      if (!unavailable?.(httpStatus, body)) throw apiFailure(path, 'http', context)
+      trace?.response(httpStatus, rawBody, body, 'unavailable')
+      return { value: null, context, body }
     }
     trace?.response(httpStatus, rawBody, body)
     const message = String(body?.msg ?? body?.message ?? '')
@@ -137,8 +140,8 @@ export default class WeiboApi {
     const endpoint = '/ajax/statuses/longtext'
     if (!bid) throw apiFailure(endpoint, 'invalid_input', { field: 'mblogid' })
     const { value } = await this.get(endpoint, { id: bid },
-      `https://weibo.com/u/${uid}`, longTextResponse, signal)
-    return value.data
+      `https://weibo.com/u/${uid}`, longTextResponse, signal, longTextDenied)
+    return value?.data ?? null
   }
 
   async article(id: string, signal: AbortSignal) {

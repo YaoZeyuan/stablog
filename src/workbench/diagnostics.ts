@@ -160,7 +160,7 @@ export function createDiagnostics(dataDir: string) {
       }
       record(id, { event: 'request', ...context })
       return {
-        response(httpStatus, rawBody, parsed) {
+        response(httpStatus, rawBody, parsed, outcome) {
           context.durationMs = Date.now() - started
           context.httpStatus = httpStatus
           context.result = responseSummary(rawBody, parsed)
@@ -171,7 +171,7 @@ export function createDiagnostics(dataDir: string) {
               record(id, { event: 'response_capture_failed', ...context, error })
             }
           }
-          record(id, { event: 'response', ...context })
+          record(id, { event: 'response', ...context, outcome })
         },
         failure(error: Error & { httpStatus?: number }) {
           // 校验出错发生在收到响应之后。让任务和详情异常直接带上同一次请求的完整上下文。

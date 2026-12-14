@@ -33,6 +33,12 @@ function summary(row) {
   return row.children[0].children.map(item => item.textContent).join(' ')
 }
 
+test('开发工作台就绪事件同时显示源码加载、初始化和总耗时', () => {
+  const list = container()
+  renderLogEvents(list, events({ time, event: 'dev_ready', loadMs: 345, initMs: 123, durationMs: 468 }), false)
+  assert.match(summary(list.children[0]), /开发工作台已就绪.*源码加载 345 ms.*工作台初始化 123 ms.*468 ms/)
+})
+
 test('时段已自动拆分时，日志展示补查粒度、原因和段数', () => {
   for (const [unit, title] of [['week', '按周补查'], ['day', '按天补查']]) {
     const list = container()
@@ -58,6 +64,25 @@ test('文章权限提示可在普通日志中查看，不进入异常筛选', ()
   assert.match(summary(list.children[0]), /文章不可见，保留微博正文.*没有这篇文章的查看权限/)
   renderLogEvents(list, log, true)
   assert.equal(list.children[0].textContent, '当前日志中没有异常记录')
+})
+
+test('长文无权限在普通日志展示 HTTP 400，异常筛选仍保留真实错误', () => {
+  const list = container()
+  const denied = { ...response, url: 'https://weibo.com/ajax/statuses/longtext?id=ABC',
+    httpStatus: 400, result: { ok: 0, message: '暂无查看权限' }, outcome: 'unavailable' }
+  const log = events(denied, { time, event: 'longtext_unavailable', postId: '123', resourceId: 'ABC' })
+  renderLogEvents(list, log, false)
+  assert.deepEqual(list.children.map(item => item.dataset.level), ['info', 'info'])
+  assert.match(summary(list.children[0]), /全文不可见，保留列表正文/)
+  assert.match(summary(list.children[1]), /暂无查看权限.*HTTP 400/)
+  renderLogEvents(list, log, true)
+  assert.equal(list.children[0].textContent, '当前日志中没有异常记录')
+
+  renderLogEvents(list, events(denied, { ...denied, outcome: undefined },
+    { ...denied, error: { message: '请求失败' } }, { ...denied, responseWriteError: '响应保存失败' }), true)
+  assert.deepEqual(list.children.map(item => item.dataset.level), ['error', 'error', 'error'])
+  assert.match(summary(list.children[0]), /响应保存失败/)
+  assert.match(summary(list.children[1]), /请求失败/)
 })
 
 test('event list puts the latest record first and keeps all original data available', () => {
