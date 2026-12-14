@@ -96,12 +96,16 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
     cwd: dir, encoding: 'utf8',
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: version,
-      R2_ACCOUNT_ID: 'a'.repeat(32), AWS_ACCESS_KEY_ID: 'fake-id', AWS_SECRET_ACCESS_KEY: 'fake-secret',
+      R2_ACCOUNT_ID: 'a'.repeat(32), AWS_ACCESS_KEY_ID: 'b'.repeat(32), AWS_SECRET_ACCESS_KEY: 'c'.repeat(64),
       GITHUB_STEP_SUMMARY: 'summary.md', FAIL_ON: 'never', ...env,
     },
     // 用函数截获真实的工作流命令，既不调用 AWS，也不继承本机凭据。
     input: `
-      aws() { echo "mock $*"; [[ "$*" != *"$FAIL_ON"* ]]; }
+      aws() {
+        [[ "$AWS_ACCESS_KEY_ID" == "${'b'.repeat(32)}" && "$AWS_SECRET_ACCESS_KEY" == "${'c'.repeat(64)}" ]] || return 1
+        echo "mock $*"
+        [[ "$*" != *"$FAIL_ON"* ]]
+      }
       date() { [[ "$*" == "-u +%s%3N" ]] && echo 1797264000123; }
       ${sync.steps[1].run}
     `,
@@ -114,12 +118,20 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
   writeFileSync(join(dir, 'installers', names[2]), names[2])
   writeFileSync(join(dir, 'installers', 'unrelated.txt'), 'ignore')
   assert.notEqual(execute({ AWS_SECRET_ACCESS_KEY: '' }).status, 0)
+  const wrongField = execute({ AWS_SECRET_ACCESS_KEY: 'fake-secret' })
+  assert.notEqual(wrongField.status, 0)
+  assert.match(wrongField.stdout, /API 令牌值/)
+  assert.doesNotMatch(wrongField.stdout + wrongField.stderr, /fake-secret|mock /)
+  const denied = execute({ FAIL_ON: 'list-objects-v2' })
+  assert.notEqual(denied.status, 0)
+  assert.match(denied.stdout, /只读检查失败/)
+  assert.doesNotMatch(denied.stdout, /put-object/)
   const failed = execute({ FAIL_ON: names[1] })
   assert.notEqual(failed.status, 0)
   assert.equal(failed.stdout.split('mock ').length - 1, 2, failed.stderr + failed.stdout)
   assert.equal(existsSync(summary), false)
 
-  const result = execute()
+  const result = execute({ AWS_ACCESS_KEY_ID: ' ' + 'b'.repeat(32), AWS_SECRET_ACCESS_KEY: 'c'.repeat(64) + '\r\n' })
   assert.equal(result.status, 0, result.stderr)
   const calls = result.stdout.split('\n').filter(line => line.startsWith('mock '))
   assert.equal(calls.length, names.length)
@@ -130,5 +142,5 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
     assert.ok(calls[i].includes('--if-none-match *'))
     assert.ok(links.includes(`https://cdn-stablog.bookflaneur.cn/${key}`))
   }
-  assert.doesNotMatch(links + result.stdout, /fake-id|fake-secret|unrelated/)
+  assert.doesNotMatch(links + result.stdout + result.stderr, /b{32}|c{64}|unrelated/)
 })

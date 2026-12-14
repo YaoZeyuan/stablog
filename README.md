@@ -172,7 +172,15 @@ pnpm docs:dev
 
 #### R2 上传如何配置？
 
-在 GitHub 的 **Settings → Environments → r2** 只允许分支 `master` 和标签 `desktop-v*` 部署。把 Cloudflare 账户 ID 存为环境变量 `R2_ACCOUNT_ID`。按 [Cloudflare R2 API 令牌说明](https://developers.cloudflare.com/r2/api/tokens/) 创建仅授予 `stablog` 桶「对象读和写」权限的令牌，将 Access Key ID 和 Secret Access Key 分别存为环境密钥 `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。请勿将令牌、密钥写入代码或日志。
+在 GitHub 的 **Settings → Environments → r2** 只允许分支 `master` 和标签 `desktop-v*` 部署。按 [Cloudflare R2 API 令牌说明](https://developers.cloudflare.com/r2/api/tokens/) 创建仅授予 `stablog` 桶「对象读和写」权限的令牌。
+
+| GitHub 环境配置 | 名称 | Cloudflare 对应字段 |
+| --- | --- | --- |
+| Environment variables | `R2_ACCOUNT_ID` | 账户 ID |
+| Environment secrets | `R2_ACCESS_KEY_ID` | S3 客户端凭据中的「访问密钥 ID」 |
+| Environment secrets | `R2_SECRET_ACCESS_KEY` | 同一组 S3 凭据中的「机密访问密钥」 |
+
+页面顶部的「令牌值」和底部的「终结点」都不用填。请勿将凭据写入代码或日志。若同步任务报签名错误，重新保存同一组 S3 凭据后，在当次运行中选择 **Re-run jobs → Re-run failed jobs**，可以复用已经构建好的安装包。
 
 同一次上传共用一个 `版本号-Unix 毫秒时间戳/` 目录。`cdn-stablog.bookflaneur.cn` 公开提供桶内文件，包括还没写入官网清单的构建。只放可公开的安装包。工作流不会删除历史文件、修改官网、创建 GitHub Release 或发布 npm 包。若上传中断，已上传的文件会保留，重跑失败任务会写入新目录。
 

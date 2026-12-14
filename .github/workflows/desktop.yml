@@ -89,6 +89,13 @@ jobs:
           set -euo pipefail
           : "${AWS_ACCESS_KEY_ID:?请在 r2 环境设置 R2_ACCESS_KEY_ID}"
           : "${AWS_SECRET_ACCESS_KEY:?请在 r2 环境设置 R2_SECRET_ACCESS_KEY}"
+          # S3 凭据不含空白，忽略复制时带入的空格和换行。
+          AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID//[[:space:]]/}"
+          AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY//[[:space:]]/}"
+          if [[ ! "$AWS_ACCESS_KEY_ID" =~ ^[0-9a-f]{32}$ || ! "$AWS_SECRET_ACCESS_KEY" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::请用同一个 R2 令牌下的 S3 Access Key ID 和 Secret Access Key 更新 r2 环境密钥。请勿填写上方的 API 令牌值。'
+            exit 1
+          fi
           [[ "$R2_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo '::error::请检查 r2 环境变量 R2_ACCOUNT_ID'; exit 1; }
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo '::error::缺少有效的构建版本号'; exit 1; }
 
@@ -102,11 +109,17 @@ jobs:
           done
 
           folder="$VERSION-$(date -u +%s%3N)"
+          endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          echo '检查 R2 身份验证和存储桶访问权限'
+          if ! aws s3api list-objects-v2 --region auto --endpoint-url "$endpoint" \
+            --bucket stablog --prefix "$folder/" --no-paginate --no-cli-pager >/dev/null; then
+            echo '::error::R2 只读检查失败，尚未上传文件。请核对 S3 凭据是否配对、账户 ID 和 stablog 桶对象读写权限。'
+            exit 1
+          fi
           for name in "${files[@]}"; do
             file="installers/$name"
             echo "上传 $folder/$name"
-            aws s3api put-object --region auto \
-              --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
+            aws s3api put-object --region auto --endpoint-url "$endpoint" \
               --bucket stablog --key "$folder/$name" --body "$file" \
               --content-type application/octet-stream --content-disposition attachment \
               --content-md5 "$(openssl dgst -md5 -binary "$file" | openssl base64 -A)" \
