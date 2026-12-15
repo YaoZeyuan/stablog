@@ -16,16 +16,8 @@
   ],
   "homepageUrl": "https://stablog.yaozeyuan.online/",
   "downloads": {
-    "win-x64": null,
-    "mac-arm64": null,
-    "mac-x64": null
-  },
-  "previousDesktop": {
-    "version": "4.2.3",
-    "downloads": {
-      "win-x64": "https://cdn-stablog.bookflaneur.cn/4.2.3-1797300642770/stablog-4.2.3-win-x64.exe",
-      "mac-arm64": "https://cdn-stablog.bookflaneur.cn/4.2.3-1797300642770/stablog-4.2.3-mac-arm64.dmg",
-      "mac-x64": "https://cdn-stablog.bookflaneur.cn/4.2.3-1797300642770/stablog-4.2.3-mac-x64.dmg"
-    }
+    "win-x64": "https://cdn-stablog.bookflaneur.cn/4.2.4-2026-12-15-1797310535803/stablog-4.2.4-win-x64.exe",
+    "mac-arm64": "https://cdn-stablog.bookflaneur.cn/4.2.4-2026-12-15-1797310535803/stablog-4.2.4-mac-arm64.dmg",
+    "mac-x64": "https://cdn-stablog.bookflaneur.cn/4.2.4-2026-12-15-1797310535803/stablog-4.2.4-mac-x64.dmg"
   }
 }
