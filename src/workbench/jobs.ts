@@ -182,11 +182,13 @@ function savedConfig(json: string): BackupTaskConfig {
   return config
 }
 
-function authFailure(state: string) {
+function authFailure(state: string, loginUid: string | null) {
   if (state === 'unavailable' || state === 'checking' || state === 'unknown') {
     return new JobError('WEIBO_UNAVAILABLE', '暂时无法验证微博登录，请重试')
   }
-  return new JobError('LOGIN_REQUIRED', '请登录微博后点击「继续」')
+  return new JobError('LOGIN_REQUIRED', loginUid
+    ? '请用原账号重新登录微博，然后在此任务点击「继续」'
+    : '请登录微博后点击「继续」')
 }
 
 function fetchProblem(error: { code?: string; reason?: string; httpStatus?: number; field?: string }) {
@@ -528,7 +530,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         const verified = current?.state === 'authenticated' ? current : await auth.check()
         if (verified !== current) onEvent?.(job.id, { event: 'login_checked', ...verified })
         signal.throwIfAborted()
-        if (verified.state !== 'authenticated' || !verified.uid) throw authFailure(verified.state)
+        if (verified.state !== 'authenticated' || !verified.uid) throw authFailure(verified.state, job.login_uid)
         const uid = String(verified.uid)
         if (job.login_uid && uid !== job.login_uid) {
           throw new JobError('LOGIN_REQUIRED', '请切回开始备份时使用的微博账号')

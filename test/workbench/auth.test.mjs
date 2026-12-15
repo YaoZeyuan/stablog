@@ -80,6 +80,30 @@ test('retains saved credentials when validation is temporarily unavailable', asy
   assert.equal((await auth.check()).state, 'authenticated')
 })
 
+test('桌面校验明确要求登录时优先于空列表和缺失字段', async () => {
+  for (const body of [
+    { ok: 1, data: { login: false, list: [] } },
+    { ok: 1, data: { login: 0, list: [] } },
+    { ok: 0, msg: '请重新登录' },
+    { ok: 0, message: '登录已失效' },
+  ]) {
+    const auth = createWeiboAuth({ dataDir: 'unused', store: memoryStore({ uid: '456', cookies: [mobile, desktop] }),
+      fetchImpl: async url => url.hostname === 'weibo.com' ? Response.json(body) : validSession(url),
+    })
+    assert.equal((await auth.check()).state, 'login_required')
+    await auth.dispose()
+  }
+})
+
+test('正常登录结果中的 login success 不触发登录失效', async () => {
+  const auth = createWeiboAuth({ dataDir: 'unused', store: memoryStore({ uid: '456', cookies: [mobile, desktop] }),
+    fetchImpl: async url => Response.json({ ok: 1, msg: 'login success', data: url.hostname === 'weibo.com'
+      ? { list: [] } : { login: true, uid: '456' } }),
+  })
+  assert.equal((await auth.check()).state, 'authenticated')
+  await auth.dispose()
+})
+
 test('auth diagnostics preserve failed payloads while ordinary signed-out checks stay quiet', async () => {
   const store = memoryStore()
   const errors = []

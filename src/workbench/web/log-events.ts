@@ -90,7 +90,7 @@ const labels: Record<string, string> = {
   target_started: '开始抓取', target_complete: '抓取结束', needs_rescan: '部分时段抓取异常',
   log_cleanup_failed: '自动清理日志失败', cache_size_failed: '统计缓存占用失败',
   ranges_reused: '沿用历史记录', range_resumed: '接续未读列表页', account_reset: '已清空该博主的档案和旧任务',
-  page_started: '抓取列表', page_committed: '列表已保存', detail_started: '获取详情',
+  page_started: '抓取列表', page_committed: '列表已保存', day_end_confirmed: '单日列表已读到空页', detail_started: '获取详情',
   page_retry_scheduled: '列表等待重试', page_retry_exhausted: '列表重试失败',
   list_item_failed: '微博抓取失败',
   detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文',
@@ -118,7 +118,7 @@ function severity(entry: LogEvent, status: number): Level {
   if (entry.issue || entry.recovery || entry.problem || name === 'needs_rescan' || name === 'detail_pending' ||
     ['waiting_login', 'waiting_network', 'needs_rescan'].includes(entry.status) ||
     ['login_required', 'unavailable'].includes(entry.state) || /^warn(ing)?$/i.test(entry.level)) return 'warning'
-  if (entry.state === 'authenticated' || ['job_complete', 'target_complete', 'page_committed', 'volume_saved', 'response', 'archive_export_completed'].includes(name)) {
+  if (entry.state === 'authenticated' || ['job_complete', 'target_complete', 'page_committed', 'day_end_confirmed', 'volume_saved', 'response', 'archive_export_completed'].includes(name)) {
     return 'success'
   }
   return 'info'

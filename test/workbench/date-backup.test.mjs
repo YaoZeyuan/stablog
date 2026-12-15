@@ -21,6 +21,7 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ret
   const profile = fixture('profile-info')
   const uid = profile.data.user.idstr
   const search = fixture('search-profile')
+  const emptyPage = () => ({ ...search, data: { ...search.data, list: [] } })
   const original = search.data.list[0]
   const quoted = original.retweeted_status
   const expand = ' ...<span class="expand">展开</span>'
@@ -50,10 +51,12 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ret
     async request(url) {
       switch (url.pathname) {
         case '/ajax/profile/info': return Response.json(profile)
-        case '/ajax/statuses/searchProfile':
+        case '/ajax/statuses/searchProfile': {
           queries.push(url.searchParams)
-          if (failPageTwo && url.searchParams.get('page') === '2') return new Response(badBody)
-          return Response.json(search)
+          const page = Number(url.searchParams.get('page'))
+          if (failPageTwo && page === 2) return new Response(badBody)
+          return Response.json(page > Math.ceil(search.data.total / 50) ? emptyPage() : search)
+        }
         case '/ajax/statuses/show': {
           // Capture the actual preview while both summaries are committed and
           // the first long-text response is still in flight.
@@ -216,10 +219,9 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ret
   assert.equal(reportDay.ranges[0].reused, true)
   assert.equal(reportDay.ranges[0].observed, 1)
   assert.equal((await daily(last.id, '2017-13')).status, 400)
-  assert.equal(queries.length, 2)
+  assert.deepEqual(queries.map(p => p.get('page')), ['1', '2', '1', '2'])
   for (const params of queries) {
     assert.equal(params.get('uid'), uid)
-    assert.equal(params.get('page'), '1')
     assert.equal(Number(params.get('starttime')), Date.parse('2017-02-01T00:00:00+08:00') / 1000)
     assert.equal(Number(params.get('endtime')), Date.parse('2017-02-01T23:59:59+08:00') / 1000)
   }
@@ -326,11 +328,14 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ret
   search.data.list = [simple]
   await api(`/api/jobs/${interrupted}/resume`, { method: 'POST' })
   await waitFor('complete')
-  assert.deepEqual(queries.slice(2).map(p => p.get('page')), ['1', '2', '2'])
+  assert.deepEqual(queries.slice(4).map(p => p.get('page')), ['1', '2', '2', '3'])
   const resumed = (await logs()).text.trim().split('\n').map(line => JSON.parse(line))
-  const lastResponse = resumed.findLast(row => row.event === 'response')
-  assert.equal(readFileSync(join(log.folder, lastResponse.responseFile), 'utf8'), JSON.stringify(search))
-  assert.equal(await (await api(rawPath + lastResponse.responseFile)).text(), JSON.stringify(search))
+  assert.deepEqual(resumed.filter(row => row.event === 'page_committed').map(row => row.page), [1, 2])
+  for (const [page, body] of [['2', search], ['3', emptyPage()]]) {
+    const response = resumed.findLast(row => row.event === 'response' && row.query.page === page)
+    assert.equal(readFileSync(join(log.folder, response.responseFile), 'utf8'), JSON.stringify(body))
+    assert.equal(await (await api(rawPath + response.responseFile)).text(), JSON.stringify(body))
+  }
   assert.deepEqual((await (await daily(interrupted, '2017-02')).json()).days, [
     { date, expected: 51, observed: 51, localCount: 52, status: 'verified' },
   ])

@@ -13,14 +13,14 @@ const timestamp = Date.parse(day + 'T08:00:00+08:00') / 1000
 const task = (...uids) => ({ configList: uids.map(uid => ({ uid })), fetchStartDate: day, fetchEndDate: day })
 const rebuild = { ...task('123'), fetchMode: 'rebuild', rebuildConfirmed: true }
 const post = (uid, text = '旧档案') => ({ id: uid + '01', user: { id: uid }, text, created_timestamp_at: timestamp })
-const list = (...posts) => ({ posts, total: posts.length })
+const list = (page = 1, ...posts) => ({ posts: page === 1 ? posts : [], total: posts.length })
 
 async function fixture(t) {
   const db = database.createDatabase(':memory:')
   const f = {
     db, login: '123', events: [],
     profile: uid => ({ account_uid: uid, raw_json: '{}' }),
-    page: uid => list(post(uid)),
+    page: (uid, { page }) => list(page, post(uid)),
   }
   const auth = () => ({ state: 'authenticated', uid: f.login })
   const jobs = await createJobs({
@@ -62,10 +62,14 @@ test('按目标 UID 跨登录账号清库，多账号任务保留其他博主及
   const f = await fixture(t)
   const { jobs, db } = f
   const original = { ...post('123'), isLongText: true }
-  f.page = uid => uid === '123' ? list(original, original) : list(post(uid))
+  f.page = (uid, { page }) => uid === '123' ? list(page, original, original) : list(page, post(uid))
   const shared = await f.run(task('123', '456'), 'needs_rescan')
+  assert.deepEqual(f.events.filter(e => e.event === 'page_started').map(e => [e.uid, e.page]), [
+    ['123', 1], ['123', 2], ['456', 1], ['456', 2],
+  ])
+  assert.deepEqual(shared.targets.map(target => target.pagesCommitted), [1, 1])
   const source = await db('backup_range').where({ job_id: shared.id, account_uid: '123' }).first()
-  f.page = () => list(original)
+  f.page = (uid, { page }) => list(page, original)
   const retry = await f.wait(await jobs.retryRange(shared.id, '123', source.id))
   await jobs.remove(retry.id)
   await db('archive_search').insert({ account_uid: '123', post_id: original.id, body: '旧档案', quote: '', article: '', quote_article: '' })
@@ -74,7 +78,7 @@ test('按目标 UID 跨登录账号清库，多账号任务保留其他博主及
   assert.equal(shared.artifacts.length, 2)
 
   f.login = '789'
-  f.page = uid => list(post(uid, '重新抓到的正文'))
+  f.page = (uid, { page }) => list(page, post(uid, '重新抓到的正文'))
   const fresh = await f.run(rebuild)
   const { startDate, endDate } = normalizeFetchRange()
   assert.partialDeepStrictEqual(fresh.config, { fetchStartDate: startDate, fetchEndDate: endDate, fetchMode: 'rebuild' })

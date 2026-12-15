@@ -1,5 +1,6 @@
 import { ZodError } from 'zod'
 import { fieldEvidence } from './weibo-evidence.js'
+import { requiresWeiboLogin } from './weibo-login.js'
 import {
   articleResponse, legacyArticleResponse, longTextDenied, longTextResponse, profileResponse, SEARCH_PROFILE_PAGE_SIZE, searchEnvelope, parseSearchItems, showResponse,
 } from './weibo-response.js'
@@ -85,10 +86,8 @@ export default class WeiboApi {
       return { value: null, context, body }
     }
     trace?.response(httpStatus, rawBody, body)
+    if (requiresWeiboLogin(body)) throw apiFailure(path, 'login', context)
     const message = String(body?.msg ?? body?.message ?? '')
-    if (body?.data?.login === false || /未登录|请.*登录|login|cookie.*(?:失效|过期)/i.test(message)) {
-      throw apiFailure(path, 'login', context)
-    }
     if (/访问频繁|频率过高|请求过于频繁|rate limit/i.test(message)) {
       throw apiFailure(path, 'rate_limit', context)
     }

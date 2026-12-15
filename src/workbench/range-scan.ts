@@ -8,7 +8,7 @@ import { detailProgress, recordDetails, registerDetails } from './detail-progres
 import { resetAccount } from './account-reset.js'
 import { ArticleCache } from './article-cache.js'
 import { datesInPeriod, planDailyRanges, planInitialRanges, plannedPageCount, rangeBounds, splitAbnormalRange, splitRange, trimCoveredRanges, type DateRange } from './date-range.js'
-import { planWithHistory, saveHistory } from './range-history.js'
+import { missingAncestorIds, planWithHistory, saveHistory, type DayProgress } from './range-history.js'
 
 type RangeRow = {
   id: number
@@ -26,6 +26,7 @@ type RangeRow = {
   failed_items: number
   retry_count: number
   retry_at: number
+  day_progress: string
   issue: string
   reused?: number
 }
@@ -64,6 +65,7 @@ const planningKinds: DateRange['kind'][] = ['decade', 'threeYear', 'year', 'half
 const planOrder = `CASE ${planningKinds.map((kind, i) =>
   `WHEN next_page = 1 AND kind = '${kind}' THEN ${i}`).join(' ')} ELSE ${planningKinds.length} END`
 const MAX_PAGE_RETRIES = 3
+const MAX_STALLED_PAGES = 2
 const PAGE_RETRY_DELAY_MS = 10_000
 // 到期的页优先，未到期的放到可抓时段之后。任务卡和抓取队列使用相同的顺序。
 const retryOrder = 'CASE WHEN retry_at = 0 THEN 1 WHEN retry_at <= ? THEN 0 ELSE 2 END, retry_at'
@@ -94,7 +96,7 @@ function rangeProgress(ranges: ReportRange[]) {
       id: range.id, parentId: range.parent_id, kind: range.kind, state: range.state,
       startDate: range.start_date, endDate: range.end_date, pages,
       totalPages: range.reused || fromParent ? 0 : expected === null ? null : parents.has(range.id) ? pages
-        : Math.max(1, plannedPageCount(expected, range.initial_expected)),
+        : Math.max(1, pages, plannedPageCount(expected, range.initial_expected)),
       expected, observed: range.observed, issue: range.issue,
       ...(fromParent && { fromParent: true }),
       ...(range.checked_at && { checkedAt: range.checked_at }),
@@ -326,7 +328,8 @@ export async function resetMismatches(db: Knex, jobId: string) {
   // retry always writes to a new job and never resets the original plan.
   await db('backup_range').whereIn('parent_id', mismatches.clone().select('id')).delete()
   await db('backup_range_check').whereIn('range_id', mismatches.clone().select('id')).delete()
-  await mismatches.update({ state: 'pending', next_page: 1, initial_expected: null, expected: null, observed: 0, failed_items: 0, issue: '' })
+  await mismatches.update({ state: 'pending', next_page: 1, initial_expected: null, expected: null, observed: 0,
+    failed_items: 0, day_progress: '{}', issue: '' })
 }
 
 async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblog>, total: number) {
@@ -356,20 +359,31 @@ async function recordPage(db: Knex, range: RangeRow, posts: Map<string, TypeMblo
   return added
 }
 
-// 在子段释放 ID 前定位缺失的日期。某条微博可能在整月出现，周和日均未出现，
-// 所以要核对所有上级的 ID，且只检查当前日期内、本次任务确实见过的微博。
-async function missingAncestorPost(db: Knex, range: RangeRow) {
-  const { startAt, endAt } = rangeBounds(range.start_date, range.end_date)
-  const [missing] = await db.raw(`WITH RECURSIVE ancestors(id) AS (
-    SELECT ? UNION ALL SELECT r.parent_id FROM backup_range r JOIN ancestors a ON r.id = a.id
-      WHERE r.parent_id IS NOT NULL
-  )
-  SELECT m.id FROM total_mblog m
-    WHERE m.account_uid = ? AND m.post_publish_at BETWEEN ? AND ?
-      AND NOT EXISTS (SELECT 1 FROM backup_seen WHERE range_id = ? AND post_id = m.id)
-      AND EXISTS (SELECT 1 FROM ancestors a JOIN backup_seen s ON s.range_id = a.id WHERE s.post_id = m.id)
-    LIMIT 1`, [range.parent_id, range.account_uid, startAt, endAt, range.id])
-  return missing?.id as string | undefined
+// 权限占位和坏记录也占列表位置。只要出现新 ID 就继续，前后页有同一 ID 的正文时以正文为准。
+async function advanceDay(db: Knex, range: RangeRow, pageCount: number, visible: Map<string, TypeMblog>,
+  added: number, skipped: string[], failures: { postId?: string }[]): Promise<DayProgress> {
+  const prior: DayProgress = JSON.parse(range.day_progress)
+  const hidden = new Set(prior.hidden)
+  const failed = new Set(prior.failed)
+  const failedIds = failures.flatMap(item => item.postId ? [item.postId] : [])
+  const ids = [...skipped, ...failedIds]
+  let hasNewId = added > 0
+  if (ids.length) {
+    const saved = new Set(await db('backup_seen').where({ range_id: range.id }).whereIn('post_id', ids).pluck('post_id'))
+    hasNewId ||= ids.some(id => !saved.has(id) && !hidden.has(id) && !failed.has(id))
+    for (const id of skipped) if (!saved.has(id)) hidden.add(id)
+    for (const id of failedIds) if (!saved.has(id)) failed.add(id)
+  }
+  for (const id of visible.keys()) {
+    hidden.delete(id)
+    failed.delete(id)
+  }
+  return {
+    hidden: hidden.size ? [...hidden] : undefined,
+    failed: failed.size ? [...failed] : undefined,
+    missing: prior.missing?.filter(id => !visible.has(id)),
+    stalled: range.next_page > pageCount && !hasNewId ? (prior.stalled ?? 0) + 1 : undefined,
+  }
 }
 
 type RangeResult = { issue: string; recovery?: { unit: 'week' | 'day'; count: number; reason: string } }
@@ -379,6 +393,8 @@ async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily
   merged?: { expected: number | null; observed: number }): Promise<RangeResult> {
   const seen = db('backup_seen').where({ range_id: range.id })
   const count = Number((await seen.clone().count({ count: '*' }).first()).count)
+  const day: DayProgress = JSON.parse(range.day_progress)
+  const hiddenCount = day.hidden?.length ?? 0
   let issue = ''
   let note = ''
   if (merged) {
@@ -400,18 +416,20 @@ async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily
   } else if (range.failed_items) {
     // 单条失败不能被最终总数碰巧相等掩盖。细分时由子段重新读取，不重复统计探测页。
     issue = `${range.failed_items} 条微博抓取失败，已跳过并保存其余记录。详见运行日志`
+  } else if ((day.stalled ?? 0) >= MAX_STALLED_PAGES) {
+    issue = `超出预计页数后连续 ${day.stalled} 页没有新的微博 ID，已停止翻页，尚未确认末页`
   } else if (range.issue) {
     // 翻页时只记下首次异常。全部页的唯一 ID 覆盖最高总数时，异常只作提示。
     note = `${range.issue}，微博最高显示 ${total} 条，去重后 ${count} 条`
     if (range.next_page < plannedPageCount(total)) {
       issue = `${note}。已达到本段翻页上限 ${range.next_page} 页，尚未读完`
-    } else if (count !== total) {
+    } else if (count !== total && count + hiddenCount !== total) {
       issue = note
     }
   }
   if (!issue && !merged && count > total) issue = `已读取 ${count} 条，超过微博显示的 ${total} 条`
-  if (!issue && !merged && !verifyDaily && range.parent_id) {
-    const missing = await missingAncestorPost(db, range)
+  if (!issue && !merged && !verifyDaily) {
+    const missing = range.parent_id ? (await missingAncestorIds(db, range))[0] : day.missing?.[0]
     if (missing) issue = `分段抓取未找到上级时段已返回的微博 ID ${missing}`
   }
   // 只拆尚无子段的异常范围。单日或已汇总的父段冲突留给手动重查，避免循环。
@@ -419,10 +437,19 @@ async function finishRange(db: Knex, range: RangeRow, total: number, verifyDaily
     ? splitAbnormalRange({ startDate: range.start_date, endDate: range.end_date }) : []
   const state = retry.length ? 'split' : issue ? 'mismatch' : merged ? 'merged' : count < total ? 'limited' : 'verified'
   const span = range.start_date === range.end_date ? range.start_date : `${range.start_date} 至 ${range.end_date}`
-  if (state === 'limited') note = `${span} 已抓完全部列表页，差 ${total - count} 条，可能受可见范围影响。`
+  if (state === 'limited') {
+    const gap = total - count
+    note = `${span} 已抓完全部列表页，差 ${gap} 条。`
+    if (!hiddenCount) note += range.start_date === range.end_date ? '差额原因不明。' : '仅凭差额无法判断原因。'
+    else {
+      note += `列表明确提示 ${hiddenCount} 条无查看权限。`
+      if (gap > hiddenCount) note += `其余 ${gap - hiddenCount} 条原因不明。`
+    }
+  }
   await db('backup_range').where({ id: range.id }).update({
     state, initial_expected: range.initial_expected, expected: total, observed: count,
     failed_items: merged ? 0 : range.failed_items, issue: issue || note,
+    day_progress: '{}',
   })
   if (retry.length) {
     // 子段和断点随最后一页原子提交。保留已见 ID，全部子段完成后再合并去重。
@@ -519,6 +546,28 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   const { posts, total, skippedPostIds = [], failedItems = [], pageError } = response
   const checkedAt = Date.now()
   options.assertAccount()
+  const singleDay = dates.startDate === dates.endDate
+  const hasItems = posts.length > 0 || skippedPostIds.length > 0 || failedItems.length > 0
+  const initialExpected = range.initial_expected ?? range.expected ?? total
+  const expected = Math.max(range.expected ?? 0, total)
+  const pageCount = plannedPageCount(expected, initialExpected)
+  // 预计页数内即使整页为空也要继续。额外的空页仅用于确认结束，不计入已读页数。
+  if (singleDay && page > 1 && page > pageCount && !hasItems) {
+    const result = await db.transaction(async trx => {
+      await trx('backup_range').where({ id: range.id }).update({ next_page: page - 1, retry_count: 0, retry_at: 0 })
+      await trx('backup_range_check').where({ range_id: range.id }).update({ failure: '' })
+      const last = { ...range, next_page: page - 1 }
+      if (expected > range.expected) {
+        await trx('backup_day').where({ job_id, account_uid: uid, date: dates.startDate }).update({ expected })
+        last.issue ||= `第 ${page} 页微博总数从 ${initialExpected} 变为 ${expected}`
+      }
+      const finished = await finishRange(trx, last, expected, verifyDaily)
+      options.assertAccount()
+      return finished
+    })
+    options.onEvent?.({ event: 'day_end_confirmed', ...event, expected, observed: range.observed, ...result })
+    return
+  }
   const unique = new Map<string, TypeMblog>()
   const failures: { index?: number; postId?: string; field: string; issue: string }[] = [...failedItems]
   let duplicates = 0
@@ -546,10 +595,6 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   }
   const rows = [...unique.values()].filter(post => !saved.has(post.id)).map(post => archiveRow(uid, post))
   options.assertAccount()
-  // 旧版遇到总数变化就已结束该段，所以旧断点的 expected 一定仍是首页总数。
-  const initialExpected = range.initial_expected ?? range.expected ?? total
-  const expected = Math.max(range.expected ?? 0, total)
-  const pageCount = plannedPageCount(expected, initialExpected)
   const children = page === 1 ? splitRange(dates, pageCount, verifyDaily) : []
   const { remaining, covered } = children.length && !verifyDaily && !duplicates && !skippedPostIds.length && !failures.length && descendingPage(posts)
     ? trimCoveredRanges(children, posts.at(-1).created_timestamp_at)
@@ -585,7 +630,12 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
     duplicates += unique.size - added
     const warning = range.issue || (total !== initialExpected ? `第 ${page} 页微博总数从 ${initialExpected} 变为 ${total}`
       : duplicates ? `第 ${page} 页存在重复的微博 ID` : '')
-    const progress = { initial_expected: initialExpected, expected, observed, failed_items: range.failed_items + failures.length }
+    const day = singleDay ? await advanceDay(trx, range, pageCount, unique, added, skippedPostIds, failures) : undefined
+    // 即使总数偏小，单日仍按实际列表翻页。防止接口一直重复末页，或总数无限增长。
+    const growingPastLimit = expected > range.expected && plannedPageCount(expected) > Math.max(page, pageCount)
+    const readMore = singleDay && hasItems && (day.stalled ?? 0) < MAX_STALLED_PAGES && !growingPastLimit
+    const progress = { initial_expected: initialExpected, expected, observed, failed_items: range.failed_items + failures.length,
+      day_progress: day ? JSON.stringify(day) : '{}' }
     await trx('backup_target').where({ job_id, account_uid: uid }).increment({ pages_committed: 1, added_posts: rows.length })
     const current = trx('backup_range').where({ id: range.id })
     if (range.retry_count) await current.clone().update({ retry_count: 0, retry_at: 0 })
@@ -599,7 +649,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
       await current.update({ state: 'split', ...progress })
       await insertRanges(trx, job_id, uid, remaining, range.id)
       if (covered) await saveCoveredRange(trx, range, covered, posts, checkedAt)
-    } else if (page < pageCount) {
+    } else if (page < pageCount || readMore) {
       await current.update({ next_page: page + 1, ...progress, issue: warning })
     } else {
       result = await finishRange(trx, { ...range, ...progress, issue: warning }, expected, verifyDaily)
@@ -609,7 +659,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   options.onEvent?.({ event: 'page_committed', ...event, total, initialExpected, expected, observed, duplicates,
     received, added: rows.length, ...result,
     ...(skippedPostIds.length > 0 && { skippedPostIds, skipReason: '作者设置了查看权限' }),
-    plannedRanges: result.recovery?.count ?? remaining.length, pageCount,
+    plannedRanges: result.recovery?.count ?? remaining.length, pageCount: Math.max(page, pageCount),
     ...(covered && { coveredStartDate: covered.startDate, coveredEndDate: covered.endDate }) })
 }
 

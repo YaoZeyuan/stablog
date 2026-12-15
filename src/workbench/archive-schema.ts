@@ -109,6 +109,9 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
         await db.schema.alterTable('backup_range', table => table.integer(column).notNullable().defaultTo(0))
       }
     }
+    if (!await db.schema.hasColumn('backup_range', 'day_progress')) {
+      await db.schema.alterTable('backup_range', table => table.text('day_progress').notNullable().defaultTo('{}'))
+    }
     if (!await db.schema.hasColumn('backup_range', 'observed')) {
       await db.schema.alterTable('backup_range', table => table.integer('observed').notNullable().defaultTo(0))
       await db.raw(`UPDATE backup_range AS r SET observed = (

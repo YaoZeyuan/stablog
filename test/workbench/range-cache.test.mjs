@@ -19,6 +19,7 @@ const query = (start, end = start, uid = '123') => ({
 })
 const post = (id, day, seconds = 0) => ({ id, user: { id: '123' }, created_timestamp_at: midnight(day) + seconds })
 const list = (posts = [], total = posts.length) => ({ posts, total })
+const pageOf = (page, posts) => list(posts.slice((page - 1) * 50, page * 50), posts.length)
 
 async function fixture(t, detailFetcher) {
   const dir = await mkdtemp(join(tmpdir(), 'stablog-range-cache-'))
@@ -376,13 +377,15 @@ test('总数从 332 降为零，新任务接续第 4 至 7 页后拆周，只对
     if (endAt === midnight('2013-06-01') - 1 && startAt === midnight('2013-05-01')) return list([posts[page - 1]], 332)
     if (startAt !== midnight('2013-05-01')) return list()
     if (endAt >= midnight('2013-05-02')) return list([posts[0], posts[0]])
-    return list(posts)
+    return pageOf(page, posts)
   }
   const done = await f.run(config)
   assert.deepEqual(f.calls.slice(0, 4).map(c => c.page), [4, 5, 6, 7])
   assert.deepEqual(f.calls.slice(4, 9), [query('2013-05-29', '2013-05-31'), query('2013-05-22', '2013-05-28'),
     query('2013-05-15', '2013-05-21'), query('2013-05-08', '2013-05-14'), query('2013-05-01', '2013-05-07')])
-  assert.deepEqual(f.calls.slice(9), posts.map((_, i) => query(`2013-05-0${7 - i}`)))
+  assert.deepEqual(f.calls.slice(9), [
+    ...posts.map((_, i) => query(`2013-05-0${7 - i}`)), { ...query('2013-05-01'), page: 2 },
+  ])
   assert.partialDeepStrictEqual(done.targets[0], { pagesCommitted: 19, receivedPosts: 7, addedPosts: 5, pendingRanges: 0 })
   const [range] = await f.ranges(done)
   assert.partialDeepStrictEqual(range, { pages: 7, totalPages: 7, expected: 7, observed: 7, state: 'merged' })
@@ -412,14 +415,40 @@ test('跳过坏记录后自动补查，限流后保留周和日断点，恢复�
   assert.equal((await f.ranges(paused)).filter(r => r.state === 'split').length, 2)
   await f.open()
   f.calls.length = 0
-  f.page = ({ startAt }) => startAt === date.startAt ? list([saved, recovered]) : list()
+  f.page = ({ startAt, page }) => startAt === date.startAt ? pageOf(page, [saved, recovered]) : list()
   await f.jobs.resume(paused.id)
   const done = await f.wait(paused.id)
-  assert.deepEqual(f.calls, [date, query('2022-08-11'), query('2022-08-10'), query('2022-08-09'), query('2022-08-08'), firstWeek])
+  assert.deepEqual(f.calls, [
+    date, { ...date, page: 2 }, query('2022-08-11'), query('2022-08-10'), query('2022-08-09'), query('2022-08-08'), firstWeek,
+  ])
   assert.partialDeepStrictEqual(done.targets[0], {
     failedListItems: 0, plannedRanges: 8, verifiedRanges: 8, receivedPosts: 2, verifiedPosts: 2, addedPosts: 2,
   })
   assert.deepEqual(await f.db('backup_seen'), [])
+})
+
+test('单日确认空页前换任务续抓，仍核对上级时段读到的 ID', async t => {
+  const f = await fixture(t)
+  const date = '2022-08-12'
+  const at = query(date)
+  const reading = Promise.withResolvers()
+  f.page = async ({ startAt, endAt, page }, { signal }) => {
+    if (endAt - startAt >= 86400) return { ...list([post('1', date)], 2), failedItems: [{ postId: '3' }] }
+    if (startAt !== at.startAt) return list()
+    if (page === 1) return list([post('2', date)])
+    reading.resolve()
+    await delay(5000, undefined, { signal })
+    assert.fail('确认空页的请求应被暂停')
+  }
+  const { id } = await f.jobs.create(task('2022-08-11', date))
+  await reading.promise
+  await f.jobs.pause(id)
+  await f.wait(id, 'paused')
+  f.calls.length = 0
+  f.page = () => list([], 1)
+  const resumed = await f.run(task(date), 'needs_rescan')
+  assert.deepEqual(f.calls, [{ ...at, page: 2 }])
+  assert.match((await f.ranges(resumed))[0].issue, /上级时段已返回的微博 ID 1/)
 })
 
 test('选定日期截断旧页范围时，从所选日期第一页重新查', async t => {
@@ -463,9 +492,9 @@ test('历史大段中某一天强制核对失败，下次只重查这一天，�
   f.page = () => { throw Object.assign(new Error('模拟限流'), { code: 'WEIBO_RATE_LIMITED' }) }
   await f.run({ ...task('2023-11-01'), verifyDaily: true }, 'waiting_network')
   f.calls.length = 0
-  f.page = () => list([post('2', '2023-11-01'), post('4', '2023-11-01')])
+  f.page = ({ page }) => pageOf(page, [post('2', '2023-11-01'), post('4', '2023-11-01')])
   const latest = await f.run(config)
-  assert.deepEqual(f.calls, [query('2023-11-01')])
+  assert.deepEqual(f.calls, [query('2023-11-01'), { ...query('2023-11-01'), page: 2 }])
   assert.partialDeepStrictEqual(latest.targets[0], { reusedRanges: 2, addedPosts: 1, verifiedPosts: 4 })
   const { days } = await dailyReport(f.db, latest.id, '123', '2023')
   assert.deepEqual(days.map(day => [day.observed, Boolean(day.reused)]), [[1, true], [2, false], [1, true]])
@@ -482,14 +511,14 @@ test('续抓第二页保留首页的查询时间，翻完后沿用数量差额�
   const checkedAt = Date.parse('2024-03-31T12:00:00+08:00')
   await f.setCheckTime(waiting, checkedAt)
   await f.open()
-  f.page = () => list([post('2', '2024-02-28')], 51)
+  f.page = ({ page }) => list(page === 2 ? [post('2', '2024-02-28')] : [], 51)
   await f.jobs.resume(waiting.id)
   const done = await f.wait(waiting.id)
   const [source] = await f.ranges(done)
   assert.equal(source.failure, undefined)
   assert.partialDeepStrictEqual(source, { checkedAt, state: 'limited', pages: 2, expected: 51, observed: 2 })
   const next = await f.run(config)
-  assert.deepEqual(f.calls.map(call => call.page), [1, 2, 2])
+  assert.deepEqual(f.calls.map(call => call.page), [1, 2, 2, 3])
   const [cached] = await f.ranges(next)
   assert.partialDeepStrictEqual(cached, { checkedAt, state: 'limited', reused: true, pages: 0, expected: 51, observed: 2 })
 })
@@ -506,7 +535,7 @@ test('请求失败和核对冲突时重新查，服务中断后新任务自动�
   const [day] = (await dailyReport(f.db, failed.id, '123', '2022')).days
   assert.equal(day.status, 'failed')
   assert.ok(day.issue.includes(failure.failure))
-  f.page = () => list([firstPage, firstPage])
+  f.page = ({ page }) => pageOf(page, [firstPage, firstPage])
   await f.run(config, 'needs_rescan')
   const secondPage = Promise.withResolvers()
   f.page = async ({ page }, { signal }) => {
@@ -522,9 +551,9 @@ test('请求失败和核对冲突时重新查，服务中断后新任务自动�
   assert.equal(interrupted.targets[0].pagesCommitted, 1)
   assert.equal((await dailyReport(f.db, interrupted.id, '123', '2022')).days[0].status, 'pending')
   await f.open()
-  f.page = () => list([post('2', '2022-11-03')], 51)
+  f.page = ({ page }) => list(page === 2 ? [post('2', '2022-11-03')] : [], 51)
   const fresh = await f.run(config)
-  assert.deepEqual(f.calls.map(call => call.page), [1, 1, 1, 2, 2])
+  assert.deepEqual(f.calls.map(call => call.page), [1, 1, 2, 1, 2, 2, 3])
   assert.partialDeepStrictEqual(fresh.targets[0], { reusedRanges: 0, addedPosts: 1, verifiedPosts: 2 })
 })
 
@@ -549,7 +578,7 @@ test('已按月拆分的年份中断后，新任务跳过年度首批，只查�
 test('不可见文章退出待补队列，沿用历史不重试，换账号重新查到时可以补全', async t => {
   const f = await fixture(t)
   const config = task('2021-07-08')
-  f.page = () => list([{ ...post('1', '2021-07-08'), text: '转发', retweeted_status: {
+  f.page = ({ page }) => pageOf(page, [{ ...post('1', '2021-07-08'), text: '转发', retweeted_status: {
     id: '2', user: { id: '456' }, text: '原文', page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
   } }])
   f.complete = record => {
@@ -591,7 +620,7 @@ test('仅客户端可见的提示不作全文缓存，重查列表恢复权限�
   }))
   const original = () => ({ ...post('1', '2021-07-08'), text: '可见摘要', isLongText: true, bid: 'ABC',
     page_info: { type: 'article', object_id: '1022:' + articleId, page_title: '文章标题' } })
-  f.page = ({ startAt }) => list([startAt === midnight('2021-07-08') ? original()
+  f.page = ({ startAt, page }) => pageOf(page, [startAt === midnight('2021-07-08') ? original()
     : { ...post('2', '2021-07-09'), text: '转发', retweeted_status: original() }])
   const saved = async id => JSON.parse((await f.db('total_mblog').where({ id }).first('raw_json')).raw_json)
   const first = await f.run(task('2021-07-08'))
@@ -624,7 +653,7 @@ test('仅客户端可见的提示不作全文缓存，重查列表恢复权限�
 test('历史列表已完成但详情未补齐，重启后只请求缺失的全文和文章', async t => {
   const f = await fixture(t)
   const config = task('2021-07-08')
-  f.page = () => list([post('1', '2021-07-08'), {
+  f.page = ({ page }) => pageOf(page, [post('1', '2021-07-08'), {
     ...post('2', '2021-07-08'), isLongText: true, text: '摘要', page_info: { type: 'article', object_id: '1022:2309404080000000000001' },
   }])
   const first = await f.run(config)

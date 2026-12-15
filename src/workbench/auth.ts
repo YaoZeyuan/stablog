@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { requiresWeiboLogin } from '../api/weibo-login.js'
 import { createKeyProtector, CredentialStorageError, type ProtectCredential } from './credential-protection.js'
 import { createLinuxKeyStore } from './linux-secret-service.js'
 import { createMacKeyStore } from './macos-keychain.js'
@@ -303,12 +304,14 @@ async function authResponse(url: URL, response: Response, signal: AbortSignal) {
   }
   signal.throwIfAborted()
   if (!response.ok) throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message, { ...details, reason: 'http' })
+  let value: { data?: { login?: unknown; uid?: unknown; list?: unknown }; msg?: unknown; message?: unknown }
   try {
-    const value = JSON.parse(details.rawBody) as { data?: { login?: unknown; uid?: unknown; list?: unknown } }
-    return { data: value?.data, details }
+    value = JSON.parse(details.rawBody)
   } catch (cause) {
     throw new WeiboAuthError('WEIBO_UNAVAILABLE', unavailable.message, { ...details, reason: 'invalid_json', cause })
   }
+  if (requiresWeiboLogin(value)) throw loginRequired(details)
+  return { data: value?.data, details }
 }
 
 async function verifyMobile(credential: BrowserSession, fetchImpl: typeof fetch, signal: AbortSignal): Promise<VerifiedAccount> {
@@ -317,7 +320,6 @@ async function verifyMobile(credential: BrowserSession, fetchImpl: typeof fetch,
     headers: { accept: 'application/json', 'mweibo-pwa': '1', 'x-requested-with': 'XMLHttpRequest' },
   }, credential, fetchImpl)
   const { data, details } = await authResponse(mobileSession, response, signal)
-  if (data?.login === false || data?.login === 0) throw loginRequired(details)
   const uid = accountId(data?.uid)
   const loggedIn = data?.login === true || data?.login === 1
   if (!loggedIn || !uid) {

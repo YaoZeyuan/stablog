@@ -174,6 +174,7 @@ test('逐条隔离允许整页占位或单条异常，仍拒绝无效整页、�
     { ok: 1, data: { ...data, total: 0 } }, { ok: 1, data: { ...data, list: Array(51).fill(hidden) } },
   ]) await assert.rejects(read(body), { reason: 'schema' })
   await assert.rejects(read({ ok: 1, data: { ...data, login: false } }), { code: 'LOGIN_REQUIRED' })
+  await assert.rejects(read({ ok: 1, data: { login: 0, total: 0, list: [] } }), { code: 'LOGIN_REQUIRED' })
   await assert.rejects(read({ ok: 1, data, msg: '访问频繁' }), { code: 'WEIBO_RATE_LIMITED' })
 })
 

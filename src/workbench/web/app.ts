@@ -956,9 +956,11 @@ function jobProgress(target: Target, job: Job) {
   if (target.stage === 'fetch' && target.rangeStart && target.rangeEnd) {
     const range = dateRange(target.rangeStart, target.rangeEnd)
     const label = target.planning ? (job.status === 'running' ? '正在规划日期范围' : '日期范围规划') : '当前时段'
-    const page = !target.planning && target.endPage > 1 ? ` · 第 ${target.nextPage} / ${target.endPage} 页` : ''
+    const checkingEnd = target.rangeStart === target.rangeEnd && target.nextPage > (target.endPage ?? 1)
+    const page = target.planning ? '' : checkingEnd ? ` · 确认单日末页 · 第 ${target.nextPage} 页`
+      : target.endPage > 1 ? ` · 第 ${target.nextPage} / ${target.endPage} 页` : ''
     item.append(node('p', `${label} ${range}${page}`))
-    if (page) {
+    if (page && !checkingEnd) {
       const progress = node('progress')
       progress.setAttribute('aria-label', `${targetLabel(target)} 的时段抓取进度`)
       progress.max = target.endPage

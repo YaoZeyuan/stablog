@@ -20,10 +20,30 @@ type Source = Key & {
   expected: number | null
   observed: number
   failed_items: number
+  day_progress: string
   issue: string
 }
 type Day = { date: string; expected: number | null; observed: number }
 type Cached = Span & { source: Source; days: Day[] }
+
+// 随单日断点保存，核对结束后清空。正文 ID 仍由 backup_seen 去重。
+export type DayProgress = { hidden?: string[]; failed?: string[]; missing?: string[]; stalled?: number }
+
+// 周段可能漏掉整月查到的 ID，因此按发布时间核对所有上级查询。
+export async function missingAncestorIds(db: Knex,
+  range: Pick<Source, 'id' | 'parent_id' | 'account_uid' | 'start_date' | 'end_date'>, limit = 1): Promise<string[]> {
+  const { startAt, endAt } = rangeBounds(range.start_date, range.end_date)
+  const missing = await db.raw(`WITH RECURSIVE ancestors(id) AS (
+    SELECT ? UNION ALL SELECT r.parent_id FROM backup_range r JOIN ancestors a ON r.id = a.id
+      WHERE r.parent_id IS NOT NULL
+  )
+  SELECT m.id FROM total_mblog m
+    WHERE m.account_uid = ? AND m.post_publish_at BETWEEN ? AND ?
+      AND NOT EXISTS (SELECT 1 FROM backup_seen WHERE range_id = ? AND post_id = m.id)
+      AND EXISTS (SELECT 1 FROM ancestors a JOIN backup_seen s ON s.range_id = a.id WHERE s.post_id = m.id)
+    LIMIT ?`, [range.parent_id, range.account_uid, startAt, endAt, range.id, limit])
+  return missing.map((row: { id: string }) => row.id)
+}
 
 // ISO 日期用连续的整数下标分配，避免受运行机器时区和夏令时影响。
 const dayNumber = (date: string) => Date.parse(date) / 86400000
@@ -54,7 +74,7 @@ async function history(db: Knex, key: Key, span: Span) {
 // 跨任务接页要求查询边界完全相同，已提交的 ID 和每日计数也必须完整。
 async function canContinuePage(db: Knex, source: Source, part: Span, days: Day[]) {
   if (part.startDate !== source.start_date || part.endDate !== source.end_date ||
-      !source.expected || source.next_page > plannedPageCount(source.expected, source.initial_expected) ||
+      !source.expected || (part.startDate !== part.endDate && source.next_page > plannedPageCount(source.expected, source.initial_expected)) ||
       days.reduce((n, day) => n + day.observed, 0) !== source.observed) return false
   const seen = await db('backup_seen').where({ range_id: source.id, account_uid: source.account_uid })
     .count({ count: '*' }).first()
@@ -153,6 +173,7 @@ export async function saveHistory(db: Knex, key: Key, cached: Cached[]) {
       return {
         ...key, kind: source.kind, start_date: startDate, end_date: endDate,
         next_page: source.state === 'pending' ? source.next_page : 1,
+        day_progress: source.state === 'pending' ? source.day_progress : '{}',
         initial_expected: full ? source.initial_expected : null,
         expected, observed: stats.reduce((n, day) => n + day.observed, 0), state: source.state,
         issue: full ? source.issue : source.state === 'limited' ? '原时段仅能读取部分可见微博。' : '',
@@ -165,6 +186,12 @@ export async function saveHistory(db: Knex, key: Key, cached: Cached[]) {
       const pending = source.state === 'pending'
       checks.push({ account_uid: key.account_uid, range_id: rangeId, checked_at: source.checked_at, reused: pending ? 0 : 1 })
       if (pending) {
+        // 跨任务时子段成为独立时段。把上级见过、当天还没读到的 ID 一并交给新断点。
+        if (source.parent_id && source.start_date === source.end_date) {
+          const missing = await missingAncestorIds(db, source, -1)
+          if (missing.length) await db('backup_range').where({ id: rangeId })
+            .update({ day_progress: JSON.stringify({ ...JSON.parse(source.day_progress), missing }) })
+        }
         // 保留原任务的断点。新任务翻完后独立结算，释放自己的临时 ID。
         await db.raw(`INSERT INTO backup_seen (account_uid, range_id, post_id)
           SELECT account_uid, ?, post_id FROM backup_seen WHERE range_id = ? AND account_uid = ?`,
