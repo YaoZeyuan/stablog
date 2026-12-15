@@ -7,7 +7,7 @@
   "license": "MIT",
   "main": "main.cjs",
   "devDependencies": {
-    "electron": "43.3.0",
+    "electron": "43.8.1",
     "electron-builder": "26.18.0"
   }
 }
