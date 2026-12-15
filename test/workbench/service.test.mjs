@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -53,7 +53,9 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   })
   assert.match(address.hash, /^#[a-f0-9]{64}$/)
   const home = await fetch(address)
-  assert.match(await home.text(), /稳部落/)
+  const html = await home.text()
+  assert.match(html, /稳部落/)
+  assert.doesNotMatch(html, /id="pageviews"|id="pageview-preference"/)
   assert.equal(home.headers.get('referrer-policy'), 'no-referrer')
   const csp = home.headers.get('content-security-policy')
   assert.ok(csp.includes("script-src 'self';"))
@@ -64,13 +66,9 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   const initial = await firstState.json()
   assert.equal(initial.version, manifest.version)
   assert.equal(initial.pageviews, true)
-  const setPageviews = enabled => ({ method: 'POST', body: JSON.stringify({ enabled }) })
-  assert.equal((await fetch(new URL('/api/pageviews', address), setPageviews(true))).status, 403)
-  assert.equal((await fetchApi('/api/pageviews', setPageviews('false'))).status, 400)
-  assert.equal((await fetchApi('/api/pageviews', { method: 'POST', body: '{"enabled":true,"uid":"42"}' })).status, 400)
-  assert.deepEqual(await (await fetchApi('/api/pageviews', setPageviews(false))).json(), { enabled: false })
+  assert.equal((await fetchApi('/api/pageviews', { method: 'POST', body: '{"enabled":false}' })).status, 404)
   const empty = await (await fetchApi('/api/state?jobPage=2&jobFilter=all')).json()
-  assert.equal(empty.pageviews, false)
+  assert.equal(empty.pageviews, true)
   assert.deepEqual(empty.jobPage, { page: 1, total: 0, matched: 0, ids: [] })
   assert.deepEqual(empty.jobs, [])
   assert.equal((await fetchApi('/api/state?jobPage=1.5')).status, 400)
@@ -191,17 +189,16 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
     db.prepare('INSERT INTO backup_artifact (account_uid, job_id, id, filename, archive_path) VALUES (?, ?, ?, ?, ?)')
       .run(user.id, id, pdf.id, '合成账号-微博整理-第001卷-1条-(2025-01-01~2025-01-01).pdf', pdfPath)
   } finally { db.close() }
+  const legacyPreference = join(dataDir, 'pageviews.txt')
+  await writeFile(legacyPreference, 'disabled')
   await service.start()
   const restarted = new URL(service.status().url)
   const state = await (await fetch(new URL('/api/state', restarted), {
     headers: { 'x-stablog-session': restarted.hash.slice(1) },
   })).json()
   const restored = state.jobs.find(candidate => candidate.id === id)
-  assert.equal(state.pageviews, false, '重启后保留之前的关闭选择')
-  const turnOn = await fetch(new URL('/api/pageviews', restarted), {
-    ...setPageviews(true), headers: { 'x-stablog-session': restarted.hash.slice(1) },
-  })
-  assert.deepEqual(await turnOn.json(), { enabled: true })
+  assert.equal(state.pageviews, true)
+  assert.equal(await readFile(legacyPreference, 'utf8'), 'disabled', '不改写旧设置文件')
   assert.equal(restored?.status, 'complete')
   assert.deepEqual(restored.artifacts, [artifact, markdown, pdf])
   const pdfUrl = new URL(`/api/artifacts/${id}/${pdf.id}`, restarted)

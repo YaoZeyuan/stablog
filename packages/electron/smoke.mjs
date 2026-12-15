@@ -90,10 +90,7 @@ async function checkApp() {
       }
     })
     assert.deepEqual(state, { jobs: 0, stats: true, bridge: true, node: false })
-    const options = page.locator('#new-job details.options')
-    const preference = options.locator('#pageviews')
-    assert.equal(await options.getAttribute('open'), null)
-    assert.equal(await preference.isChecked(), true)
+    assert.equal(await page.locator('#pageviews, #pageview-preference').count(), 0)
     // 域名解析已禁用，手动检查必须走桌面版的离线回退。拦下原生对话框并选择关闭。
     await desktop.evaluate(({ dialog }) => {
       dialog.showMessageBox = async (_win, options) => {
@@ -124,24 +121,19 @@ async function checkApp() {
     ])
     assert.equal(await receiver.evaluate(() => document.referrer), '')
     await receiver.waitForFunction(() => window.vaq?.length >= 1)
-    const views = ['config', 'jobs', 'archives', 'logs']
+    const views = ['config', 'jobs', 'archives', 'logs', 'config']
     for (const view of views.slice(1)) {
       await page.locator(`nav [data-view="${view}"]`).click()
       await page.locator('#view-' + view).waitFor()
       if (view === 'archives') await checkExport(page)
     }
-    await receiver.waitForFunction(() => window.vaq?.length >= 4)
+    await receiver.waitForFunction(count => window.vaq?.length >= count, views.length)
     assert.deepEqual(await receiver.evaluate(() => window.vaq), views.map(view => {
       const path = '/electron/' + view
       return ['pageview', { path, route: path }]
     }))
     assert.equal(await page.locator('iframe[src*="dsh-analytics"]').count(), 0)
-    await page.locator('nav [data-view="config"]').click()
-    await options.locator('summary').click()
-    await preference.uncheck()
-    await page.locator('iframe[src*="-analytics.html"]').waitFor({ state: 'detached' })
-    await page.locator('#pageviews:enabled').waitFor()
-    assert.equal(await preference.isChecked(), false)
+    assert.equal(await page.locator('iframe[src*="electron-analytics"]').count(), 1)
     await assert.rejects(access(join(appData, 'stablog', 'stablog.sqlite')), { code: 'ENOENT' })
     return Number(port)
   } catch (error) {

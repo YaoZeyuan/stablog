@@ -32,7 +32,7 @@ import ReleaseDownloads from './.vitepress/theme/ReleaseDownloads.vue'
 
 在 **备份配置** 中填入主页链接或 UID，第一次可以先选「近 7 天」。到 **任务中心** 查看进度和保存文件。
 
-[如何备份微博](./guide/backup) · [如何浏览和导出档案](./guide/archive) · [页面访问统计的范围与开关](./guide/faq#pageviews)
+[如何备份微博](./guide/backup) · [如何浏览和导出档案](./guide/archive) · [页面访问统计的范围](./guide/faq#pageviews)
 
 ## DSH 里的微博会自动出现吗？
 

@@ -13,6 +13,8 @@ import DshInstallPrompt from '../.vitepress/theme/DshInstallPrompt.vue'
 
 ## 让 DSH 帮你安装 {#prompt}
 
+DSH 会从 npm 安装 [dsh-plugin-stablog](https://www.npmjs.com/package/dsh-plugin-stablog)。直接复制提示词即可，无需手动下载文件。
+
 1. 点击下方的 **复制 DSH 安装提示词**。
 2. 在 DSH 中新建对话，粘贴并发送。遇到安装审批时，在 DSH 中确认。
 3. 安装完成后，按提示重启或刷新页面，点击 DSH 左侧栏底部的 **稳部落**。
@@ -27,8 +29,6 @@ import DshInstallPrompt from '../.vitepress/theme/DshInstallPrompt.vue'
 
 - 如果对话没有插件管理工具，在 DSH 的 **插件 → 添加插件** 中输入 `dsh-plugin-stablog@latest`，按提示安装并启用。
 - 要安装指定版本，先在 [npm 版本列表](https://www.npmjs.com/package/dsh-plugin-stablog?activeTab=versions) 确认版本号，再把 `latest` 换成该版本号。
-
-<p v-if="$frontmatter.dshDownload">如需离线安装，请<a :href="$frontmatter.dshDownload">下载插件安装包（.tgz）</a>，然后在「插件 → 添加插件」中输入文件的完整路径。</p>
 
 :::
 

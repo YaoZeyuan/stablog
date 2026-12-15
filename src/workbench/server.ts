@@ -1,4 +1,3 @@
-import { writeFileSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
@@ -120,13 +119,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   // DSH Desktop 也使用 Electron。按启动入口区分，桌面安装包由主进程检查更新。
   const desktop = distribution === 'electron'
   const updates = desktop ? undefined : createVersionCheck(dataDir, version)
-  // 工作台重启会更换端口。只在这个数据目录中保存用户的选择，不保存浏览记录。
-  const pageviewFile = join(dataDir, 'pageviews.txt')
-  // 仅首次使用时默认开启。明确关闭、文件损坏或不可读时不加载统计页。
-  let pageviews = dev ? undefined : await readFile(pageviewFile, 'utf8').then(
-    value => value.trim() === 'enabled',
-    error => error.code === 'ENOENT',
-  )
+  const pageviews = dev ? undefined : true
   const frameSources = dev ? "'self'" : `'self' https://stablog.yaozeyuan.online/${distribution}-analytics.html`
   diagnostics.record('service', { event: 'service_started', distribution, ...diagnostics.environment })
   const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
@@ -189,15 +182,6 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
               params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
             : { jobs: await jobs.list() }
           return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, distribution, pageviews, cachePath, ...cache.usage })
-        }
-        if (pageviews !== undefined && method === 'POST' && path === '/api/pageviews') {
-          const body = await readJson(request, 128)
-          if (url.search || typeof body?.enabled !== 'boolean' || Object.keys(body).length !== 1) {
-            throw new HttpError(400, '请指定是否参与页面访问统计')
-          }
-          writeFileSync(pageviewFile, body.enabled ? 'enabled' : 'disabled', { mode: 0o600 })
-          pageviews = body.enabled
-          return json(response, { enabled: pageviews })
         }
         if (method === 'POST' && path === '/api/cache/open') {
           if (url.search || request.headers['transfer-encoding'] || Number(request.headers['content-length'])) {

@@ -18,7 +18,7 @@
 
 从 4.2.2 起，DSH 插件的包名改为 `dsh-plugin-stablog`。如果已安装 `stablog-4-weibo`，请等备份和导出完成，在「本地档案」中导出 JSON 备份，停用旧插件后再添加新插件。
 
-需要手动安装时，在 DSH 的「插件 → 添加插件」中输入 `dsh-plugin-stablog@latest`，试用 Beta 版时输入 `dsh-plugin-stablog@beta`。要安装本地构建，在仓库根目录运行 `npm pack`，再在添加插件时输入生成的 `.tgz` 的绝对路径。 [DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/boot/plugin-manager/README.zh.md)
+需要手动安装时，在 DSH 的「插件 → 添加插件」中输入 `dsh-plugin-stablog@latest`，DSH 会从 [npm](https://www.npmjs.com/package/dsh-plugin-stablog) 下载并安装。试用 Beta 版时输入 `dsh-plugin-stablog@beta`。[DSH 插件管理工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/boot/plugin-manager/README.zh.md)
 
 | 系统 | 本机环境 | 默认数据目录 |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ PDF 和 HTML 的「图片清晰度」默认选「自动」，超过 300 KB 的�
 
 工作台首屏的「本机备份服务」开关控制稳部落后台。重启 DSH 或备份服务后，原先运行和排队的任务都会显示为「已暂停」。在想恢复的任务上点「继续」，即可从已保存的进度续跑。新建任务照常排队执行。
 
-桌面版和 DSH 插件默认统计四个主标签的浏览次数，可在「备份配置 → 高级选项 → 页面访问统计」分别关闭。工作台通过官网向 Vercel 发送对应版本和标签的固定页面路径，不发送工作台地址、会话令牌、微博或日志。[统计范围和关闭方式](https://stablog.yaozeyuan.online/guide/faq.html#pageviews)
+桌面版和 DSH 插件分别统计四个主标签的浏览次数。工作台通过官网向 Vercel 发送对应版本和标签的固定页面路径，不发送工作台地址、会话令牌、微博或日志。[页面访问统计的范围](https://stablog.yaozeyuan.online/guide/faq.html#pageviews)
 
 工作台顶部显示当前版本，并提供「检查更新」。关闭更新提示后，同一版本不再自动提醒。需要更新时，可手动[下载桌面版](https://stablog.yaozeyuan.online/desktop.html#update)或[在 DSH 中更新插件](https://stablog.yaozeyuan.online/guide/install.html#update)。
 
@@ -187,7 +187,7 @@ git diff -- website/public/version.json
 
 命令从指定提交的 `package.json` 读取版本号，从同一提交的 `website/changelog.md` 提取对应版本标题下的摘要。`publishedAt` 使用安装包上传当天的北京时间。若只有「尚未发布」且缺少本版摘要，先归档更新日志并重新构建。
 
-脚本会检查三个 R2 地址，再一起写入清单。保留官网首页地址，同版本保留 `downloads.dsh`，换版本时将旧插件地址清空。命令不需要 R2 密钥，不会自动提交或部署。**选择旧提交也会把清单切换到旧版**，请先预览。省略 `--commit` 时仍按 npm 已发布版本同步。
+脚本会检查三个 R2 地址，再一起写入清单并保留官网首页地址。命令不需要 R2 密钥，不会自动提交或部署。**选择旧提交也会把清单切换到旧版**，请先预览。省略 `--commit` 时仍按 npm 已发布版本同步。
 
 #### R2 上传如何配置？
 
@@ -210,7 +210,6 @@ git diff -- website/public/version.json
 | `downloads.win-x64` | `stablog-X.Y.Z-win-x64.exe` | 在浏览器中下载，手动安装 |
 | `downloads.mac-arm64` | `stablog-X.Y.Z-mac-arm64.dmg` | 在浏览器中下载，手动安装 |
 | `downloads.mac-x64` | `stablog-X.Y.Z-mac-x64.dmg` | 在浏览器中下载，手动安装 |
-| `downloads.dsh` | `dsh-plugin-stablog-X.Y.Z.tgz`，可选 | 官网提供手动下载，插件内通过 DSH 更新 |
 
 未上架的地址留 `null`。没有对应地址的桌面端不会提示升级。通过 npm 同步同一版本时保留桌面地址，按提交同步时替换三个桌面地址。无需手填文件大小、校验值或额外的更新文件。
 
@@ -226,7 +225,9 @@ pnpm prepare:electron
 
 ### DSH 插件
 
-执行 `pnpm build:dsh` 编译本地插件。正式发布可用 `pnpm publish:dsh`，它和 `pnpm run publish-prod` 调用同一套脚本。
+执行 `pnpm build:dsh` 编译本地插件。开发时如需在 DSH 中验证未发布的代码，在仓库根目录运行 `npm pack`，再在「添加插件」中输入生成的 `.tgz` 的绝对路径。
+
+正式发布可用 `pnpm publish:dsh`，它和 `pnpm run publish-prod` 调用同一套脚本。
 
 先提交要发布的代码并确认 Git 工作区干净，然后用有发布权限的账号登录 npm 官方 registry。
 
@@ -240,7 +241,7 @@ npm login --registry=https://registry.npmjs.org/
 
 npm 上传并核验成功后，脚本从所有已发布版本中按 SemVer 选出最高版本，包含预发布版。脚本将版本号、按北京时间计算的发布日期、变更说明和官网地址同步到 [文档站版本清单](website/public/version.json)，有变更时单独提交。推送并部署文档站后，新清单生效。
 
-官网可在 `downloads.dsh` 填入插件离线包的镜像或网盘链接。也可以将 npm 发布时生成的原包作为 GitHub Release `v<版本号>` 的附件上传，文件名为 `dsh-plugin-stablog-<版本号>.tgz`。没有手填镜像时，同步脚本会自动查找与 npm 原包一致的附件并填写地址。插件弹窗优先打开 DSH 插件详情页，也可以复制更新提示词。插件发版脚本不会自动创建 GitHub Release。
+DSH 插件通过 npm 分发，版本清单只维护三个桌面安装包的下载地址。用户可以复制官网的安装提示词，或在 DSH 的「插件 → 添加插件」输入 `dsh-plugin-stablog@latest`。更新时可从工作台打开 DSH 插件详情页，也可以复制更新提示词。
 
 若 npm 已发布，仅需修复版本清单，运行 `pnpm run sync-version`，检查并提交清单后部署文档站即可。这个命令不会发布 npm 包或自动提交。
 

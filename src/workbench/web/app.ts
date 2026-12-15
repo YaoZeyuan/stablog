@@ -1520,13 +1520,9 @@ confirmCache.addEventListener('click', async () => {
   }
 })
 
-const pageviewSwitch = element<HTMLInputElement>('pageviews')
-const pageviewError = element('pageview-error')
 const analyticsOrigin = 'https://stablog.yaozeyuan.online'
-let analyticsPage = '/dsh-analytics.html'
 let pageviewFrame: HTMLIFrameElement | undefined
 let pendingViews: View[] | undefined
-let preferenceRevision = 0
 
 // 只给独立统计页传固定标签名。工作台的 URL 含会话令牌，不能交给第三方脚本。
 function recordPageview(tab: View) {
@@ -1540,13 +1536,7 @@ function recordPageview(tab: View) {
   pageviewFrame.contentWindow?.postMessage({ type: 'stablog:pageview', view: tab }, analyticsOrigin)
 }
 
-function setPageviews(enabled: boolean) {
-  if (!enabled) {
-    pageviewFrame?.remove()
-    pageviewFrame = undefined
-    pendingViews = undefined
-    return
-  }
+function startPageviews(distribution: State['distribution']) {
   if (pageviewFrame) return
   const frame = node('iframe')
   frame.hidden = true
@@ -1561,28 +1551,15 @@ function setPageviews(enabled: boolean) {
   }, { once: true })
   pageviewFrame = frame
   pendingViews = [view]
-  frame.src = analyticsOrigin + analyticsPage
+  frame.src = analyticsOrigin + (distribution === 'electron' ? '/electron-analytics.html' : '/dsh-analytics.html')
   document.body.append(frame)
 }
 
-pageviewSwitch.addEventListener('change', async () => {
-  const enabled = pageviewSwitch.checked
-  pageviewSwitch.disabled = true
-  pageviewError.hidden = true
-  if (!enabled) setPageviews(false)
-  try {
-    const response = await post('/api/pageviews', { enabled })
-    if ((await response.json()).enabled !== enabled) throw new Error('开关状态未确认')
-    if (enabled) setPageviews(true)
-  } catch {
-    pageviewSwitch.checked = !enabled
-    pageviewError.textContent = '未能保存选择，本页已停止统计。请重新设置。'
-    pageviewError.hidden = false
-  } finally {
-    preferenceRevision++
-    pageviewSwitch.disabled = false
-  }
-})
+function stopPageviews() {
+  pageviewFrame?.remove()
+  pageviewFrame = undefined
+  pendingViews = undefined
+}
 
 async function refreshState(force = false) {
   if (statePending && !force) return
@@ -1592,20 +1569,13 @@ async function refreshState(force = false) {
     if (dailyDialog.open && details) path += '&focusJob=' + encodeURIComponent(details.jobId)
   }
   // 翻页、筛选和删除可以抢先发出请求。较早的轮询返回时不再覆盖最新选择。
-  const revision = preferenceRevision
   const request = read<State>(path)
   statePending = request
   try {
     const state = await request
     if (statePending !== request) return
     element('current-version').textContent = 'v' + state.version
-    // 其他工作台窗口也可修改开关，忽略本次保存之前发出的轮询。
-    if (typeof state.pageviews === 'boolean' && revision === preferenceRevision && !pageviewSwitch.disabled && pageviewError.hidden) {
-      analyticsPage = state.distribution === 'electron' ? '/electron-analytics.html' : '/dsh-analytics.html'
-      element('pageview-preference').hidden = false
-      pageviewSwitch.checked = state.pageviews
-      setPageviews(state.pageviews)
-    }
+    if (state.pageviews) startPageviews(state.distribution)
     if (!clearingCache) displayCache(state)
     const busy = state.jobs.some(job => canPause.has(job.status))
     element('cache-busy').hidden = !busy
@@ -3059,7 +3029,7 @@ if (validSession) {
     void refreshState().catch(onError)
   }, 2500)
   window.addEventListener('pagehide', () => {
-    setPageviews(false)
+    stopPageviews()
     stopLogPolling()
     window.clearInterval(timer)
     window.clearInterval(versionTimer)

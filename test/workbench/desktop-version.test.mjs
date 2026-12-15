@@ -41,7 +41,7 @@ function installer(length = '123') {
   return new Response(null, { headers: { 'content-length': length } })
 }
 
-test('按短哈希预览和完整哈希同步使用同一提交的源码，保留同版插件，重跑可替换桌面目录', async t => {
+test('按短哈希预览和完整哈希同步使用同一提交的源码，丢弃旧插件链接，重跑可替换桌面目录', async t => {
   const { file, cwd, commit, index } = fixture(t)
   const heads = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -58,9 +58,9 @@ test('按短哈希预览和完整哈希同步使用同一提交的源码，保�
   assert.equal(readFileSync(file, 'utf8'), original)
   const prefix = `${cdn}/${version}-${timestamp}/stablog-${version}-`
   const downloads = {
-    'win-x64': prefix + 'win-x64.exe', 'mac-arm64': prefix + 'mac-arm64.dmg', 'mac-x64': prefix + 'mac-x64.dmg', dsh,
+    'win-x64': prefix + 'win-x64.exe', 'mac-arm64': prefix + 'mac-arm64.dmg', 'mac-x64': prefix + 'mac-x64.dmg',
   }
-  assert.deepEqual(heads, Object.values(downloads).slice(0, 3))
+  assert.deepEqual(heads, Object.values(downloads))
   const expected = { version, publishedAt: '2026-12-15', changes: ['本次构建'], downloads }
   assert.deepEqual(preview, { commit, changed: true, manifest: { schemaVersion: 1, homepageUrl, ...expected } })
   assert.deepEqual(await syncDesktopVersion(commit, { file, cwd }), preview)
@@ -77,7 +77,7 @@ test('版本变化时清除旧插件链接，避免把新版用户引到旧包',
   t.mock.method(globalThis, 'fetch', async (_, options) => options.method === 'GET' ? Response.json(index) : installer())
   await syncDesktopVersion(commit, { file, cwd })
   assert.equal(siteRelease(file).version, version)
-  assert.equal(siteRelease(file).downloads.dsh, null)
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(file, 'utf8')).downloads, 'dsh'), false)
 })
 
 test('无效提交、未上传、索引与源码不符、下载缺失或空文件均保留原清单', async t => {

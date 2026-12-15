@@ -66,8 +66,8 @@ async function loadForm() {
   return { browser, start, end, field }
 }
 
-test('统计开启时仅发送固定标签，加载时暂存切换，关闭后丢弃未发送的记录', async () => {
-  const { browser, field } = await loadForm()
+test('统计只初始化一次，仅发送固定标签，离开页面后丢弃未发送的记录', async () => {
+  const { browser } = await loadForm()
   enableMarkup(browser)
   const frames = []
   const messages = []
@@ -76,16 +76,9 @@ test('统计开启时仅发送固定标签，加载时暂存切换，关闭后�
     frame.remove = () => { frame.removed = true }
     frame.contentWindow = { postMessage: (data, origin) => messages.push([structuredClone(data), origin]) }
   } }
-  const toggle = field('pageviews')
-  const changes = []
-  browser.post = async (path, { enabled }) => {
-    changes.push([path, enabled])
-    return Response.json({ enabled })
-  }
   browser.recordPageview('config')
   assert.equal(frames.length, 0)
-  toggle.checked = true
-  await toggle.change()
+  browser.startPageviews('dsh')
   const [frame] = frames
   const origin = 'https://stablog.yaozeyuan.online'
   assert.equal(frame.src, origin + '/dsh-analytics.html')
@@ -94,25 +87,19 @@ test('统计开启时仅发送固定标签，加载时暂存切换，关闭后�
   browser.recordPageview('jobs')
   assert.equal(messages.length, 0)
   frame.load()
-  browser.setPageviews(true)
+  browser.startPageviews('dsh')
   browser.recordPageview('logs?uid=42')
   browser.recordPageview('logs')
   assert.equal(frames.length, 1)
   assert.deepEqual(messages, ['config', 'jobs', 'logs'].map(view => [{ type: 'stablog:pageview', view }, origin]))
-  toggle.checked = false
-  await toggle.change()
+  browser.stopPageviews()
   assert.equal(frame.removed, true)
-  assert.deepEqual(changes, [['/api/pageviews', true], ['/api/pageviews', false]])
-  browser.setPageviews(true)
-  browser.setPageviews(false)
+  browser.startPageviews('electron')
+  assert.equal(frames[1].src, origin + '/electron-analytics.html')
+  browser.stopPageviews()
   frames[1].load()
   browser.recordPageview('archives')
   assert.equal(messages.length, 3)
-  browser.post = async () => { throw new Error('保存失败') }
-  toggle.checked = true
-  await toggle.change()
-  assert.equal(toggle.checked, false)
-  assert.equal(field('pageview-error').hidden, false)
   assert.equal(frames.length, 2)
 })
 

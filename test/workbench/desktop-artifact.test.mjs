@@ -26,12 +26,12 @@ test('三个构建平台根据本机架构确定安装包名称，未支持的�
   assert.throws(() => installerName(targets[0], 'invalid'))
 })
 
-test('只填四个下载地址，首页和下载页共用同一份版本、日期和说明', async t => {
+test('首页和下载页共用三份桌面地址，忽略旧清单中的插件链接', async t => {
   const dir = await directory(t)
   const file = join(dir, 'version.json')
-  const downloads = { 'win-x64': null, 'mac-arm64': null, 'mac-x64': null, dsh: null }
-  const readSite = async () => {
-    await writeFile(file, JSON.stringify({ schemaVersion: 1, ...common, downloads }))
+  const downloads = { 'win-x64': null, 'mac-arm64': null, 'mac-x64': null }
+  const readSite = async (links = downloads) => {
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, ...common, downloads: links }))
     return siteRelease(file)
   }
   assert.deepEqual(await readSite(), { ...common, downloads })
@@ -45,17 +45,9 @@ test('只填四个下载地址，首页和下载页共用同一份版本、日�
     downloads[target.id] = 'https://example.org/' + name
     assert.deepEqual(await readSite(), { ...common, downloads })
   }
-  for (const dsh of ['https://pan.example.org/s/123?key=1',
-    'https://github.com/YaoZeyuan/stablog/releases/download/v4.3.0/dsh-plugin-stablog-4.3.0.tgz']) {
-    downloads.dsh = dsh
-    assert.deepEqual(await readSite(), { ...common, downloads })
+  for (const dsh of [null, 'https://example.org/plugin.tgz', 'invalid']) {
+    assert.deepEqual(await readSite({ ...downloads, dsh }), { ...common, downloads })
   }
-  for (const dsh of ['http://example.org/test.tgz', 'https://example.org/dsh-plugin-stablog-4.2.1.tgz',
-    'https://github.com/example/repo/actions/runs/1/artifacts/2', downloads['win-x64']]) {
-    downloads.dsh = dsh
-    await assert.rejects(readSite(), /downloads.dsh/)
-  }
-  downloads.dsh = null
   downloads['mac-x64'] = downloads['mac-arm64']
   await assert.rejects(readSite(), /mac-x64/)
 })

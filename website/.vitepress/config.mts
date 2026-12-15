@@ -44,8 +44,6 @@ export default defineConfig({
   transformPageData(page) {
     if (page.relativePath === 'desktop.md' || page.relativePath === 'index.md') {
       page.frontmatter.release = siteRelease(new URL('../public/version.json', import.meta.url))
-    } else if (page.relativePath === 'guide/install.md') {
-      page.frontmatter.dshDownload = siteRelease(new URL('../public/version.json', import.meta.url)).downloads.dsh
     }
   },
   buildEnd({ outDir }) {

@@ -6,15 +6,13 @@ import { z } from 'zod'
 const manifestUrl = 'https://stablog.yaozeyuan.online/version.json'
 // 短时间重复打开工作台复用同一次查询。缓存有效期短于页面每 6 小时的定时检查。
 const cacheMs = 60 * 60 * 1000
+// DSH 通过 npm 更新插件，版本检查只读取发布信息，忽略新旧清单中的下载地址。
 const manifest = z.object({
   schemaVersion: z.literal(1),
   version: z.string().refine(value => /^\d/.test(value) && value.trim() === value && !!semver.valid(value)),
   publishedAt: z.string().trim().min(1),
   changes: z.array(z.string().trim().min(1)).min(1),
   homepageUrl: z.literal('https://stablog.yaozeyuan.online/'),
-  downloads: z.object({ dsh: z.string().nullish() }).optional().catch(null),
-  // 兼容官网仍在提供的旧清单。新清单明确留空时不能退回旧链接。
-  downloadUrl: z.string().optional().catch(undefined),
 })
 
 type Release = {
@@ -23,7 +21,6 @@ type Release = {
   publishedAt?: string
   changes?: string[]
   homepageUrl?: string
-  downloadUrl?: string
 }
 
 export function createVersionCheck(dataDir: string, current: string, fetcher = fetch) {
@@ -39,13 +36,9 @@ export function createVersionCheck(dataDir: string, current: string, fetcher = f
       signal: AbortSignal.timeout(5000), redirect: 'error', cache: 'no-store', credentials: 'omit',
     })
     if (!response.ok) throw new Error('版本清单请求失败，HTTP ' + response.status)
-    const { version, publishedAt, changes, homepageUrl, downloads, downloadUrl } = manifest.parse(await response.json())
+    const { version, publishedAt, changes, homepageUrl } = manifest.parse(await response.json())
     if (!semver.gt(version, current)) return { current }
-
-    // 桌面版的下载地址不参与插件版本判断。
-    const dsh = downloads === undefined ? downloadUrl : downloads?.dsh
-    const expected = `https://github.com/YaoZeyuan/stablog/releases/download/v${version}/dsh-plugin-stablog-${version}.tgz`
-    return { current, update: version, publishedAt, changes, homepageUrl, downloadUrl: dsh === expected ? dsh : undefined }
+    return { current, update: version, publishedAt, changes, homepageUrl }
   }
 
   async function check(manual = false) {

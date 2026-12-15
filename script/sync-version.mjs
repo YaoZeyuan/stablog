@@ -2,8 +2,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
+import { targets } from '../packages/electron/platform.cjs'
 import { readBuildSource, readDesktopBuild } from './desktop-build.mjs'
-import { githubDownloadUrl, pluginDownloadUrl } from './github-release.mjs'
 
 export const registry = 'https://registry.npmjs.org/'
 export const versionFile = 'website/public/version.json'
@@ -75,7 +75,7 @@ function releaseManifest(version, stamp, text) {
     publishedAt: new Date(stamp).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
     changes,
     homepageUrl: 'https://stablog.yaozeyuan.online/',
-    downloads: { 'win-x64': null, 'mac-arm64': null, 'mac-x64': null, dsh: null },
+    downloads: Object.fromEntries(targets.map(({ id }) => [id, null])),
   }
 }
 
@@ -86,13 +86,11 @@ function existing(file) {
 export function syncVersion(manifest, file = siteFile) {
   const before = existing(file)
   const previous = before.trim() ? JSON.parse(before) : {}
-  // 从 npm 同步同一版本时保留已经验收的桌面地址。
-  const downloads = { ...manifest.downloads }
-  if (previous.version === manifest.version) {
-    for (const target of ['win-x64', 'mac-arm64', 'mac-x64']) {
-      const url = previous.downloads?.[target]
-      if (typeof url === 'string' && url.trim()) downloads[target] = url
-    }
+  // DSH 直接从 npm 安装。只保留同版本已验收的桌面地址，忽略旧清单中的插件链接。
+  const downloads = {}
+  for (const { id } of targets) {
+    const url = previous.version === manifest.version && previous.downloads?.[id]
+    downloads[id] = typeof url === 'string' && url.trim() ? url : manifest.downloads?.[id] ?? null
   }
   const next = JSON.stringify({ ...manifest, downloads }, null, 2) + '\n'
   if (before === next) return false
@@ -100,14 +98,9 @@ export function syncVersion(manifest, file = siteFile) {
   return true
 }
 
-export async function syncPublishedVersion(published, { beforeWrite, file = siteFile, text, lookup = githubDownloadUrl } = {}) {
+export async function syncPublishedVersion(published, { beforeWrite, file = siteFile, text } = {}) {
   const previous = existing(file)
   const manifest = versionManifest(published, text)
-  const prior = previous.trim() ? JSON.parse(previous) : {}
-  const plugin = prior.version === manifest.version && pluginDownloadUrl(manifest.version, prior.downloads?.dsh)
-  manifest.downloads.dsh = plugin && new URL(plugin).hostname !== 'github.com'
-    ? plugin
-    : await lookup(manifest.version, published.versions[manifest.version].dist?.integrity) ?? null
   beforeWrite?.()
   if (previous !== existing(file)) throw new Error('同步期间文档站版本清单已被修改，未覆盖本地改动')
   return syncVersion(manifest, file)
@@ -121,10 +114,7 @@ export async function syncDesktopVersion(hash, { file = siteFile, cwd, dryRun = 
   const { timestamp, downloads } = await readDesktopBuild(source)
   const manifest = releaseManifest(version, timestamp, text)
   manifest.homepageUrl = previous.homepageUrl ?? manifest.homepageUrl
-  Object.assign(manifest.downloads, downloads)
-  if (previous.version === version) {
-    manifest.downloads.dsh = pluginDownloadUrl(version, previous.downloads?.dsh)
-  }
+  manifest.downloads = downloads
   const next = JSON.stringify(manifest, null, 2) + '\n'
   if (!dryRun && next !== before) {
     if (existing(file) !== before) throw new Error('同步期间文档站版本清单已被修改，未覆盖本地改动')
