@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
-  "version": "4.2.2",
+  "version": "4.2.3",
   "publishedAt": "2026-12-15",
   "changes": [
-    "新增 Windows x64、Apple 芯片 Mac 和 Intel Mac 桌面版，无需安装 DSH 或 Node.js。桌面版与 DSH 插件分开保存档案，可以用 JSON 转移微博。",
-    "官网按当前电脑推荐可用的安装包。桌面版发现新版后，点「下载新版」即可在浏览器中下载，完成后手动安装。",
-    "DSH 插件从 stablog-4-weibo 更名为 dsh-plugin-stablog。请按安装指南添加新插件。以后更新时，可以从工作台直接打开 DSH 插件详情，或复制更新提示词。",
-    "修复系统恰好分配到浏览器保留端口时，工作台偶尔打不开的问题。",
-    "桌面版和 DSH 插件可分别开启页面访问统计，默认关闭。开启后只统计四个主标签的浏览次数，不包含工作台地址和会话令牌。"
+    "Windows 和 macOS 应用及安装包改用与官网一致的绿色书本图标。Windows 卸载程序也使用新图标。",
+    "DSH 等待本机备份服务启动的上限从 20 秒延长到 60 秒，服务就绪后立即打开工作台。",
+    "修复 Windows 上点击「打开缓存所在文件夹」后窗口可能被隐藏的问题。「缓存与日志」弹框现在可以查看和复制完整路径。",
+    "桌面版和 DSH 插件自动统计四个主标签的浏览次数，移除统计开关。旧版的关闭设置不再生效。",
+    "DSH 通过 npm 安装和更新插件。官网保留安装提示词和包名，移除离线包下载入口。",
+    "简化日期筛选和运行日志中的时间提示，日期范围和排序规则保持不变。"
   ],
   "homepageUrl": "https://stablog.yaozeyuan.online/",
   "downloads": {
-    "win-x64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-win-x64.exe",
-    "mac-arm64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-mac-arm64.dmg",
-    "mac-x64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-mac-x64.dmg"
+    "win-x64": null,
+    "mac-arm64": null,
+    "mac-x64": null
   }
 }
