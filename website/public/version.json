@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "version": "4.2.1",
-  "publishedAt": "2026-12-14",
+  "version": "4.2.2",
+  "publishedAt": "2026-12-15",
   "changes": [
-    "修复一条异常微博导致整页无法保存、后续抓取停住的问题。其余微博会正常保存，任务继续翻页。",
-    "修复导出大型 JSON 档案时长时间停在「正在保存」的问题。每读取 1,000 条更新一次进度，支持取消。",
-    "微博总数变化或出现重复记录时，先翻完列表再去重核对。仍有异常的时段会自动按周、按天重查。",
-    "长微博或文章明确限制查看时，保留能看到的内容，减少无效重试。",
-    "新增缓存和日志占用统计，支持手动清理。备份任务启动时会自动清理旧日志。"
+    "新增 Windows x64、Apple 芯片 Mac 和 Intel Mac 桌面版，无需安装 DSH 或 Node.js。桌面版与 DSH 插件分开保存档案，可以用 JSON 转移微博。",
+    "官网按当前电脑推荐可用的安装包。桌面版发现新版后，点「下载新版」即可在浏览器中下载，完成后手动安装。",
+    "DSH 插件从 stablog-4-weibo 更名为 dsh-plugin-stablog。请按安装指南添加新插件。以后更新时，可以从工作台直接打开 DSH 插件详情，或复制更新提示词。",
+    "修复系统恰好分配到浏览器保留端口时，工作台偶尔打不开的问题。",
+    "桌面版和 DSH 插件可分别开启页面访问统计，默认关闭。开启后只统计四个主标签的浏览次数，不包含工作台地址和会话令牌。"
   ],
   "homepageUrl": "https://stablog.yaozeyuan.online/",
   "downloads": {
-    "win-x64": null,
-    "mac-arm64": null,
-    "mac-x64": null,
+    "win-x64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-win-x64.exe",
+    "mac-arm64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-mac-arm64.dmg",
+    "mac-x64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-mac-x64.dmg",
     "dsh": null
   }
 }
