@@ -94,8 +94,8 @@ export default function renderCatalog(title: string, days: TypeWeiboListByDay[],
           <h1>{title}</h1>
           {first && <p>{uid && <span>UID {uid}</span>}<span>{first}{last !== first && ` 至 ${last}`}</span></p>}
           <div className="summary">
-            <span><strong>{total.toLocaleString('zh-CN')}</strong> 条微博</span>
-            <span><strong>{records.length.toLocaleString('zh-CN')}</strong> 天有微博</span>
+            <span><strong>{records.length.toLocaleString('zh-CN')}</strong>天<br />发布过</span>
+            <span><strong>{total.toLocaleString('zh-CN')}</strong>条<br />微博</span>
           </div>
         </header>
         {first ? <>

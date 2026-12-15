@@ -14,6 +14,16 @@ function collect(node, tagName) {
   ]
 }
 
+function deferredCards(page) {
+  const html = page.childNodes.find(node => node.tagName === 'html')
+  const body = html.childNodes.find(node => node.tagName === 'body')
+  const container = body.childNodes.find(node => node.tagName === 'div')
+  assert.ok(container.attrs.some(attr => attr.name === 'class' && attr.value === 'container'))
+  assert.deepEqual(container.childNodes.map(node => node.tagName), ['template'])
+  assert.equal(collect(page, 'img').length, 0, '可见卡片挂载前不应加载整页图片')
+  return container.childNodes[0].content
+}
+
 const localImage = /^\/archive-images\/[a-f0-9]{64}$/
 
 test('不同账号的原图和表情标签均使用内置图片，预览和两份 ZIP 只下载普通配图', async t => {
@@ -73,7 +83,9 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
   assert.equal(imageRequests.length, 0)
 
   const page = parse(html)
-  assert.ok(collect(page, 'a').some(link => link.href === 'https://example.test/link'
+  const cards = deferredCards(page)
+  assert.ok(cards.childNodes[0].attrs.some(attr => attr.name === 'data-post-id' && attr.value === '4201'))
+  assert.ok(collect(cards, 'a').some(link => link.href === 'https://example.test/link'
     && link.target === '_blank' && link.rel === 'noopener noreferrer'))
   const css = collect(page, 'link').map(link => link.href)
   assert.ok(css.includes('/css/customer.css'))
@@ -82,11 +94,15 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
   for (const path of [...css, '/font/iconfont.ttf', '/image/sprite.svg']) {
     assert.equal((await fetch(base + path)).status, 200)
   }
-  const sources = collect(page, 'img').filter(img => img.class !== 'wb-emoticon').map(img => img.src)
+  const sources = collect(cards, 'img').filter(img => img.class !== 'wb-emoticon').map(img => img.src)
   assert.equal(sources.length, 2)
   assert.ok(sources.every(path => localImage.test(path)))
-  assert.ok(collect(page, 'a').some(link => link.href === sources[1] && !link.target))
-  assert.ok(collect(page, 'img').some(img => img.src === sources[0] && img.tabindex === '0'))
+  assert.ok(collect(cards, 'a').some(link => link.href === sources[1] && !link.target))
+  assert.ok(collect(cards, 'img').some(img => img.src === sources[0] && img.tabindex === '0'))
+  const refresh = await fetch(previewUrl + '?ids=4201', { headers: { 'x-stablog-session': token } })
+  const refreshed = parse((await refresh.json()).html)
+  assert.equal(collect(refreshed, 'template').length, 0, '按 ID 补全时直接返回可替换的卡片')
+  assert.deepEqual(collect(refreshed, 'img'), collect(cards, 'img'))
   const avatarResponse = await fetch(base + sources[0])
   assert.equal(avatarResponse.headers.get('content-type'), 'image/gif')
   assert.equal(imageRequests.length, 0)
@@ -96,8 +112,8 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
   const { html: secondHtml } = await second.json()
   assert.ok(secondHtml.includes('[未知表情_12345]'))
   const faces = doc => collect(doc, 'img').filter(img => img.class === 'wb-emoticon')
-  const existing = faces(page)
-  const labels = faces(parse(secondHtml))
+  const existing = faces(cards)
+  const labels = faces(deferredCards(parse(secondHtml)))
   assert.deepEqual(existing.map(img => img.alt), ['[允悲]'])
   assert.deepEqual(labels.map(img => img.alt), ['[yunbei]', '[允悲]', '[手套]'])
   const png = existing[0].src

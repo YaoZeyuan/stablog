@@ -225,10 +225,19 @@ class Base {
   }
 
   static generateFooterGuideAction({ date, previous, next }: { date: string; previous?: string; next?: string }) {
+    const icon = (path: string) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={path} /></svg>
+    const back = icon('M20 12H4m7-7-7 7 7 7')
+    const forward = icon('M4 12h16m-7-7 7 7-7 7')
     return <nav className="footer-container" aria-label="按日期阅读" key="footer-guide">
-      {previous ? <a title={previous} href={`./${previous}.html`}>上一页</a> : <span>上一页</span>}
-      <a className="back-to-calendar" href={`../index.html#day-${date}`}>返回目录<small>{date}</small></a>
-      {next ? <a title={next} href={`./${next}.html`}>下一页</a> : <span>下一页</span>}
+      {previous
+        ? <a rel="prev" href={`./${previous}.html`}>上一页{back}<time dateTime={previous}>{previous}</time></a>
+        : <span aria-disabled="true">上一页{back}<small>本卷首页</small></span>}
+      <a className="back-to-calendar" href={`../index.html#day-${date}`}>
+        返回目录{icon('M3 5h1m5 0h12M3 12h1m5 0h12M3 19h1m5 0h12')}<time dateTime={date}>{date}</time>
+      </a>
+      {next
+        ? <a rel="next" href={`./${next}.html`}>下一页{forward}<time dateTime={next}>{next}</time></a>
+        : <span aria-disabled="true">下一页{forward}<small>本卷末页</small></span>}
     </nav>
   }
 

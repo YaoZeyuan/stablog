@@ -1209,6 +1209,20 @@ test('图片模式默认自动，保留原图或无图的选择，旧模式回�
   assert.equal((await jobs.inspect(old.id)).config.imageQuilty, 'auto')
 })
 
+test('HTML 每卷默认 5000 条，允许更大的正整数，拒绝无效条数', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const offline = { ...config, isSkipFetch: true, exportHtml: true, exportPdf: false }
+  for (const volumeSplitCount of [0, -1, 5000.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(jobs.create({ ...offline, volumeSplitCount }), { status: 400, code: 'INVALID_CONFIG' })
+  }
+  for (const volumeSplitCount of [undefined, 5001, 10000]) {
+    const job = await jobs.create({ ...offline, volumeSplitCount })
+    assert.equal(job.config.volumeSplitCount, volumeSplitCount ?? 5000)
+    await state(jobs, 'complete', job.id)
+  }
+})
+
 test('任务按年默认 5000 MB，指定的上限优先，超出范围时拒绝创建', async t => {
   const f = await fixture(t)
   const jobs = await f.open()

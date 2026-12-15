@@ -31,8 +31,9 @@ header {
 .brand svg { width: 26px }
 h1 { grid-column: 1; font-size: clamp(23px, 3vw, 32px); line-height: 1.4; overflow-wrap: anywhere }
 header p { grid-column: 1; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; color: var(--muted) }
-.summary { grid-column: 2; grid-row: 1 / 4; gap: 24px; font-size: 14px; color: var(--muted) }
-.summary strong { display: block; font-size: 27px; line-height: 1.4; color: var(--green) }
+.summary { grid-column: 2; grid-row: 1 / 4; gap: 24px; font-size: 14px; color: var(--muted); text-align: center }
+.summary span { white-space: nowrap }
+.summary strong { margin-right: 3px; font-size: 27px; line-height: 1.4; color: var(--green) }
 .summary span + span { border-left: 1px solid var(--line); padding-left: 24px }
 .guide { margin: 22px 0 14px; color: var(--muted); font-size: 14px }
 .years, .months { display: flex; flex-wrap: wrap; gap: 7px }
@@ -109,7 +110,7 @@ h3 { justify-content: space-between; margin: 0 4px 10px; font-size: 18px }
   main { padding-top: 22px }
   header { grid-template-columns: 1fr; padding-bottom: 18px }
   .summary { grid-column: 1; grid-row: auto; margin-top: 5px; gap: 16px }
-  .summary strong { display: inline; font-size: 19px }
+  .summary strong { font-size: 19px }
   .summary span + span { padding-left: 16px }
   .guide { font-size: 13px; margin-top: 16px }
   .year-link { padding: 6px 11px }

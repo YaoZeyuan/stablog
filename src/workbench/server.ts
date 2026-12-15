@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { createWeiboAuth } from './auth.js'
 import { hasPdfBrowser } from './system-browser.js'
 import { createArchivePreview } from './archive-preview.js'
+import { createArchivePages } from './archive-pages.js'
 import { locateArchivePage, searchArchive } from './archive-search.js'
 import { countArchiveExport, exportArchive, importArchive } from './archive-transfer.js'
 import { sendArtifact, sendAllArtifacts } from './artifact-download.js'
@@ -28,6 +29,8 @@ const web = new URL('./web/', import.meta.url)
 const assetTypes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/archive-pager.js', ['archive-pager.js', 'text/javascript; charset=utf-8']],
+  ['/archive-pager.css', ['archive-pager.css', 'text/css; charset=utf-8']],
   ['/log-events.js', ['log-events.js', 'text/javascript; charset=utf-8']],
   ['/image-viewer.js', ['image-viewer.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
@@ -83,7 +86,7 @@ function dataLease(dataDir: string) {
 }
 
 type DevOptions = {
-  readScript(file: string): Promise<string>
+  readWebAsset(file: string): Promise<string>
   ready(): { loadMs: number; initMs: number; durationMs: number }
 }
 
@@ -130,6 +133,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
     const cachePath = await cache.prepare()
     await mkdir(config.outputPath, { recursive: true })
     const preview = createArchivePreview(config.resourcePath, config.imgCachePath, session)
+    const archivePages = createArchivePages(knex, preview)
     const Fetcher = require('../command/fetch/customer.js').default as typeof import('../command/fetch/customer.js').default
     const logger = require('../library/logger.js').default as typeof import('../library/logger.js').default
     const accounts = require('../model/mblog_user.js').default as typeof import('../model/mblog_user.js').default
@@ -160,7 +164,8 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         const method = request.method
         if (method === 'GET' && assetTypes.has(path)) {
           const [file, type] = assetTypes.get(path)
-          const asset = dev && file.endsWith('.js') ? await dev.readScript(file) : await readFile(new URL(file, web))
+          const asset = dev && (file.endsWith('.js') || file === 'archive-pager.css')
+            ? await dev.readWebAsset(file) : await readFile(new URL(file, web))
           response.writeHead(200, {
             'Content-Type': type,
             'Cache-Control': 'no-store',
@@ -181,7 +186,11 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             ? await jobs.page(integer(params.get('jobPage'), 1, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
               params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
             : { jobs: await jobs.list() }
-          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, distribution, pageviews, cachePath, ...cache.usage })
+          const watch = params.get('preview')
+          const changes = watch ? await archivePages.refresh(watch, result.jobs).catch(error => {
+            diagnostics.record('service', { event: 'archive_preview_failed', error })
+          }) : undefined
+          return json(response, { auth: auth.status(), ...result, preview: changes, requestIntervalMs, version, distribution, pageviews, cachePath, ...cache.usage })
         }
         if (method === 'POST' && path === '/api/cache/open') {
           if (url.search || request.headers['transfer-encoding'] || Number(request.headers['content-length'])) {
@@ -334,21 +343,25 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             const records = await knex('total_mblog').where('account_uid', uid).whereIn('id', ids).pluck('raw_json')
             return json(response, { html: preview.render(records.map(value => JSON.parse(value))), total: records.length })
           }
-          const limit = integer(url.searchParams.get('limit'), 30, 1, 100)
+          const params = url.searchParams
+          const pageSize = integer(params.get('pageSize') ?? params.get('limit'), archive[2] ? 20 : 30, 1, 100)
           const anchor = url.searchParams.get('anchor')
           if (anchor !== null && !/^\d{1,25}$/.test(anchor)) throw new HttpError(400, '微博 ID 无效')
           const { rows, total, offset } = await knex.transaction(async trx => {
-            const offset = anchor ? await locateArchivePage(trx, uid, anchor, order, limit)
-              : integer(url.searchParams.get('offset'), 0, 0, 10000000)
-            if (offset === undefined) throw new HttpError(404, '该微博已不在当前档案中，请重新搜索')
             const filter = trx('total_mblog').where('account_uid', uid)
-            const total = await filter.clone().count({ total: '*' }).first()
-            const rows = await filter.select('raw_json').orderBy('post_publish_at', order).orderBy('id', order).limit(limit).offset(offset)
+            const total = Number((await filter.clone().count({ total: '*' }).first())?.total ?? 0)
+            // 在同一个快照里确定目标页和边界。删除、重抓后原页码可能已经不存在。
+            const page = Math.min(integer(params.get('page'), 1, 1, Number.MAX_SAFE_INTEGER), Math.max(1, Math.ceil(total / pageSize)))
+            const offset = anchor ? await locateArchivePage(trx, uid, anchor, order, pageSize)
+              : params.has('page') ? (page - 1) * pageSize : integer(params.get('offset'), 0, 0, 10000000)
+            if (offset === undefined) throw new HttpError(404, '该微博已不在当前档案中，请重新搜索')
+            const rows = await filter.select('raw_json').orderBy('post_publish_at', order).orderBy('id', order).limit(pageSize).offset(offset)
             return { rows, total, offset }
           })
           const posts = rows.map(row => JSON.parse(row.raw_json))
-          const count = Number(total?.total ?? 0)
-          return json(response, archive[2] ? { html: preview.render(posts), total: count, ...(anchor && { offset }) } : { posts, total: count })
+          if (!archive[2]) return json(response, { posts, total })
+          const result = await archivePages.render(uid, posts)
+          return json(response, { ...result, total, offset, page: Math.floor(offset / pageSize) + 1, pageSize })
         }
         throw new HttpError(404, '稳部落接口不存在')
       } catch (error) {

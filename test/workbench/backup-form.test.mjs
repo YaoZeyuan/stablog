@@ -63,6 +63,11 @@ async function loadForm() {
     },
   })
   new Script(app).runInContext(browser)
+  // Arco 的浏览器入口由 esbuild 单独打包，表单测试只记录提交给分页器的状态。
+  browser.updateArchivePaging = async (disabled = false) => {
+    const { page, pageSize, total } = new Script('archivePagingState').runInContext(browser)
+    Object.assign(field('archive-paging'), { current: page, pageSize, total, disabled, onChange: browser.changeArchivePage })
+  }
   return { browser, start, end, field }
 }
 
@@ -304,11 +309,11 @@ test('分卷表单使用共用的年份开关，HTML 和 PDF 分别限制条数�
   assert.match(html, /\bhidden\b/)
   assert.match(html, /\bdisabled\b/)
   for (const [name, min, max, value] of [
-    ['volumeSplitCount', 1, 5000, 5000], ['pdfVolumeSizeMb', 100, 5000, 250], ['pdfVolumePostCount', 1, 500000, undefined],
+    ['volumeSplitCount', 1, undefined, 5000], ['pdfVolumeSizeMb', 100, 5000, 250], ['pdfVolumePostCount', 1, 500000, undefined],
   ]) {
     const tag = input(name)
     for (const [attr, expected] of Object.entries({ type: 'number', step: 1, min, max })) {
-      assert.ok(tag.includes(`${attr}="${expected}"`), name + ' ' + attr)
+      assert.equal(tag.match(new RegExp(`\\b${attr}="([^"]*)"`))?.[1], expected?.toString(), name + ' ' + attr)
     }
     assert.equal(/\brequired\b/.test(tag), value !== undefined)
     assert.equal(tag.match(/\bvalue="([^"]*)"/)?.[1] ?? '', String(value ?? ''))
@@ -408,6 +413,8 @@ test('按年开关独立于条数，PDF 额度随导出方式切换，空白条�
   assert.equal(htmlLimits.hidden, false)
   assert.equal(htmlLimits.disabled, false)
   assert.deepEqual(snapshot(), ['single', 5000, 250, undefined])
+  field('volumeSplitCount').value = '10000'
+  assert.deepEqual(snapshot(), ['single', 10000, 250, undefined])
   changeBackupOption(field, 'split-year', true)
   field('volumeSplitCount').value = '10'
   changeBackupOption(field, 'offline', true)
@@ -963,7 +970,7 @@ test('本地档案默认从旧到新，切换排序回到首页，翻页和换�
   enableMarkup(browser)
   const account = field('archive-user')
   const order = field('archive-order')
-  const page = field('archive-page')
+  const page = field('archive-paging')
   account.replaceChildren = (...options) => { account.options = options; account.value = options[0].value }
   field('archive-list').replaceChildren = field('archive-list').append = () => {}
   browser.showArchivePreview = () => {}
@@ -971,32 +978,37 @@ test('本地档案默认从旧到新，切换排序回到首页，翻页和换�
   browser.fetch = async path => {
     if (path === '/api/archives') return Response.json({ users: [{ id: '123' }, { id: '456' }] })
     calls.push(path)
-    return Response.json({ html: 'preview', total: 55 })
+    const params = new URL(path, 'http://localhost').searchParams
+    return Response.json({ html: 'preview', total: 155, page: Number(params.get('page')), pageSize: Number(params.get('pageSize')) })
   }
   await browser.listArchives()
   assert.equal(order.disabled, false)
-  assert.equal(page.value, '1')
+  assert.equal(page.current, 1)
   async function act(handler, expectedPage) {
     handler()
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(page.disabled, false)
-    assert.equal(page.value, expectedPage)
+    assert.equal(page.current, expectedPage)
   }
-  await act(field('next-posts').click, '2')
+  await act(() => page.onChange(2, page.pageSize), 2)
   field('archive-desc').checked = true
-  await act(order.change, '1')
-  await act(field('next-posts').click, '2')
+  await act(order.change, 1)
+  await act(() => page.onChange(2, page.pageSize), 2)
+  await act(() => page.onChange(1, 100), 1)
+  await act(() => page.onChange(2, page.pageSize), 2)
   account.value = '456'
-  await act(account.change, '1')
+  await act(account.change, 1)
   field('archive-desc').checked = false
-  await act(order.change, '1')
+  await act(order.change, 1)
   assert.deepEqual(calls, [
-    '/api/archives/123/preview?offset=0&limit=20&order=asc',
-    '/api/archives/123/preview?offset=20&limit=20&order=asc',
-    '/api/archives/123/preview?offset=0&limit=20&order=desc',
-    '/api/archives/123/preview?offset=20&limit=20&order=desc',
-    '/api/archives/456/preview?offset=0&limit=20&order=desc',
-    '/api/archives/456/preview?offset=0&limit=20&order=asc',
+    '/api/archives/123/preview?page=1&pageSize=20&order=asc',
+    '/api/archives/123/preview?page=2&pageSize=20&order=asc',
+    '/api/archives/123/preview?page=1&pageSize=20&order=desc',
+    '/api/archives/123/preview?page=2&pageSize=20&order=desc',
+    '/api/archives/123/preview?page=1&pageSize=100&order=desc',
+    '/api/archives/123/preview?page=2&pageSize=100&order=desc',
+    '/api/archives/456/preview?page=1&pageSize=100&order=desc',
+    '/api/archives/456/preview?page=1&pageSize=100&order=asc',
   ])
 })
 
@@ -1024,7 +1036,7 @@ test('档案改词和切换账号会取消请求，迟到的结果不能覆盖�
   const { browser, account, results, toggle, query, submit, status } = await loadArchiveSearch()
   const calls = []
   browser.fetch = (path, { signal }) => {
-    if (path.includes('/preview?')) return Response.json({ html: '', total: 0 })
+    if (path.includes('/preview?')) return Response.json({ html: '', total: 0, page: 1, pageSize: 20 })
     const { promise, resolve } = Promise.withResolvers()
     calls.push({ path, signal, finish: results => resolve(Response.json({ results })) })
     return promise // 模拟后端已发出响应，即使前端取消请求仍可能返回。
@@ -1077,9 +1089,9 @@ test('档案按字面高亮多个关键词，切换排序重新搜索，点击�
   browser.fetch = async path => {
     paths.push(path)
     if (path.includes('/search?')) return Response.json({ results: [hit] })
-    return Response.json({ html: 'preview', total: 55, offset: path.includes('anchor=') ? 40 : 0 })
+    return Response.json({ html: 'preview', total: 55, page: path.includes('anchor=') ? 3 : 1, pageSize: 20 })
   }
-  browser.showArchivePreview = (html, uid, signal, progress, anchor) => { location = { uid, anchor } }
+  browser.showArchivePreview = (data, signal, anchor) => { location = { page: data.page, anchor } }
   const settle = () => new Promise(resolve => setImmediate(resolve))
   query.value = '  A.B C++ A.B+  '
   field('archive-search').submit({ preventDefault() {} })
@@ -1100,15 +1112,15 @@ test('档案按字面高亮多个关键词，切换排序重新搜索，点击�
   assert.equal(button['aria-current'], 'true')
   assert.equal(results.hidden, true)
   assert.equal(toggle['aria-expanded'], 'false')
-  assert.deepEqual(location, { uid: '123', anchor: id })
-  assert.equal(field('archive-page').value, '3')
+  assert.deepEqual(location, { page: 3, anchor: id })
+  assert.equal(field('archive-paging').current, 3)
   toggle.click()
   assert.equal(results.hidden, false)
   assert.deepEqual(paths, [
     '/api/archives/123/search?q=A.B%20C%2B%2B%20A.B%2B&order=asc',
-    '/api/archives/123/preview?offset=0&limit=20&order=desc',
+    '/api/archives/123/preview?page=1&pageSize=20&order=desc',
     '/api/archives/123/search?q=A.B%20C%2B%2B%20A.B%2B&order=desc',
-    '/api/archives/123/preview?anchor=' + id + '&limit=20&order=desc',
+    '/api/archives/123/preview?anchor=' + id + '&pageSize=20&order=desc',
   ])
 })
 
@@ -1139,8 +1151,8 @@ test('空档案可直接导入 JSON，自动打开导入账号，按日期保存
     }
     if (path === '/api/archives/456/export-count?from=&to=') return Response.json({ total: 5 })
     if (path === '/api/archives/456/export-count?from=2024-02-29&to=2024-02-29') return Response.json({ total: 2 })
-    assert.match(path, /^\/api\/archives\/456\/preview\?offset=0&/)
-    return Response.json({ html: '', total: 5 })
+    assert.match(path, /^\/api\/archives\/456\/preview\?page=1&/)
+    return Response.json({ html: '', total: 5, page: 1, pageSize: 20 })
   }
   await browser.listArchives()
   assert.equal(field('export-json').disabled, true)
@@ -1443,132 +1455,108 @@ test('Markdown 仅响应用户点击复制原文，剪贴板不可用时切换�
   assert.equal(button.textContent, '请手动复制')
 })
 
-test('archive preview becomes interactive before images load without attaching to about:blank', async () => {
+test('档案等沙箱样式加载完再挂载卡片，忽略 about:blank 和已离开的页面', async () => {
   const { browser, field } = await loadForm()
-  let tick, frame, resize
-  browser.window.requestAnimationFrame = fn => { tick = fn; return 1 }
-  browser.window.cancelAnimationFrame = () => { tick = undefined }
+  let frame
   browser.document.createElement = () => ({
     setAttribute() {}, addEventListener(event, fn) { this[event] = fn },
     removeEventListener(event, fn) { if (fn === this[event]) delete this[event] },
   })
-  browser.getComputedStyle = () => ({ marginBottom: '0' })
-  browser.ResizeObserver = class {
-    constructor(fn) { resize = fn }
-    observe() {}
-    disconnect() {}
-  }
+  const mounted = []
+  browser.mountArchiveList = (preview, signal, anchor) => { mounted.push({ preview, anchor }); return () => {} }
   const list = field('archive-list')
   list.replaceChildren = () => {}
   list.append = element => { frame = element; frame.isConnected = true }
   const controller = new AbortController()
-  browser.showArchivePreview('<body></body>', '123', controller.signal, '')
+  browser.showArchivePreview({ html: '<body></body>' }, controller.signal, '5148096201041967123')
   frame.contentDocument = { URL: 'about:blank', readyState: 'complete', body: {} }
   frame.load()
   const listeners = []
-  const body = {
-    scrollHeight: 480, getBoundingClientRect: () => ({ top: 0, bottom: 480 }),
-    addEventListener: name => listeners.push(name), querySelector: () => null,
-  }
-  frame.contentDocument = { URL: 'about:srcdoc', readyState: 'loading', body }
-  tick()
-  assert.deepEqual(listeners, [])
-  frame.contentDocument.readyState = 'interactive'
-  tick()
-  assert.equal(frame.height, '480')
-  assert.deepEqual(listeners, ['click', 'auxclick', 'keydown'])
-  assert.equal(tick, undefined)
-  assert.equal(frame.load, undefined)
-  body.scrollHeight = 760
-  resize()
-  assert.equal(frame.height, '760')
-  browser.showArchivePreview('<body></body>', '456', controller.signal, '')
-  controller.abort()
-  tick()
-  assert.equal(tick, undefined)
-
-  const scrolls = []
-  browser.window.scrollY = 0
-  browser.window.scrollBy = (x, y) => { scrolls.push(y); browser.window.scrollY += y }
-  const card = {
-    isConnected: true, getBoundingClientRect: () => ({ top: 110 }),
-    classList: { add(name) { card.highlight = name } },
-    focus(options) { card.focused = options.preventScroll },
-  }
-  const id = '5148096201041967123'
-  body.querySelector = selector => selector.endsWith('[data-post-id="' + id + '"]') ? card : null
-  browser.showArchivePreview('<body></body>', '123', new AbortController().signal, '', id)
+  const body = { addEventListener: name => listeners.push(name) }
   frame.contentDocument = { URL: 'about:srcdoc', readyState: 'interactive', body }
-  frame.getBoundingClientRect = () => ({ top: 60 - browser.window.scrollY })
-  tick()
-  assert.equal(card.highlight, 'archive-target')
-  assert.equal(card.focused, true)
-  assert.equal(scrolls.length, 1)
-  browser.window.scrollY += 50
-  resize()
-  assert.equal(scrolls.length, 1, '用户开始滚动后，加载图片不应把页面拉回搜索命中处')
+  assert.deepEqual(listeners, [])
+  frame.load()
+  assert.deepEqual(listeners, ['click', 'auxclick', 'keydown'])
+  assert.deepEqual(mounted, [{ preview: frame.contentDocument, anchor: '5148096201041967123' }])
+  assert.equal(frame.height, undefined, '预览不再随整页内容撑高')
+  assert.equal(frame.load, undefined)
+  browser.showArchivePreview({ html: '<body></body>' }, controller.signal)
+  frame.contentDocument = { URL: 'about:srcdoc', body }
+  controller.abort()
+  frame.load()
+  assert.equal(mounted.length, 1)
 })
 
-test('archive changes only pending cards by ID, retries failed reads and ignores stale pages', async () => {
+test('预览只挂载附近卡片，保持离屏行高，正文更新覆盖已挂载和未挂载的卡片', async () => {
   const { browser } = await loadForm()
-  const target = { uid: '123', stage: 'details', detailsCompleted: 0 }
-  const other = { uid: '456', stage: 'details', detailsCompleted: 0 }
-  browser.jobs = [{ id: 'example', status: 'running', config: {}, targets: [target, other] }]
-  new Script('currentJobs = jobs').runInContext(browser)
-  function card(id, missing) {
+  let notify, disconnected
+  const observed = []
+  browser.IntersectionObserver = class {
+    constructor(change, options) {
+      notify = change
+      assert.equal(options.root, preview)
+    }
+    observe(row) { observed.push(row) }
+    disconnect() { disconnected = true }
+  }
+  function slot() {
     return {
-      dataset: { postId: id },
-      querySelector: () => missing > 0,
-      querySelectorAll: () => Array(missing),
-      getBoundingClientRect: () => ({ bottom: 200, height: 200 }),
-      replaceWith(next) { visible[visible.indexOf(this)] = next },
+      offsetTop: 1300, style: {},
+      append(item) {
+        if (item.parent) item.parent.firstChild = null
+        item.parent = this
+        this.firstChild = item
+      },
     }
   }
-  const visible = [card('1', 2), card('2', 1), card('3', 0)]
-  const original = visible.slice()
-  const fresh = [card('3', 0), card('2', 1), card('1', 1)]
+  function card(id) {
+    return {
+      dataset: { postId: String(id) }, classList: { add(value) { this.value = value } },
+      focus(options) { this.focused = options.preventScroll },
+      replaceWith(next) { this.parent.append(next) },
+    }
+  }
+  const cards = Array.from({ length: 100 }, (_, i) => card(i + 1))
+  for (const item of cards) slot().append(item)
+  const template = {
+    content: { ...slot(), querySelectorAll: () => cards },
+    replaceWith(...rows) { assert.deepEqual(rows, observed) },
+  }
+  const changes = [card(50), card(51), card(100)]
+  const preview = {
+    scrollingElement: { scrollTop: 0 },
+    querySelector: () => template,
+    createElement: tag => tag === 'div' ? slot() : { content: { querySelectorAll: () => changes } },
+  }
   const controller = new AbortController()
-  const page = {
-    uid: target.uid, progress: browser.detailProgress(target.uid), signal: controller.signal,
-    frame: {
-      isConnected: true, getBoundingClientRect: () => ({ top: 0 }),
-      contentDocument: {
-        querySelectorAll: () => visible,
-        createElement: () => ({ content: { querySelectorAll: () => fresh } }),
-      },
-    },
-  }
-  const calls = []
-  browser.fetch = async path => {
-    calls.push(path)
-    if (calls.length === 1) throw new Error('temporary local read failure')
-    return Response.json({ html: 'updated cards' })
-  }
-  other.detailsCompleted++
-  await browser.updateArchiveDetails(page)
-  assert.equal(calls.length, 0)
-  target.detailsCompleted++
-  await browser.updateArchiveDetails(page)
-  assert.equal(visible[0], original[0])
-  await browser.updateArchiveDetails(page)
-  assert.equal(visible[0], fresh[2])
-  assert.equal(visible[1], original[1])
-  assert.equal(visible[2], original[2])
-  await browser.updateArchiveDetails(page)
-  assert.deepEqual(calls, Array(2).fill('/api/archives/123/preview?ids=1%2C2'))
-
-  fresh[1] = card('2', 0)
-  target.detailsCompleted++
-  await browser.updateArchiveDetails(page)
-  assert.equal(visible[1], fresh[1])
-  const partial = visible[0]
-  fresh[2] = card('1', 0)
-  target.stage = 'complete'
-  const stale = browser.updateArchiveDetails(page)
+  const update = browser.mountArchiveList(preview, controller.signal, '50')
+  assert.equal(observed.length, 100)
+  assert.equal(observed.filter(row => row.firstChild).length, 1)
+  assert.equal(observed[49].firstChild, cards[49])
+  assert.equal(cards[49].classList.value, 'archive-target')
+  assert.equal(cards[49].focused, true)
+  assert.equal(preview.scrollingElement.scrollTop, 1288)
+  const intersect = (number, isIntersecting) => notify([{
+    target: observed[number - 1], isIntersecting, boundingClientRect: { height: 812 },
+  }])
+  preview.scrollingElement.scrollTop = 3000
+  intersect(50, false)
+  intersect(51, true)
+  assert.equal(observed[49].style.height, '812px')
+  assert.equal(observed[49].firstChild, null)
+  update('服务器已排版的卡片')
+  assert.equal(observed[50].firstChild, changes[1])
+  assert.ok(!observed[99].firstChild)
+  intersect(100, true)
+  intersect(50, true)
+  assert.equal(observed[99].firstChild, changes[2])
+  assert.equal(observed[49].firstChild, changes[0])
+  assert.equal(observed[49].style.height, '')
+  assert.equal(preview.scrollingElement.scrollTop, 3000)
   controller.abort()
-  await stale
-  assert.equal(calls.at(-1), '/api/archives/123/preview?ids=1')
-  assert.equal(visible[0], partial)
+  assert.ok(disconnected)
+  intersect(2, true)
+  assert.ok(!observed[1].firstChild)
 })
 
 test('任务头像使用首个账号的本地图片，缺图和加载失败时保留首字', async () => {

@@ -19,7 +19,7 @@ a[href]:is(:hover, :focus-visible) { text-decoration: underline; text-underline-
 :focus-visible { outline: 2px solid #21604a; outline-offset: -2px }
 .workbench .weibo-markdown-copy { display: inline-block }
 
-/* 离线大图。旧浏览器使用相邻的本地链接，支持 popover 的浏览器留在当前页面。 */
+/* 离线大图。无法打开完整图集时保留原生弹出层或相邻的本地链接。 */
 .archive-photo, button.archive-photo-link {
   display: none;
 }
@@ -34,12 +34,12 @@ button.archive-photo-link, button.archive-photo-thumb {
   text-align: inherit;
   cursor: zoom-in;
 }
+.has-gallery button.archive-photo-link { display: inline }
+.has-gallery button.archive-photo-link + a { display: none }
+button.archive-photo-link:hover { text-decoration: underline }
 @supports selector(:popover-open) {
   button.archive-photo-link {
     display: inline;
-  }
-  button.archive-photo-link:hover {
-    text-decoration: underline;
   }
   button.archive-photo-link + a {
     display: none;

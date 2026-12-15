@@ -8,18 +8,59 @@ function source(element: Element) {
 }
 
 export function imageGroup(trigger: Element) {
+  return collectGroup(trigger, selector, item => {
+    const path = source(item)
+    return imagePath.test(path) ? path : ''
+  })
+}
+
+export function collectGroup(trigger: Element, targets: string, getPath: (item: Element) => string) {
   // A linked thumbnail and its full-size target represent a single picture.
   // Keep the original post, repost and article galleries separate.
-  const group = trigger.closest('.weibo-img-list-container, .WB_artical, .weibo-text')
-  const items = group ? [...group.querySelectorAll(selector)] : [trigger]
-  const paths = [...new Set(items.map(source).filter(path => imagePath.test(path)))]
-  return { paths, index: paths.indexOf(source(trigger)) }
+  const group = trigger.closest('.weibo-img-list-container, .weibo-article-container, .WB_artical, .weibo-text')
+  const items = group ? [...group.querySelectorAll(targets)] : [trigger]
+  const paths = [...new Set(items.map(getPath).filter(Boolean))]
+  return { paths, index: paths.indexOf(getPath(trigger)) }
 }
 
 export function showImage(trigger: Element) {
-  const { paths, index } = imageGroup(trigger)
-  const dialog = document.querySelector<HTMLDialogElement>('#image-viewer')!
-  if (index < 0 || dialog.open) return
+  showGallery(trigger, imageGroup(trigger))
+}
+
+// Both readers use this static template. Never interpolate post content or image paths into it.
+function createViewer() {
+  const template = document.createElement('template')
+  template.innerHTML = `
+  <dialog id="image-viewer" aria-labelledby="image-title">
+    <header>
+      <h2 id="image-title">图片预览</h2>
+      <span id="image-size"></span>
+      <button type="button" id="image-zoom" aria-pressed="false">放大</button>
+      <button type="button" id="image-close" aria-label="关闭图片预览" title="关闭（Esc）" autofocus>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div id="image-stage">
+      <div id="image-message">
+        <p id="image-status" role="status"></p>
+        <button type="button" id="image-retry" hidden>重新加载</button>
+      </div>
+    </div>
+    <div id="image-navigation" hidden>
+      <button type="button" id="image-previous" aria-label="上一张" title="上一张（←）"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+      <span id="image-position" aria-live="polite"></span>
+      <button type="button" id="image-next" aria-label="下一张" title="下一张（→）"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+    </div>
+  </dialog>`
+  const dialog = template.content.firstElementChild as HTMLDialogElement
+  document.body.append(dialog)
+  return dialog
+}
+
+export function showGallery(trigger: Element, { paths, index }: ReturnType<typeof collectGroup>) {
+  if (index < 0) return
+  const dialog = document.querySelector<HTMLDialogElement>('body > #image-viewer') ?? createViewer()
+  if (dialog.open) return
   const stage = dialog.querySelector<HTMLElement>('#image-stage')!
   const size = dialog.querySelector<HTMLElement>('#image-size')!
   const zoom = dialog.querySelector<HTMLButtonElement>('#image-zoom')!
@@ -105,7 +146,7 @@ export function showImage(trigger: Element) {
   retry.addEventListener('click', () => display(current), options)
   dialog.addEventListener('keydown', event => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-    if (zoomed || paths.length < 2) return
+    if (paths.length < 2) return
     event.preventDefault()
     display(current + (event.key === 'ArrowRight' ? 1 : -1))
   }, options)

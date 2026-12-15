@@ -14,7 +14,7 @@ test('开发入口从源码启动，无需 dist，刷新可读到修改后的脚
   await mkdir(tmp, { recursive: true })
   const root = await mkdtemp(join(tmp, 'stablog-dev-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  for (const file of ['src', 'package.json', 'tsconfig.json', 'script/dev.mjs']) {
+  for (const file of ['src', 'package.json', 'tsconfig.json', 'script/dev.mjs', 'script/build-ui.cjs']) {
     await cp(file, join(root, file), { recursive: true })
   }
   const child = spawn(process.execPath, ['script/dev.mjs', '--child'], {
@@ -48,12 +48,14 @@ test('开发入口从源码启动，无需 dist，刷新可读到修改后的脚
     assert.equal((await state.json()).pageviews, undefined)
     assert.ok(!(await get('/')).headers.get('content-security-policy').includes('dsh-analytics'))
     assert.match(await (await get('/')).text(), /app\.js/)
-    for (const path of ['/app.js', '/log-events.js', '/image-viewer.js']) {
+    for (const path of ['/app.js', '/log-events.js', '/image-viewer.js', '/archive-pager.js']) {
       const response = await get(path)
       assert.equal(response.status, 200)
       assert.match(response.headers.get('content-type'), /javascript/)
       assert.ok((await response.text()).length > 0)
     }
+    assert.match(await (await get('/archive-pager.css')).text(), /\.arco-pagination/)
+    assert.match(await (await get('/css/image-viewer.css')).text(), /#image-viewer/)
     assert.equal((await get('/app.ts')).status, 404)
     await appendFile(join(root, 'src/workbench/web/app.ts'), '\nexport const devMarker: number = 42\n')
     await appendFile(join(root, 'src/workbench/web/style.css'), '\n.devMarker { color: red }\n')
@@ -75,7 +77,7 @@ test('开发入口从源码启动，无需 dist，刷新可读到修改后的脚
     // 导出器使用绝对路径动态加载，同样不能依赖已构建的 JS 文件。
     const created = await fetch(new URL('/api/jobs', address), {
       method: 'POST', headers: { 'x-stablog-session': session, 'content-type': 'application/json' },
-      body: JSON.stringify({ configList: [{ uid: user.id }], isSkipFetch: true, imageQuilty: 'none',
+      body: JSON.stringify({ configList: [{ uid: user.id }], isSkipFetch: true, imageQuilty: 'auto',
         exportPdf: false, exportHtml: true, exportMarkdown: true }),
     })
     assert.equal(created.status, 201)

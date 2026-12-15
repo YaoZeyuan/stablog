@@ -154,7 +154,7 @@ function normalizeConfig(input: NewTask): BackupTaskConfig {
     imageQuilty: imageMode(input.imageQuilty, exportPdf || exportHtml),
     postAtOrderBy: input.postAtOrderBy === 'desc' ? 'desc' : 'asc',
     volumeSplitBy,
-    volumeSplitCount: exportHtml ? integerOption(input.volumeSplitCount, 5000, 1, 5000) : 5000,
+    volumeSplitCount: exportHtml ? integerOption(input.volumeSplitCount, 5000, 1) : 5000,
     pdfVolumeSizeMb: exportPdf ? integerOption(input.pdfVolumeSizeMb, pdfSizeMb[volumeSplitBy], pdfSizeMb.min, pdfSizeMb.max) : undefined,
     pdfVolumePostCount: exportPdf ? integerOption(input.pdfVolumePostCount, undefined, 1, 500000) : undefined,
     onlyRetry: input.isSkipFetch !== true && input.onlyRetry === true,

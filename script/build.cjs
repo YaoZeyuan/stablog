@@ -1,5 +1,5 @@
 const { spawnSync } = require('node:child_process')
-const { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } = require('node:fs')
+const { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
 const { basename, dirname, join, resolve } = require('node:path')
 
 const root = resolve(__dirname, '..')
@@ -46,3 +46,8 @@ const result = spawnSync(process.execPath, [compiler, '-p', join(root, 'tsconfig
 if (result.error) throw result.error
 if (result.status !== 0) process.exit(result.status ?? 1)
 copyAssets(source, target)
+const buildUi = require('./build-ui.cjs')
+for (const [file, contents] of Object.entries(buildUi())) {
+  writeFileSync(join(target, 'workbench/web', file), contents)
+}
+writeFileSync(join(publicDir, 'offline-viewer.js'), buildUi.buildOfflineViewer())

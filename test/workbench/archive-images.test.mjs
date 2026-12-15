@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, posix, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 import test from 'node:test'
 import { renderHtml } from '../../dist/workbench/html.js'
+import { hasPdfBrowser, launchPdfBrowser } from '../../dist/workbench/system-browser.js'
 
 const require = createRequire(import.meta.url)
 
@@ -190,13 +192,18 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   assert.ok(html.includes(`id="${target}" class="archive-photo" popover="auto"`))
   assert.ok(html.includes(`popovertarget="${target}" popovertargetaction="hide"`))
   assert.ok(html.includes(`src="${photo}" loading="lazy"`))
-  assert.ok(html.includes("script-src 'none'"))
-  assert.doesNotMatch(html, /<script\b|\sonclick=/i)
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)]
+  assert.equal(scripts.length, 1)
+  const viewer = (await readFile('dist/public/offline-viewer.js', 'utf8')).trim()
+  assert.equal(scripts[0][1], viewer)
+  const hash = createHash('sha256').update(viewer).digest('base64')
+  assert.ok(html.includes(`script-src 'sha256-${hash}'; object-src 'none'; base-uri 'none'`))
+  assert.doesNotMatch(html, /unsafe-inline|<script\s|\sonclick=/i)
 
   const stylesheetTags = Array.from(html.matchAll(/<link\b[^>]*>/gi), match => match[0])
     .filter(tag => attribute(tag, 'rel') === 'stylesheet')
   const stylesheets = stylesheetTags.map(tag => resolveAsset(attribute(tag, 'href')))
-  assert.deepEqual(stylesheets.toSorted(), ['css/archive-preview.css', 'css/customer.css', 'css/markdown.css', 'css/normalize.css'])
+  assert.deepEqual(stylesheets.toSorted(), ['css/archive-preview.css', 'css/customer.css', 'css/image-viewer.css', 'css/markdown.css', 'css/normalize.css'])
   for (const name of [...stylesheets, 'index.html', 'css/catalog.css']) {
     assert.ok(files.has(name), `ZIP entry is missing for ${name}`)
   }
@@ -209,6 +216,61 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   assert.doesNotMatch(catalog, /<script\b|\sonclick=/i)
   assert.ok(html.includes(`href="../index.html#day-${day}"`))
   assert.ok(html.includes('name="viewport"'))
+
+  await t.test('解压后离线看图，遮罩覆盖整个窗口，方向键切换图片，Esc 关闭', async t => {
+    if (!await hasPdfBrowser()) return t.skip('未安装受支持的系统浏览器')
+    const root = join(dataDir, 'reader')
+    for (const folder of ['css', 'image', 'html']) await mkdir(join(root, folder), { recursive: true })
+    for (const [name, data] of files) {
+      if (/^(?:css|image|html)\/[\w.-]+$/.test(name)) await writeFile(join(root, name), data)
+    }
+    const browser = await launchPdfBrowser()
+    t.after(() => browser.close())
+    const reader = await browser.newPage({ offline: true, viewport: { width: 1440, height: 600 } })
+    reader.setDefaultTimeout(5000)
+    await reader.goto(pathToFileURL(join(root, page)).href)
+    const nav = reader.locator('nav.footer-container')
+    const bar = await nav.boundingBox()
+    const readerWidth = await reader.evaluate(() => {
+      const style = getComputedStyle(document.body)
+      return document.body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    })
+    assert.equal(bar.width, readerWidth)
+    const widths = await nav.locator(':scope > *').evaluateAll(items => items.map(item => item.getBoundingClientRect().width))
+    assert.equal(widths.length, 3)
+    assert.ok(Math.max(...widths) - Math.min(...widths) < 1)
+    await reader.locator('button.archive-photo-link').first().click()
+    const dialog = reader.locator('#image-viewer')
+    const picture = dialog.locator('#image-stage img')
+    await picture.waitFor()
+    assert.deepEqual(await dialog.boundingBox(), { x: 0, y: 0, width: 1440, height: 600 })
+    assert.equal(await reader.locator('.archive-photo:popover-open').count(), 0)
+    const first = await picture.getAttribute('src')
+    await reader.keyboard.press('ArrowRight')
+    await picture.waitFor()
+    assert.equal(await picture.getAttribute('src'), photo)
+    assert.notEqual(first, photo)
+    await reader.keyboard.press('ArrowLeft')
+    await picture.waitFor()
+    assert.equal(await picture.getAttribute('src'), first)
+    await reader.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+  })
+
+  await t.test('无图 HTML 与仅供 PDF 排版的页面保持禁用脚本', async () => {
+    const { default: Generator } = require('../../dist/command/generate/base.js')
+    const Weibo = require('../../dist/view/weibo.js').default
+    const source = Weibo.render([{ id: '1', text: '正文', created_timestamp_at: 1735689600 }])
+    const generator = new Generator()
+    generator.workingDirectory = join(dataDir, 'without-viewer')
+    generator.prepareResources(false)
+    for (const exportHtml of [false, true]) {
+      generator.imageQuilty = exportHtml ? 'none' : 'auto'
+      const result = await generator.processContent(source, exportHtml)
+      assert.ok(result.includes("script-src 'none'"))
+      assert.doesNotMatch(result, /<script\b|image-viewer\.css/)
+    }
+  })
 
   await t.test('resuming skips completed ZIPs and a new export reuses cached images', async () => {
     const requestCount = requests.length
@@ -426,13 +488,31 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       const catalog = files.get('index.html').toString('utf8')
       const page = files.get('html/2025-01-01.html').toString('utf8')
       assert.ok(catalog.includes(`<h1>合成账号 · 微博整理 · 第00${index + 1}卷</h1>`))
-      assert.ok(catalog.includes(`<strong>${index ? 1 : 3}</strong> 条微博`))
+      assert.ok(catalog.includes(`<strong>${index ? 1 : 3}</strong>条<br/>微博`))
       assert.ok(catalog.includes('id="day-2025-01-01" href="./html/2025-01-01.html"'))
       assert.ok(page.includes('href="../index.html#day-2025-01-01"'))
       assert.doesNotMatch(page, /href="\.\/\d{4}-\d{2}-\d{2}\.html"/)
       ids.push([...page.matchAll(/data-post-id="(\d+)"/g)].map(match => match[1]))
     }
     assert.deepEqual(ids, [['4203', '4202', '4201'], ['4200']])
+  })
+
+  await t.test('HTML 每卷设为 10000 条时，5001 条微博可以在同一卷中完整阅读', async () => {
+    const author = { id: '86', screen_name: '合成账号' }
+    await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
+    const rows = Array.from({ length: 5001 }, (_, i) => {
+      const id = String(860000 + i)
+      return { id, account_uid: author.id, post_publish_at: timestamp,
+        raw_json: JSON.stringify({ id, mid: id, user: author, created_timestamp_at: timestamp, text: '合成微博' }) }
+    })
+    await knex.batchInsert('total_mblog', rows, 200)
+    const config = { ...options.config, configList: [{ uid: author.id }], imageQuilty: 'none', volumeSplitCount: 10000 }
+    const parts = await renderHtml({ jobId: 'large-html-volume', config })
+    assert.equal(parts.length, 1)
+    assert.match(parts[0].filename, /-5001条-/)
+    const page = readZipEntries(await readFile(parts[0].archivePath)).get('html/2025-01-01.html').toString()
+    const ids = new Set([...page.matchAll(/data-post-id="(\d+)"/g)].map(match => match[1]))
+    assert.deepEqual(ids, new Set(rows.map(row => row.id)))
   })
 
   await t.test('整组 PDF 指纹包含本账号各卷，后一卷变化不会影响前一卷 ZIP 的复用', async () => {

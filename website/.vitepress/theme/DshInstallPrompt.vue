@@ -1,20 +1,33 @@
 <script setup>
-import { nextTick, ref } from 'vue'
+import { nextTick, onUnmounted, ref } from 'vue'
 import prompt from './dsh-install.txt?raw'
 
 defineProps({ primary: Boolean, preview: Boolean })
 const text = prompt.trim()
 const result = ref('')
 const field = ref()
+let copying = false
+const showToast = ref(false)
+let toastTimer
+
+onUnmounted(() => clearTimeout(toastTimer))
 
 async function copyPrompt() {
+  if (copying) return
+  copying = true
+  clearTimeout(toastTimer)
+  showToast.value = false
   try {
     await navigator.clipboard.writeText(text)
     result.value = 'copied'
+    showToast.value = true
+    toastTimer = setTimeout(() => { showToast.value = false }, 2500)
   } catch {
     result.value = 'manual'
     await nextTick()
     field.value?.select()
+  } finally {
+    copying = false
   }
 }
 </script>
@@ -29,7 +42,15 @@ async function copyPrompt() {
       复制 DSH 安装提示词
     </button>
     <div class="prompt-result" role="status">
-      <template v-if="result === 'copied'">已复制。请在 DSH 中新建对话，粘贴并发送。</template>
+      <template v-if="result === 'copied'">
+        <span v-if="showToast" class="copy-toast">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m4 10 4 4 8-8" />
+          </svg>
+          复制成功
+        </span>
+        请在 DSH 中新建对话，粘贴并发送。
+      </template>
       <template v-else-if="result === 'manual'">浏览器未允许复制。请手动复制下方提示词，在 DSH 中新建对话，粘贴并发送。</template>
     </div>
     <textarea v-if="result === 'manual'" ref="field" readonly rows="7" aria-label="DSH 安装提示词" :value="text" />
@@ -47,12 +68,13 @@ async function copyPrompt() {
   align-items: center;
   gap: 7px;
   min-height: 44px;
+  padding: 9px 10px;
+  border: 1px solid var(--forest);
+  border-radius: 5px;
   font-weight: 650;
   color: var(--forest);
 }
 .copy-prompt.download-main, .standalone .copy-prompt {
-  border-radius: 5px;
-  padding: 9px 15px;
   color: white;
   background: var(--forest);
 }
@@ -61,6 +83,24 @@ async function copyPrompt() {
 .prompt-result:empty { position: absolute; }
 .prompt-result, textarea { order: 1; flex: 1 0 100%; font-size: 14px; line-height: 1.65; }
 .prompt-result:not(:empty) { margin-block: 6px; color: var(--forest); }
+.copy-toast {
+  position: fixed;
+  z-index: calc(var(--vp-z-index-nav) + 1);
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 18px;
+  border-radius: 8px;
+  color: white;
+  background: var(--forest);
+  box-shadow: 0 4px 16px #152c2133;
+  font-weight: 650;
+  white-space: nowrap;
+  pointer-events: none;
+}
 textarea, pre {
   display: block;
   width: 100%;

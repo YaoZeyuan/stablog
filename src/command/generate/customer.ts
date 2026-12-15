@@ -11,8 +11,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'path'
 import { createHash } from 'node:crypto'
 
-const MaxPostsPerVolume = 5000
-const HtmlArchiveVersion = 12
+const DefaultPostsPerVolume = 5000
+const HtmlArchiveVersion = 14
 
 export type HtmlVolume = {
   authorUid: string
@@ -140,8 +140,8 @@ export class GenerateCustomer extends Base {
       else days.set(title, [post])
     }
 
-    const limit = config.exportHtml ? config.volumeSplitCount : MaxPostsPerVolume
-    const maxPosts = Number.isSafeInteger(limit) && limit > 0 ? Math.min(MaxPostsPerVolume, limit) : MaxPostsPerVolume
+    const limit = config.volumeSplitCount
+    const maxPosts = config.exportHtml && Number.isSafeInteger(limit) && limit > 0 ? limit : DefaultPostsPerVolume
     const volumes: TypeWeiboListByDay[][] = []
     let currentDays: TypeWeiboListByDay[] = []
     let currentPostCount = 0
@@ -202,7 +202,7 @@ export class GenerateCustomer extends Base {
       for (const filename of pages) {
         this.signal?.throwIfAborted()
         const content = await readFile(filename, 'utf8')
-        await writeFile(filename, await this.processContent(content))
+        await writeFile(filename, await this.processContent(content, exportHtml))
       }
       this.signal?.throwIfAborted()
     } finally {

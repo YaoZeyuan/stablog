@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -8,7 +8,14 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const dataDir = join(root, 'tmp', 'workbench-dev')
 
 // 只转译服务端白名单内的浏览器脚本。每次刷新都读取新源码，不写发布目录。
-async function readScript(file) {
+let ui
+async function readWebAsset(file) {
+  if (file === 'archive-pager.js' || file === 'archive-pager.css') {
+    const { default: build } = await import('./build-ui.cjs')
+    const { mtimeMs } = await stat(join(root, 'src/workbench/web/archive-pager.tsx'))
+    if (ui?.mtimeMs !== mtimeMs) ui = { mtimeMs, files: build() }
+    return ui.files[file]
+  }
   const sourcefile = file.replace(/\.js$/, '.ts')
   const source = await readFile(new URL('../src/workbench/web/' + sourcefile, import.meta.url), 'utf8')
   const { transform } = await import('esbuild')
@@ -26,7 +33,7 @@ async function serve() {
   console.log(`源码加载 ${loadMs} ms，正在初始化工作台…`)
   const session = randomBytes(32).toString('hex')
   const service = await startWorkbench(dataDir, session, undefined, undefined, {
-    readScript,
+    readWebAsset,
     ready() {
       const durationMs = Math.round(performance.now() - startedAt)
       const initMs = durationMs - loadMs

@@ -96,11 +96,41 @@ function element(tag: string, attributes: Record<string, string>) {
   return tree.createElement(tag, html.NS.HTML, Object.entries(attributes).map(([name, value]) => ({ name, value })))
 }
 
+function readOfflineViewer() {
+  // 开发模式直接运行 TS，发布包只读取构建好的脚本。
+  const source: string = __filename.endsWith('.ts')
+    ? require('../../../script/build-ui.cjs').buildOfflineViewer()
+    : fs.readFileSync(path.join(PathConfig.resourcePath, 'offline-viewer.js'), 'utf8')
+  const script = source.replace(/\r\n?/g, '\n').trim()
+  const hash = createHash('sha256').update(script).digest('base64')
+  return { script, hash }
+}
+
+let offlineViewer: ReturnType<typeof readOfflineViewer>
+
+export function addOfflineViewer(document: DefaultTreeAdapterTypes.Document) {
+  const children = document.childNodes.find(tree.isElementNode)?.childNodes.filter(tree.isElementNode)
+  const head = children?.find(child => child.tagName === 'head')
+  const body = children?.find(child => child.tagName === 'body')
+  const policy = head?.childNodes.filter(tree.isElementNode).find(child => child.tagName === 'meta' &&
+    child.attrs.some(attr => attr.name === 'http-equiv' && attr.value === 'Content-Security-Policy'))
+    ?.attrs.find(attr => attr.name === 'content')
+  if (!body || !policy?.value.includes("script-src 'none'")) return
+
+  // 只放行打包好的固定脚本，微博内容、路径和图片地址不参与拼接。
+  const { script, hash } = offlineViewer ??= readOfflineViewer()
+  policy.value = policy.value.replace("script-src 'none'", `script-src 'sha256-${hash}'`)
+  tree.appendChild(head, element('link', { rel: 'stylesheet', href: '../css/image-viewer.css' }))
+  const node = element('script', {})
+  tree.insertText(node, script)
+  tree.appendChild(body, node)
+}
+
 function addPhotoViewers(document: DefaultTreeAdapterTypes.Document, resources: (Element | { link: Element })[]) {
   const root = document.childNodes.find(tree.isElementNode)
   const body = root?.childNodes.find((child): child is Element => tree.isElementNode(child) && child.tagName === 'body')
   if (!body) return
-  // One native, script-free popover per local photo, shared by repeated links and thumbnails.
+  // The native popovers double as a fallback without scripts and a photo index for PDF layout.
   const viewers = new Map<string, string>()
   for (const resource of resources) {
     const link = 'link' in resource
@@ -254,7 +284,7 @@ class GenerateBase extends Base {
     fs.mkdirSync(this.htmlCacheHtmlPath, { recursive: true })
     // PDF 排版直接加载插件内的样式，只需准备图片。
     const resources = {
-      ...(exportHtml && { css: ['archive-preview.css', 'catalog.css', 'customer.css', 'markdown.css', 'normalize.css'] }),
+      ...(exportHtml && { css: ['archive-preview.css', 'catalog.css', 'customer.css', 'image-viewer.css', 'markdown.css', 'normalize.css'] }),
       image: [],
     }
     for (const [directory, filenames] of Object.entries(resources)) {
@@ -266,7 +296,7 @@ class GenerateBase extends Base {
     }
   }
 
-  async processContent(content: string) {
+  async processContent(content: string, exportHtml = false) {
     const document = parse(content)
     const images = this.planImages(document)
     await runImageQueue(images, this.signal, async ({ resource, sources }) => {
@@ -276,7 +306,10 @@ class GenerateBase extends Base {
       setImageLink(resource.link, local)
       if (!local) tree.insertText(resource.link, omit ? '（未导出图片）' : '（图片不可用）')
     })
-    if (this.imageQuilty !== 'none') addPhotoViewers(document, images.map(item => item.resource))
+    if (this.imageQuilty !== 'none') {
+      addPhotoViewers(document, images.map(item => item.resource))
+      if (exportHtml && images.length) addOfflineViewer(document)
+    }
     return serialize(document)
   }
 

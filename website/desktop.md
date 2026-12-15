@@ -9,7 +9,7 @@ import ReleaseDownloads from './.vitepress/theme/ReleaseDownloads.vue'
 
 # 下载与安装
 
-想双击图标直接打开稳部落，选 **Windows 或 macOS 桌面版**，无需安装 DSH 或 Node.js。已经在用 DeepSeek Harness（DSH），可以[复制安装提示词](./guide/install#prompt)，在 DSH 中新建对话，粘贴并发送。
+想双击图标直接打开稳部落，选 **Windows 或 macOS 桌面版**，无需安装 DSH 或 Node.js。已经在用 DeepSeek Harness（DSH），点击 **复制 DSH 安装提示词**，在 DSH 中新建对话，粘贴并发送。
 
 ## 选哪个安装包？ {#download}
 
@@ -20,10 +20,6 @@ import ReleaseDownloads from './.vitepress/theme/ReleaseDownloads.vue'
 在 Mac 上，点左上角的 **苹果菜单 → 关于本机**。「芯片」一栏写着 Apple M1、M2 等型号，选 **Apple 芯片（arm64）**。如果看到「处理器」一栏写着 Intel，选 **Intel（x64）**。[查看 Apple 的机型说明](https://support.apple.com/zh-cn/116943)
 
 ## 第一次使用桌面版 {#install}
-
-::: warning 已经装过稳部落 3.x？
-新版会覆盖旧版程序。请先在旧版中导出 JSON 档案，把备份文件存到安装目录以外的位置，再退出旧版。安装后，在「本地档案」里导入 JSON，核对微博条数和日期范围。
-:::
 
 - **Windows** 双击下载的 `.exe` 文件，按提示安装。
 - **macOS** 打开下载的 `.dmg` 文件，将「稳部落」拖到「应用程序」文件夹。当前版本没有使用 Apple 开发者证书签名，macOS 可能会阻止打开。遇到这种情况也可以使用 [DSH 插件](./guide/install)。

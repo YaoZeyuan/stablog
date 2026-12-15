@@ -20,6 +20,7 @@ type PreviewImage = { sources: URL[]; kind: 'photo' | 'avatar' | 'job-avatar' }
 const stylesheetNames = ['customer.css', 'markdown.css', 'normalize.css', 'archive-preview.css']
 const staticFiles = new Map([
   ...stylesheetNames.map(name => ['/css/' + name, 'text/css; charset=utf-8'] as const),
+  ['/css/image-viewer.css', 'text/css; charset=utf-8'],
   ['/font/iconfont.ttf', 'font/ttf'],
   ['/image/sprite.svg', 'image/svg+xml'],
   ['/image/default-avatar.gif', 'image/gif'],
@@ -120,7 +121,7 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
     return sources.length ? registerImage({ sources, kind: 'job-avatar' }) : undefined
   }
 
-  function render(posts: TypeMblog[]) {
+  function render(posts: TypeMblog[], { deferCards = false } = {}) {
     if (!posts.length) return ''
     const document = parse(WeiboView.render(posts))
     const root = document.childNodes.find(node => tree.isElementNode(node) && node.tagName === 'html')
@@ -164,6 +165,20 @@ export function createArchivePreview(resourcePath: string, imageCachePath: strin
         setImageLink(link, registerImage({ sources: [source], kind: 'photo' }))
         link.attrs = link.attrs.filter(attr => attr.name !== 'aria-haspopup')
         link.attrs.push({ name: 'aria-haspopup', value: 'dialog' })
+      }
+      // 先清洗再放进惰性模板，避免 iframe 解析时就请求整页图片。
+      if (deferCards) {
+        const container = node.childNodes.find(child => tree.isElementNode(child) && child.tagName === 'div'
+          && child.attrs.some(attr => attr.name === 'class' && attr.value === 'container'))
+        if (!container || !tree.isElementNode(container)) continue
+        const template = tree.createElement('template', container.namespaceURI, []) as DefaultTreeAdapterTypes.Template
+        const content = tree.createDocumentFragment()
+        tree.setTemplateContent(template, content)
+        for (const card of [...container.childNodes]) {
+          tree.detachNode(card)
+          tree.appendChild(content, card)
+        }
+        tree.appendChild(container, template)
       }
     }
     return serialize(document)

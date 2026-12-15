@@ -43,7 +43,7 @@ type Job = {
 }
 type JobPage = { page: number; total: number; matched: number; ids: string[] }
 type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null; cachePath?: string }
-type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string; distribution: 'dsh' | 'electron'; pageviews?: boolean }
+type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; preview?: ArchiveUpdate; requestIntervalMs: number; version: string; distribution: 'dsh' | 'electron'; pageviews?: boolean }
 interface Window {
   stablogUpdater?: { checkForUpdates(): Promise<void> }
 }
@@ -57,16 +57,10 @@ type VersionInfo = {
   dismissed?: boolean
 }
 type ArchiveUser = { id?: string | number; idstr?: string; uid?: string; screen_name?: string }
-type ArchivePage = { html: string; total: number; offset?: number }
+type ArchiveUpdate = { html: string; watch?: string }
+type ArchivePage = ArchiveUpdate & { total: number; page: number; pageSize: number }
 type ArchiveHit = { id: string; createdAt: number; matches: { source: string; snippet: string }[] }
-type OpenArchive = {
-  uid: string
-  frame: HTMLIFrameElement
-  signal: AbortSignal
-  progress: string
-  updating: boolean
-  resize(): void
-}
+type OpenArchive = { watch: string; update(html: string): void }
 type QueryInfo = { checkedAt?: number; reused?: boolean }
 type DailyCount = QueryInfo & {
   date: string
@@ -127,7 +121,6 @@ const statusLabels: Record<string, string> = {
 }
 const canPause = new Set(['queued', 'running'])
 const canResume = new Set(['paused', 'interrupted', 'waiting_login', 'waiting_network', 'needs_rescan', 'failed'])
-const pageSize = 20
 const jobsPerPage = 10
 const token = location.hash.slice(1)
 const validSession = /^[a-f0-9]{64}$/i.test(token)
@@ -224,21 +217,16 @@ const searchStatus = element('archive-search-status')
 const searchToggle = element<HTMLButtonElement>('archive-search-toggle')
 const searchResults = element('archive-results')
 const archiveList = element('archive-list')
-const archivePage = element<HTMLInputElement>('archive-page')
-const archiveJump = element<HTMLButtonElement>('archive-jump')
-const previousPosts = element<HTMLButtonElement>('previous-posts')
-const nextPosts = element<HTMLButtonElement>('next-posts')
+const archivePaging = element('archive-paging')
 let view: View = 'config'
 let jobPageNumber = 1
-let offset = 0
-let shownTotal = 0
+let archivePagingState = { page: 1, pageSize: 20, total: 0 }
 let lastJobs = ''
 let currentJobs: Job[] = []
 let previousAuthMessage = ''
 let authState = 'unknown'
 let archiveRequest: AbortController | undefined
 let searchRequest: AbortController | undefined
-let archiveResizeObserver: ResizeObserver | undefined
 let openArchive: OpenArchive | undefined
 let statePending: Promise<State> | undefined
 
@@ -1564,6 +1552,8 @@ function stopPageviews() {
 async function refreshState(force = false) {
   if (statePending && !force) return
   let path = '/api/state'
+  const preview = openArchive
+  if (view === 'archives' && preview) path += '?preview=' + encodeURIComponent(preview.watch)
   if (view === 'config' || view === 'jobs') {
     path += view === 'config' ? '?jobPage=1&jobFilter=active' : `?jobPage=${jobPageNumber}&jobFilter=${jobFilter.value}`
     if (dailyDialog.open && details) path += '&focusJob=' + encodeURIComponent(details.jobId)
@@ -1586,7 +1576,11 @@ async function refreshState(force = false) {
     updateQueryHint()
     updateJobs(state.jobs, state.jobPage)
     if (dailyDialog.open) void loadDetails(true)
-    if (openArchive) void updateArchiveDetails(openArchive)
+    if (preview && preview === openArchive && state.preview) {
+      if (state.preview.html) preview.update(state.preview.html)
+      if (state.preview.watch) preview.watch = state.preview.watch
+      else openArchive = undefined
+    }
   } finally {
     if (statePending === request) statePending = undefined
   }
@@ -1678,10 +1672,8 @@ function startArchiveRequest() {
 
 function clearArchivePreview() {
   const viewer = element<HTMLDialogElement>('image-viewer')
-  if (viewer.open) viewer.close()
+  if (viewer?.open) viewer.close()
   openArchive = undefined
-  archiveResizeObserver?.disconnect()
-  archiveResizeObserver = undefined
   archiveList.replaceChildren()
 }
 
@@ -1692,65 +1684,52 @@ function showArchiveStatus(message: string) {
   archiveList.append(status)
 }
 
-function detailProgress(uid: string) {
-  const progress: string[] = []
-  for (const job of currentJobs) {
-    if (job.config.isSkipFetch) continue
-    const target = job.targets.find(item => item.uid === uid)
-    if (!target || !['details', 'complete'].includes(target.stage)) continue
-    const stage = target.stage === 'details' ? job.status : 'complete'
-    progress.push(`${job.id}:${stage}:${target.detailsCompleted}:${target.longText?.completed ?? 0}`)
-  }
-  return progress.join(',')
-}
-
-const cardSelector = '.container > .mblog-container[data-post-id]'
-const pendingSelector = '.weibo-longtext-pending'
-
-async function updateArchiveDetails(page: OpenArchive) {
-  if (page.updating || page.signal.aborted) return
-  const progress = detailProgress(page.uid)
-  if (progress === page.progress) return
-  const preview = page.frame.contentDocument
-  if (!preview) return
-  const pending = new Map<string, HTMLElement>()
-  for (const card of preview.querySelectorAll<HTMLElement>(cardSelector)) {
-    if (card.querySelector(pendingSelector)) pending.set(card.dataset.postId, card)
-  }
-  if (!pending.size) {
-    openArchive = undefined
-    return
-  }
-
-  page.updating = true
-  try {
-    // New posts can move page boundaries while this page is being read.
-    const ids = [...pending.keys()].join(',')
-    const path = `/api/archives/${encodeURIComponent(page.uid)}/preview?ids=${encodeURIComponent(ids)}`
-    const { html } = await read<ArchivePage>(path, page.signal)
-    if (page.signal.aborted || !page.frame.isConnected || page.frame.contentDocument !== preview) return
-    const template = preview.createElement('template')
-    template.innerHTML = html
-    const frameTop = page.frame.getBoundingClientRect().top
-    let shift = 0
-    for (const card of template.content.querySelectorAll<HTMLElement>(cardSelector)) {
-      const original = pending.get(card.dataset.postId)
-      if (!original || card.querySelectorAll(pendingSelector).length >= original.querySelectorAll(pendingSelector).length) continue
-      const { bottom, height } = original.getBoundingClientRect()
-      original.replaceWith(card)
-      // Compensate for taller cards above the reader's viewport.
-      if (frameTop + bottom <= shift) shift += card.getBoundingClientRect().height - height
+// 卡片在沙箱内按需挂载。离屏时将节点放回惰性模板，保留已测高度和原文开关等状态。
+function mountArchiveList(preview: Document, signal: AbortSignal, anchor?: string) {
+  const template = preview.querySelector<HTMLTemplateElement>('body > .container > template')
+  const rows = new Map<HTMLElement, HTMLElement>()
+  const byId = new Map<string, HTMLElement>()
+  const observer = new IntersectionObserver(entries => {
+    if (signal.aborted) return
+    for (const { target, isIntersecting, boundingClientRect } of entries) {
+      const row = target as HTMLElement
+      const card = rows.get(row)
+      if (isIntersecting && !row.firstChild) {
+        row.style.height = ''
+        row.append(card)
+      } else if (!isIntersecting && row.firstChild) {
+        row.style.height = boundingClientRect.height + 'px'
+        template.content.append(card)
+      }
     }
-    if (shift) {
-      page.resize()
-      window.scrollBy(0, shift)
+  }, { root: preview, rootMargin: '420px 0px' })
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+  for (const card of template.content.querySelectorAll<HTMLElement>('.mblog-container[data-post-id]')) {
+    const row = preview.createElement('div')
+    row.className = 'archive-row'
+    rows.set(row, card)
+    byId.set(card.dataset.postId, row)
+    observer.observe(row)
+  }
+  template.replaceWith(...rows.keys())
+  const target = byId.get(anchor)
+  if (target) {
+    const card = rows.get(target)
+    target.append(card)
+    card.tabIndex = -1
+    card.classList.add('archive-target')
+    preview.scrollingElement.scrollTop = target.offsetTop - 12
+    card.focus({ preventScroll: true })
+  }
+  return (html: string) => {
+    const changes = preview.createElement('template')
+    changes.innerHTML = html
+    for (const card of changes.content.querySelectorAll<HTMLElement>('.container > .mblog-container[data-post-id]')) {
+      const row = byId.get(card.dataset.postId)
+      if (!row) continue
+      rows.get(row).replaceWith(card)
+      rows.set(row, card)
     }
-    page.progress = progress
-  } catch (error) {
-    // Keep the last applied progress so the next state poll can retry.
-    if (!page.signal.aborted) console.warn('本地档案更新失败，稍后自动重试', error)
-  } finally {
-    page.updating = false
   }
 }
 
@@ -1818,72 +1797,42 @@ function openExternalLink(url: URL) {
   }
 }
 
-function showArchivePreview(html: string, uid: string, signal: AbortSignal, progress: string, anchor?: string) {
+function showArchivePreview({ html, watch }: ArchiveUpdate, signal: AbortSignal, anchor?: string) {
   clearArchivePreview()
   const frame = node('iframe', undefined, 'archive-preview')
   frame.title = '微博档案预览'
   frame.setAttribute('sandbox', 'allow-same-origin')
   frame.referrerPolicy = 'no-referrer'
-  // srcdoc is parsed before its images finish loading. Attach as soon as the
-  // real document is interactive, skipping the initial about:blank document.
-  let probe = window.requestAnimationFrame(attachPreview)
+  // 卡片还在 template 中，load 只需等样式就绪。提前定位会把离屏行高当作 0。
   function attachPreview() {
-    window.cancelAnimationFrame(probe)
     if (signal.aborted || !frame.isConnected) return
     const preview = frame.contentDocument
-    if (!preview || preview.URL === 'about:blank' || preview.readyState === 'loading') {
-      probe = window.requestAnimationFrame(attachPreview)
-      return
-    }
+    if (preview?.URL !== 'about:srcdoc' || !preview.body) return
     frame.removeEventListener('load', attachPreview)
-    if (preview.URL !== 'about:srcdoc' || !preview.body) return
     const body = preview.body
     body.addEventListener('click', openArchiveLink, { signal })
     body.addEventListener('auxclick', openArchiveLink, { signal })
     body.addEventListener('keydown', openArchiveLink, { signal })
-    let target = anchor && body.querySelector<HTMLElement>(cardSelector + '[data-post-id="' + anchor + '"]')
-    let lastScroll: number | undefined
-    const resize = () => {
-      const { top, bottom } = body.getBoundingClientRect()
-      const bottomMargin = Number.parseFloat(getComputedStyle(body).marginBottom) || 0
-      const height = String(Math.max(1, Math.ceil(Math.max(bottom + bottomMargin, top + body.scrollHeight))))
-      // 先判断用户是否已滚动。缩短 iframe 会让浏览器自行调整页尾位置。
-      if (target && (!target.isConnected || (lastScroll !== undefined && window.scrollY !== lastScroll))) target = undefined
-      if (frame.height !== height) frame.height = height
-      if (target) {
-        window.scrollBy(0, frame.getBoundingClientRect().top + target.getBoundingClientRect().top - 16)
-        lastScroll = window.scrollY
-      }
-    }
-    archiveResizeObserver = new ResizeObserver(resize)
-    archiveResizeObserver.observe(body)
-    resize()
-    if (target) {
-      target.tabIndex = -1
-      target.classList.add('archive-target')
-      target.focus({ preventScroll: true })
-    }
-    if (body.querySelector(pendingSelector)) {
-      openArchive = { frame, uid, signal, progress, resize, updating: false }
-      void updateArchiveDetails(openArchive)
-    }
+    const update = mountArchiveList(preview, signal, anchor)
+    if (watch) openArchive = { watch, update }
   }
   frame.addEventListener('load', attachPreview, { signal })
   frame.srcdoc = html
   archiveList.append(frame)
 }
 
-function updateArchivePaging(loading = false) {
-  const pages = Math.ceil(shownTotal / pageSize)
-  const disabled = loading || !pages
-  archivePage.max = String(Math.max(1, pages))
-  archivePage.value = String(Math.floor(offset / pageSize) + 1)
-  archivePage.disabled = archiveJump.disabled = disabled
-  previousPosts.disabled = disabled || offset === 0
-  nextPosts.disabled = disabled || offset + pageSize >= shownTotal
-  element('archive-page-count').textContent = pages ? `共 ${pages} 页` : ''
-  element('archive-count').textContent = shownTotal
-    ? `第 ${offset + 1}–${Math.min(offset + pageSize, shownTotal)} 条，共 ${shownTotal} 条` : ''
+async function updateArchivePaging(loading = false) {
+  const { renderPager } = await import('./archive-pager.js')
+  const { page, pageSize, total } = archivePagingState
+  renderPager(archivePaging, { current: page, pageSize, total, disabled: loading, onChange: changeArchivePage })
+}
+
+function changeArchivePage(page: number, pageSize: number) {
+  void loadPosts(startArchiveRequest(), undefined, { page, pageSize }).catch(onError)
+}
+
+function resetArchivePage() {
+  archivePagingState = { page: 1, pageSize: archivePagingState.pageSize, total: 0 }
 }
 
 async function listArchives(preferredUid?: string) {
@@ -1892,7 +1841,7 @@ async function listArchives(preferredUid?: string) {
   const wasDisabled = archiveSelect.disabled
   enableArchiveControls(false)
   showArchiveStatus('正在读取本地档案…')
-  updateArchivePaging(true)
+  void updateArchivePaging(true).catch(onError)
   try {
     const { users } = await read<{ users: ArchiveUser[] }>('/api/archives', current.signal)
     if (current.signal.aborted) return
@@ -1906,7 +1855,7 @@ async function listArchives(preferredUid?: string) {
     if ([...archiveSelect.options].some(option => option.value === selected)) {
       archiveSelect.value = selected
     } else {
-      offset = shownTotal = 0
+      resetArchivePage()
     }
     if (!archiveSelect.options.length) archiveSelect.append(node('option', '暂无本地账号'))
     enableArchiveControls(!!users.length)
@@ -1914,7 +1863,7 @@ async function listArchives(preferredUid?: string) {
     if (current.signal.aborted) return
     enableArchiveControls(!wasDisabled)
     showArchiveStatus('读取本地账号失败。')
-    updateArchivePaging()
+    void updateArchivePaging().catch(onError)
     throw error
   }
   await loadPosts(current)
@@ -1929,42 +1878,31 @@ function archiveSort() {
   return element<HTMLInputElement>('archive-desc').checked ? 'desc' : 'asc'
 }
 
-async function loadPosts(current = startArchiveRequest(), anchor?: string) {
+async function loadPosts(current = startArchiveRequest(), anchor?: string, paging: { page: number; pageSize: number } = archivePagingState) {
   const user = archiveSelect.disabled ? '' : archiveSelect.value
   if (!user) {
-    offset = shownTotal = 0
+    resetArchivePage()
     showArchiveStatus('还没有本地档案。可以导入稳部落的 JSON 文件，或先创建一次备份。')
-    updateArchivePaging()
+    void updateArchivePaging().catch(onError)
     return
   }
   showArchiveStatus('正在读取微博档案…')
-  updateArchivePaging(true)
-  const order = archiveSort()
+  void updateArchivePaging(true).catch(onError)
   try {
-    while (!current.signal.aborted) {
-      const progress = detailProgress(user)
-      const position = anchor ? 'anchor=' + encodeURIComponent(anchor) : 'offset=' + offset
-      const { html, total, offset: located } = await read<ArchivePage>(
-        `/api/archives/${encodeURIComponent(user)}/preview?${position}&limit=${pageSize}&order=${order}`, current.signal)
-      if (current.signal.aborted) return
-      if (located !== undefined) offset = located
-      shownTotal = total
-      const lastOffset = Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize
-      if (total > 0 && offset > lastOffset) {
-        offset = lastOffset
-        continue
-      }
-      if (html) showArchivePreview(html, user, current.signal, progress, anchor)
-      else showArchiveStatus('这个账号尚无微博备份。')
-      if (!total) offset = 0
-      updateArchivePaging()
-      return
-    }
+    const position = anchor ? 'anchor=' + encodeURIComponent(anchor) : 'page=' + paging.page
+    const result = await read<ArchivePage>(
+      `/api/archives/${encodeURIComponent(user)}/preview?${position}&pageSize=${paging.pageSize}&order=${archiveSort()}`, current.signal)
+    if (current.signal.aborted) return
+    const { page, pageSize, total } = result
+    archivePagingState = { page, pageSize, total }
+    if (result.html) showArchivePreview(result, current.signal, anchor)
+    else showArchiveStatus('这个账号尚无微博备份。')
   } catch (error) {
     if (current.signal.aborted) return
     showArchiveStatus('读取微博档案失败。')
-    updateArchivePaging()
     throw error
+  } finally {
+    if (!current.signal.aborted) void updateArchivePaging().catch(onError)
   }
 }
 
@@ -2057,7 +1995,7 @@ async function importArchiveFile(file: File) {
   const { accounts, firstUid, imported, skipped } = await response.json()
   showNotice(`已读取 ${accounts} 个账号，新增 ${imported} 条微博，跳过 ${skipped} 条重复记录。`)
   if (view === 'archives') {
-    offset = shownTotal = 0
+    resetArchivePage()
     await listArchives(firstUid)
   }
 }
@@ -2994,27 +2932,13 @@ element('export-json-form').addEventListener('submit', event => {
 })
 archiveSelect.addEventListener('change', () => {
   resetArchiveSearch()
-  offset = shownTotal = 0
+  resetArchivePage()
   void loadPosts().catch(onError)
 })
 archiveOrder.addEventListener('change', () => {
-  offset = shownTotal = 0
+  resetArchivePage()
   void loadPosts().catch(onError)
   if (searchRequest || searchStatus.textContent) void searchPosts()
-})
-previousPosts.addEventListener('click', () => { offset = Math.max(0, offset - pageSize); void loadPosts().catch(onError) })
-nextPosts.addEventListener('click', () => { offset += pageSize; void loadPosts().catch(onError) })
-element<HTMLFormElement>('archive-page-form').addEventListener('submit', event => {
-  event.preventDefault()
-  if (archivePage.disabled) return
-  const requested = archivePage.valueAsNumber
-  if (!Number.isInteger(requested)) {
-    archivePage.value = String(Math.floor(offset / pageSize) + 1)
-    return
-  }
-  const page = Math.min(Math.max(1, requested), Math.ceil(shownTotal / pageSize))
-  offset = (page - 1) * pageSize
-  void loadPosts().catch(onError)
 })
 const refreshLog = element<HTMLButtonElement>('refresh-log')
 refreshLog.addEventListener('click', () => { void run(refreshLog, loadLog) })

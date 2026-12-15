@@ -557,7 +557,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
 
 // 同一条原文可以先后出现在多个转发里，也可以独立入库。主键和 archived_quote 索引
 // 直接指向已保存的全文，不复制一份缓存，也不必在任务重启后重新下载。
-async function reuseLongText(db: Knex, post: TypeMblog, options: FetchOptions) {
+export async function reuseLongText(db: Knex, post: TypeMblog, options: Pick<FetchOptions, 'onEvent'> = {}) {
   for (let current = post; current?.user; current = current.retweeted_status) {
     if (!needsLongText(current) || !current.bid) continue
     const candidates = await db.raw(

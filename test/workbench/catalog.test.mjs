@@ -5,6 +5,7 @@ import { parse } from 'parse5'
 
 const require = createRequire(import.meta.url)
 const renderCatalog = require('../../dist/view/catalog.js').default
+const Weibo = require('../../dist/view/weibo.js').default
 const day = (title, count = 1) => ({
   title,
   weiboList: Array.from({ length: count }, () => ({ user: { id: '123', screen_name: '四季手记' } })),
@@ -14,6 +15,39 @@ function elements(node) {
   return [node, ...(node.childNodes ?? []).flatMap(elements)].filter(item => item.tagName)
 }
 const attr = (node, name) => node.attrs.find(item => item.name === name)?.value
+
+test('日期页的导航显示相邻日期，卷首卷末没有越界链接，预览不带导航', () => {
+  const post = { id: '123', created_timestamp_at: Date.parse('2025-01-02T12:00:00+08:00') / 1000, text: '出发' }
+  const current = '2025-01-02'
+  const before = '2024-12-28'
+  const after = '2025-01-06'
+  const navigation = options => elements(parse(Weibo.render([post], options))).find(n => n.tagName === 'nav')
+  assert.equal(navigation(), undefined)
+  for (const [previous, next] of [[before, after], [undefined, after], [before, undefined], [undefined, undefined]]) {
+    const nav = navigation({
+      renderGuideLine: true,
+      beforeRecord: previous && day(previous),
+      nextRecord: next && day(next),
+    })
+    assert.equal(attr(nav, 'aria-label'), '按日期阅读')
+    const actions = nav.childNodes.filter(n => n.tagName)
+    assert.deepEqual(actions.map(n => attr(n, 'href')), [
+      previous && './' + previous + '.html', '../index.html#day-' + current, next && './' + next + '.html',
+    ])
+    for (const [index, date] of [previous, current, next].entries()) {
+      const action = actions[index]
+      assert.ok(elements(action).some(n => n.tagName === 'svg' && attr(n, 'aria-hidden') === 'true'))
+      if (date) {
+        const time = elements(action).find(n => n.tagName === 'time')
+        assert.equal(attr(time, 'datetime'), date)
+        assert.equal(time.childNodes[0].value, date)
+      } else {
+        assert.equal(action.tagName, 'span')
+        assert.equal(attr(action, 'aria-disabled'), 'true')
+      }
+    }
+  }
+})
 
 test('离线目录只导航到本卷有微博的年月日，正文可按日期锚点返回', () => {
   const records = [day('2026-12-10', 5), day('2019-05-28'), day('2026-01-02', 2), day('2022-10-12', 0)]
@@ -32,8 +66,10 @@ test('离线目录只导航到本卷有微博的年月日，正文可按日期�
   assert.equal(attr(dates.at(-1), 'aria-label'), '2026年12月10日，5条微博')
   assert.match(html, /UID 123/)
   assert.match(html, /2019-05-28 至 2026-12-10/)
-  assert.match(html, /<strong>8<\/strong> 条微博/)
-  assert.match(html, /<strong>3<\/strong> 天有微博/)
+  const summary = nodes.find(n => attr(n, 'class') === 'summary')
+  assert.deepEqual(summary.childNodes.map(column => column.childNodes.map(n =>
+    n.tagName === 'strong' ? n.childNodes[0].value : n.tagName ?? n.value)),
+    [['3', '天', 'br', '发布过'], ['8', '条', 'br', '微博']])
   assert.equal(records[0].title, '2026-12-10')
 })
 

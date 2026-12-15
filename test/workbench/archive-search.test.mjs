@@ -91,6 +91,13 @@ test('本地档案可跨页搜索当前账号的可见内容并定位原微博',
   assert.equal(imported.status, 200)
   assert.equal((await imported.json()).imported, posts.length + 1)
   const get = (path, uid = alice.id) => localFetch(`${base}/${uid}/${path}`, { headers })
+  async function preview(params) {
+    const response = await get('preview?' + new URLSearchParams(params))
+    assert.equal(response.status, 200)
+    const { html, total, page, pageSize, offset } = await response.json()
+    const rendered = Array.from(html.matchAll(/data-post-id="(\d+)"/g), match => match[1])
+    return { total, page, pageSize, offset, rendered }
+  }
   async function search(q, order, uid) {
     const query = new URLSearchParams({ q })
     if (order) query.set('order', order)
@@ -134,6 +141,36 @@ test('本地档案可跨页搜索当前账号的可见内容并定位原微博',
     assert.deepEqual(await search('灯塔 晚霞'), [])
   })
 
+  await t.test('按页码和每页条数读取档案，超出末页时返回最后一页', async () => {
+    for (const [pageSize, second, last] of [[10, 2, 4], [20, 2, 2], [50, 1, 1], [100, 1, 1]]) {
+      for (const [requested, page] of [[2, second], [999, last]]) {
+        const offset = (page - 1) * pageSize
+        assert.deepEqual(await preview({ page: requested, pageSize }), {
+          total: posts.length, page, pageSize, offset, rendered: ids(posts.slice(offset, offset + pageSize)),
+        })
+      }
+    }
+    const legacy = await preview({ offset: 17, limit: 7 })
+    assert.equal(legacy.offset, 17)
+    assert.deepEqual(legacy.rendered, ids(posts.slice(17, 24)))
+  })
+
+  await t.test('搜索定位使用当前页长，命中同秒微博时和直接翻页一致', async () => {
+    for (const order of ['asc', 'desc']) {
+      const timeline = order === 'asc' ? posts : posts.toReversed()
+      for (const pageSize of [10, 20, 50, 100]) {
+        for (const index of [19, 20]) {
+          const anchor = timeline[index].id
+          const page = Math.floor(index / pageSize) + 1
+          const located = await preview({ anchor, order, pageSize })
+          assert.equal(located.page, page)
+          assert.equal(located.rendered[index % pageSize], anchor)
+          assert.deepEqual(located, await preview({ page, order, pageSize }))
+        }
+      }
+    }
+  })
+
   await t.test('点击同秒的跨页结果，升序和降序均定位到对应的整页', async () => {
     for (const order of ['asc', 'desc']) {
       const timeline = order === 'asc' ? posts : posts.toReversed()
@@ -153,6 +190,9 @@ test('本地档案可跨页搜索当前账号的可见内容并定位原微博',
 
   await t.test('拒绝空白查询、无效排序、无会话访问和账号之外的定位请求', async () => {
     for (const path of ['search', 'search?q=', 'search?q=%20%09', 'search?q=test&order=random']) {
+      assert.equal((await get(path)).status, 400, path)
+    }
+    for (const path of ['preview?page=0', 'preview?page=1.5', 'preview?pageSize=0', 'preview?pageSize=101']) {
       assert.equal((await get(path)).status, 400, path)
     }
     for (const path of ['search?q=test', 'preview?anchor=' + left.id]) {

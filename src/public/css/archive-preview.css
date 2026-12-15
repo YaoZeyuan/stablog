@@ -7,7 +7,8 @@
   overflow-wrap: anywhere;
 }
 .container {
-  max-width: 642px;
+  --card-width: 642px;
+  max-width: var(--card-width);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -15,6 +16,7 @@
   padding: 12px 0;
 }
 .card { background: white; border-radius: 12px; overflow: hidden }
+.workbench .archive-row:empty { height: 220px }
 .card-wrap { padding-top: 16px }
 .mblog-container.archive-target {
   border-radius: 12px;
@@ -92,18 +94,74 @@
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23808080' fill='none' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 21H3V10h4m0 11V10l4-4 1-4c3 0 4 2 3 5l-.5 2H19q3 0 2 4l-1.5 6q-.5 2-3 2H7Z'/%3E%3C/svg%3E");
 }
 
-.footer-container {
-  display: grid; grid-template-columns: repeat(3, 1fr);
-  position: sticky; bottom: 0; z-index: 1; background: #fff;
-  border-radius: 12px; box-shadow: 0 -2px 12px #17221f0d; font-size: 14px;
+/* 只有离线日期页带导航。沿用预览的正文宽度、字号和行距。 */
+@media screen and (min-width: 780px) {
+  html:has(> #archive-preview > .container > nav.footer-container) { background: #f5f6f2 }
+  #archive-preview:has(> .container > nav.footer-container) {
+    --reader-inset: 20px;
+    width: min(1116px, 100% - 48px);
+    margin-inline: auto;
+    padding-inline: var(--reader-inset);
+    border-inline: 1px solid #dfe5df;
+    background: linear-gradient(to right, #fff var(--reader-inset), #f2f4f5 38px, #f2f4f5 calc(100% - 38px), #fff calc(100% - var(--reader-inset)));
+  }
 }
-.footer-container > * {
-  display: flex; align-items: center; justify-content: center; flex-direction: column;
-  padding: 8px 0; color: #a3aaa7; font-weight: 500; line-height: 20px;
+.container:has(> nav.footer-container) {
+  --reader-gap: max(12px, env(safe-area-inset-bottom, 0px));
+  max-width: none;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-bottom: 0;
 }
-.footer-container a { color: #176a50 }
-.footer-container small { color: #68766f; font-size: 12px; line-height: 16px }
-.footer-container a:hover { background: #ebf6ef; border-radius: inherit; text-decoration: none }
+/* 底栏铺满阅读区，长文仍按本地预览的行宽居中。 */
+.container:has(> nav.footer-container) > .mblog-container {
+  width: min(100%, var(--card-width));
+  margin-inline: auto;
+}
+/* 保留导航在文档流中的高度，翻到页尾时最后一条微博能完整露出。 */
+nav.footer-container {
+  position: sticky; bottom: 0; z-index: 1;
+  margin-top: auto;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+  padding: 6px 6px calc(var(--reader-gap) + 6px);
+  font: 600 14px/20px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+nav.footer-container::before {
+  content: ""; position: absolute; inset: 0 0 var(--reader-gap); z-index: -1;
+  background: #fff; border: 1px solid #dce6e0; border-radius: 18px;
+  box-shadow: 0 2px 5px #183b2e0a, 0 8px 24px #183b2e1a;
+}
+nav.footer-container::after {
+  content: ""; position: absolute; inset: -12px 0 0; z-index: -2; pointer-events: none;
+  max-width: var(--card-width); margin-inline: auto;
+  background: linear-gradient(transparent, #f2f4f5 12px);
+}
+nav.footer-container > * {
+  display: grid; grid-template-columns: auto auto; gap: 2px 6px;
+  align-items: center; justify-content: center; text-align: center;
+  padding: 7px 0; border-radius: 12px; color: #84928c;
+}
+nav.footer-container svg {
+  grid-area: 1 / 1; width: 17px; height: 17px;
+  stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+}
+nav.footer-container > :last-child svg { grid-column: 2 }
+nav.footer-container :is(time, small) {
+  grid-row: 2; grid-column: 1 / -1; font-size: 12px; line-height: 16px;
+  font-weight: 400; font-variant-numeric: tabular-nums;
+}
+nav.footer-container a { color: #21604a }
+nav.footer-container a time { color: #61716b }
+nav.footer-container a:is(:hover, :focus-visible) { background: #e7f3ec; text-decoration: none }
+nav.footer-container .back-to-calendar { background: #21604a; color: white }
+nav.footer-container .back-to-calendar time { color: #d8f0e4 }
+nav.footer-container .back-to-calendar:is(:hover, :focus-visible) { background: #174b39 }
+nav.footer-container a:focus-visible { outline-offset: 1px }
+@media (max-width: 340px) {
+  nav.footer-container { font-size: 13px; gap: 2px }
+  nav.footer-container > * { column-gap: 3px }
+  nav.footer-container svg { width: 14px; height: 14px }
+}
 @media (max-width: 540px) {
   #archive-preview { --gutter: 13px }
   .card-wrap { padding-top: 14px }

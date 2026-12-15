@@ -66,6 +66,7 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "@arco-design/web-react": "2.66.19",
     "@types/node": "^22.20.0",
     "@types/semver": "^7.8.0",
     "esbuild": "0.28.2",

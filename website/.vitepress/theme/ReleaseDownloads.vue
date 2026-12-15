@@ -8,7 +8,6 @@ const { frontmatter } = useData()
 const release = computed(() => frontmatter.value.release)
 const target = ref('unknown')
 const options = computed(() => downloadOptions(target.value, release.value?.downloads))
-const promptFirst = computed(() => !options.value.primary.length && options.value.guide === 'dsh')
 const pluginGuide = withBase('/guide/install.html')
 const desktopGuide = withBase('/desktop.html#install')
 const expanded = ref(false)
@@ -38,25 +37,23 @@ function closeMore() {
         </a>
         <span v-else class="unavailable">{{ pkg.chip }} 暂缺</span>
       </template>
-      <DshInstallPrompt v-if="promptFirst" primary />
-      <a v-else-if="!options.primary.length" class="download-main" :href="desktopGuide">
+      <a v-if="!options.primary.length && options.guide === 'desktop'" class="download-main" :href="desktopGuide">
         查看安装指引 <span aria-hidden="true">→</span>
       </a>
-      <button ref="toggle" type="button" :aria-controls="listId" :aria-expanded="expanded" @click="expanded = !expanded">
-        更多
-        <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6">
-          <path d="m3 6 5 5 5-5" />
-        </svg>
-      </button>
-      <slot />
+      <DshInstallPrompt :primary="!options.primary.length && options.guide === 'dsh'" />
+      <div class="download-secondary">
+        <button ref="toggle" type="button" :aria-controls="listId" :aria-expanded="expanded" @click="expanded = !expanded">
+          更多
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="m3 6 5 5 5-5" />
+          </svg>
+        </button>
+        <slot />
+      </div>
     </div>
     <div v-if="release?.desktopVersion" class="download-hint">桌面版 v{{ release.desktopVersion }} · DSH 插件 v{{ release.version }}</div>
     <div v-if="options.hint" class="download-hint">{{ options.hint }}</div>
     <div v-show="expanded" :id="listId" class="download-list">
-      <div v-if="!promptFirst" class="download-row">
-        <span>DSH 插件</span>
-        <DshInstallPrompt />
-      </div>
       <div v-for="pkg in options.more" :key="pkg.id" class="download-row">
         <span>{{ pkg.label }}</span>
         <a v-if="pkg.url" :href="pkg.url" :aria-label="'下载 ' + pkg.label + ' ' + pkg.format">下载 {{ pkg.format }} ↓</a>
@@ -83,19 +80,19 @@ function closeMore() {
   line-height: 1.6;
   color: var(--ink);
 }
-.download-actions, .download-row {
+.download-actions, .download-secondary, .download-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
 }
 .download-actions a.download-main, .download-actions button[aria-controls] {
   display: inline-flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   justify-content: center;
   min-height: 44px;
-  padding: 9px 15px;
+  padding: 9px 10px;
   border: 1px solid var(--forest);
   border-radius: 5px;
   font-weight: 650;
@@ -118,8 +115,4 @@ function closeMore() {
 .release-notes span { margin-left: 6px; }
 .release-notes ul { list-style: disc; padding-left: 1.3em; margin-block: 10px; }
 .release-notes li + li { margin-top: 6px; }
-@media (max-width: 540px) {
-  .download-actions { gap: 8px; }
-  .download-actions a.download-main, .download-actions button { padding-inline: 10px; gap: 5px; }
-}
 </style>

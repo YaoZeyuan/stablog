@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>稳部落</title>
+  <link rel="stylesheet" href="./archive-pager.css">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./css/image-viewer.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -121,8 +123,8 @@
               </fieldset>
               <fieldset id="html-limits" aria-label="HTML 拆分设置" disabled hidden>
                 <label class="volume-limit">
-                  <span>每卷HTML最多包含微博数</span>
-                  <input type="number" name="volumeSplitCount" min="1" max="5000" step="1" value="5000" required>
+                  <span>每卷 HTML 最多包含微博数</span>
+                  <input type="number" name="volumeSplitCount" min="1" step="1" value="5000" required>
                 </label>
                 <p class="date-hint"></p>
               </fieldset>
@@ -249,6 +251,7 @@
           <span>微博账号</span>
           <select id="archive-user"><option value="">正在读取账号</option></select>
         </label>
+        <div id="archive-size"></div>
         <fieldset id="archive-order" disabled>
           <legend>发布时间</legend>
           <div>
@@ -270,17 +273,7 @@
       </div>
       <div id="archive-results" hidden></div>
       <div id="archive-list"></div>
-      <div class="archive-paging">
-        <button type="button" id="previous-posts" class="secondary" disabled>上一页</button>
-        <span id="archive-count"></span>
-        <button type="button" id="next-posts" class="secondary" disabled>下一页</button>
-        <form id="archive-page-form" class="archive-page-form" novalidate>
-          <label for="archive-page">页码</label>
-          <input type="number" id="archive-page" value="1" min="1" step="1" aria-describedby="archive-page-count" disabled>
-          <span id="archive-page-count"></span>
-          <button type="submit" id="archive-jump" class="secondary" disabled>跳转</button>
-        </form>
-      </div>
+      <div id="archive-paging" class="archive-paging" role="group" aria-label="微博分页"></div>
     </section>
 
     <section id="view-logs" class="panel" aria-labelledby="log-heading" hidden>
@@ -358,27 +351,6 @@
         <button type="submit" id="save-json" disabled>保存 JSON</button>
       </div>
     </form>
-  </dialog>
-  <dialog id="image-viewer" aria-labelledby="image-title">
-    <header>
-      <h2 id="image-title">图片预览</h2>
-      <span id="image-size"></span>
-      <button type="button" id="image-zoom" aria-pressed="false">放大</button>
-      <button type="button" id="image-close" aria-label="关闭图片预览" title="关闭（Esc）" autofocus>
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18"/></svg>
-      </button>
-    </header>
-    <div id="image-stage">
-      <div id="image-message">
-        <p id="image-status" role="status"></p>
-        <button type="button" id="image-retry" hidden>重新加载</button>
-      </div>
-    </div>
-    <div id="image-navigation" hidden>
-      <button type="button" id="image-previous" aria-label="上一张" title="上一张（←）"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
-      <span id="image-position" aria-live="polite"></span>
-      <button type="button" id="image-next" aria-label="下一张" title="下一张（→）"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
-    </div>
   </dialog>
   <dialog id="response-dialog" aria-labelledby="response-title">
     <div class="panel-heading">

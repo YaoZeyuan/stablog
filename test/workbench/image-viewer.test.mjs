@@ -14,6 +14,11 @@ test('the gallery accepts only local archive images and groups distinct original
   const items = [trigger(first), trigger(first, 'a'), trigger('https://wx2.sinaimg.cn/large/p.jpg'), link]
   link.closest = () => ({ querySelectorAll: () => items })
   assert.deepEqual(imageGroup(link), { paths: [first, second], index: 1 })
+  const cover = trigger(first)
+  const illustration = trigger(second)
+  illustration.closest = selectors => selectors.split(', ').includes('.weibo-article-container')
+    ? { querySelectorAll: () => [cover, illustration] } : null
+  assert.deepEqual(imageGroup(illustration), { paths: [first, second], index: 1 })
   for (const invalid of ['/api/state', '/image/sprite.svg', '/emotions/icon.gif', first + '?url=bad', 'javascript:alert(1)']) {
     assert.equal(imageGroup(trigger(invalid)).index, -1)
   }
@@ -66,9 +71,12 @@ test('the workbench image dialog supports zoom, navigation, retry and cleanup wi
   assert.equal(current.width, 1080)
   control('zoom').click()
   assert.equal(current.width, undefined)
+  control('zoom').click()
   const right = Object.assign(new Event('keydown'), { key: 'ArrowRight' })
   dialog.dispatchEvent(right)
   assert.equal(current.src, second)
+  assert.equal(control('zoom')['aria-pressed'], 'false')
+  assert.equal(control('zoom').textContent, '放大')
   assert.equal(control('position').textContent, '2 / 2')
   assert.equal(control('next').disabled, true)
   current.onerror()
@@ -78,6 +86,10 @@ test('the workbench image dialog supports zoom, navigation, retry and cleanup wi
   assert.notEqual(current, broken)
   assert.equal(current.src, second)
   current.onload()
+  dialog.dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowLeft' }))
+  assert.equal(current.src, first)
+  control('next').click()
+  assert.equal(current.src, second)
   control('previous').click()
   assert.equal(current.src, first)
   control('close').click()
