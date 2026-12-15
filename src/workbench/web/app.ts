@@ -602,7 +602,7 @@ function rangeEntries(task: TaskDetails) {
       } else span.append(node('strong', label))
       if (spanDates) span.append(node('span', spanDates))
       const method = node('td', rangeMethod(range, children.get(range.id)), 'range-method')
-      const checked = range.checkedAt ? '最近查询 ' + queryTime(range.checkedAt) + '（北京时间）' : ''
+      const checked = range.checkedAt ? '最近查询 ' + queryTime(range.checkedAt) : ''
       method.title = range.fromParent ? '上一级时段的首批微博已覆盖这一时段，无需单独查询。' + checked : checked
       if (range.reused && range.checkedAt) method.append(node('small', queryTime(range.checkedAt)))
       const controls = node('td', undefined, 'range-actions')
@@ -1261,7 +1261,7 @@ function jobItem(job: Job) {
       timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
     }))
     created.dateTime = date.toISOString()
-    created.title = '创建时间（北京时间）' + date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
+    created.title = '创建时间 ' + date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
     actions.prepend(created)
   }
   item.append(actions)

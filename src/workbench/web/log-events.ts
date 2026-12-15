@@ -341,7 +341,7 @@ function apiDetails(document: Document, entry: LogEvent, inferred: boolean) {
       data.textContent = value || '（空）'
       if ((key === 'starttime' || key === 'endtime') && queryDate(value)) {
         const date = document.createElement('small')
-        date.textContent = timestamp.format(Number(value) * 1000) + ' 北京时间'
+        date.textContent = timestamp.format(Number(value) * 1000)
         data.append(date)
       }
       pair.append(term, data)
@@ -414,7 +414,7 @@ function logEntry(document: Document, entry: LogEvent, line: string, inferred: b
   const date = new Date(entry.time)
   if (Number.isFinite(date.getTime())) {
     time.dateTime = date.toISOString()
-    time.title = timestamp.format(date) + '（北京时间）'
+    time.title = timestamp.format(date)
     time.textContent = clock.format(date)
   } else time.textContent = '—'
   heading.append(time)

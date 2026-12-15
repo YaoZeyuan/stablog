@@ -8,8 +8,9 @@ import { desktopTarget, installerName } from '../packages/electron/platform.cjs'
 export async function prepareArtifact(directory, manifest, target, env = {}) {
   const { version } = manifest
   if (env.EXPECTED_TARGET && target.id !== env.EXPECTED_TARGET) throw new Error('构建机架构和任务指定的平台不符')
-  if (env.GITHUB_REF_TYPE === 'tag' && env.GITHUB_REF_NAME !== 'desktop-v' + version) {
-    throw new Error('桌面标签与根目录 package.json 版本不一致')
+  if ((env.GITHUB_ACTIONS || env.GITHUB_REF_TYPE) &&
+      (env.GITHUB_REF_TYPE !== 'tag' || env.GITHUB_REF_NAME !== 'v' + version)) {
+    throw new Error('桌面构建需要与根目录 package.json 版本一致的标签 v' + version)
   }
   const name = installerName(target, version)
   const path = join(directory, name)

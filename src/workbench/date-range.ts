@@ -38,7 +38,7 @@ export function normalizeFetchRange(start = '', end = '', nowMs = Date.now()): D
   const endDate = end === '' ? today : end
   parseSpan({ startDate, endDate })
   if (startDate < earliestDate) throw new RangeError(`抓取开始日期不能早于 ${earliestDate}`)
-  if (endDate > today) throw new RangeError('抓取结束日期不能晚于今天（北京时间）')
+  if (endDate > today) throw new RangeError('抓取结束日期不能晚于今天')
   return { startDate, endDate }
 }
 

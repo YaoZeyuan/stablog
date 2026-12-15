@@ -39,7 +39,7 @@ test('首页和下载页共用三份桌面地址，忽略旧清单中的插件�
     const name = installerName(target, manifest.version)
     await writeFile(join(dir, name), 'synthetic installer')
     const built = await prepareArtifact(dir, manifest, target, {
-      EXPECTED_TARGET: target.id, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'desktop-v4.3.0',
+      EXPECTED_TARGET: target.id, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v4.3.0',
     })
     assert.deepEqual(built, { name, field: 'downloads.' + target.id })
     downloads[target.id] = 'https://example.org/' + name
@@ -58,7 +58,11 @@ test('架构、根版本标签不符或安装包为空时，不能提交给 Acti
   const name = installerName(target, manifest.version)
   const prepare = env => prepareArtifact(dir, manifest, target, env)
   await assert.rejects(prepare({ EXPECTED_TARGET: 'mac-x64' }), /架构/)
-  await assert.rejects(prepare({ GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'desktop-v4.1.0' }), /标签/)
+  for (const ref of ['desktop-v4.3.0', 'v4.1.0', 'v4.3.0-beta.1', 'v']) {
+    await assert.rejects(prepare({ GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: ref }), /标签 v4\.3\.0/)
+  }
+  await assert.rejects(prepare({ GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'v4.3.0' }), /标签/)
+  await assert.rejects(prepare({ GITHUB_ACTIONS: 'true' }), /标签/)
   await assert.rejects(prepare(), /没有找到/)
   await writeFile(join(dir, name), '')
   await assert.rejects(prepare(), /没有找到/)

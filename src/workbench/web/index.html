@@ -64,7 +64,7 @@
               <input type="checkbox" name="offline" id="offline"><span>跳过抓取，直接从本地数据导出</span>
             </label>
             <fieldset id="fetch-settings">
-              <legend>抓取日期范围 <span>北京时间</span></legend>
+              <legend>抓取日期范围</legend>
               <div class="date-presets" role="group" aria-label="快捷选择抓取日期">
                 <button type="button" data-range="all">全部</button>
                 <button type="button" data-range="week">近 7 天</button>
@@ -88,7 +88,7 @@
           </div>
           <div class="job-output">
             <fieldset class="volume-options">
-              <legend>导出格式与拆分配置 <span></span></legend>
+              <legend>导出格式与拆分配置</legend>
               <div class="export-formats">
                 <label class="check">
                   <input type="checkbox" name="exportPdf" id="export-pdf" aria-controls="pdf-limits" aria-describedby="pdf-hint" checked>
@@ -346,7 +346,7 @@
           <label class="field"><span>起始日期</span><input type="date" id="json-from"></label>
           <label class="field"><span>结束日期</span><input type="date" id="json-to"></label>
         </div>
-        <p class="log-note">按北京时间筛选，包含起止日。日期留空表示不限。JSON 包含账号资料、微博正文和图片链接，可导入其他设备。离线看图请导出带图的 PDF 或 HTML。</p>
+        <p class="log-note">导出范围包含起止两天，日期留空表示不限。JSON 包含账号资料、微博正文和图片链接，可导入其他设备。离线看图请导出带图的 PDF 或 HTML。</p>
       </fieldset>
       <div class="json-progress" hidden id="json-progress-panel">
         <p id="export-json-progress" role="status"></p>

@@ -12,11 +12,9 @@ const workflow = parse(readFileSync(file, 'utf8'))
 const { build, 'sync-r2': sync } = workflow.jobs
 const { steps } = build
 
-test('每次推送 master、推送 desktop-v 标签或手动运行时，独立构建三种桌面安装包', () => {
-  assert.deepEqual(workflow.on, {
-    workflow_dispatch: null,
-    push: { branches: ['master'], tags: ['desktop-v*'] },
-  })
+test('只在推送 v 开头的标签时构建三种桌面安装包，删除标签不构建', () => {
+  assert.deepEqual(workflow.on, { push: { tags: ['v*'] } })
+  assert.equal(build.if, 'github.event.deleted == false')
   assert.deepEqual(workflow.permissions, { contents: 'read' })
   assert.deepEqual(Object.keys(workflow.jobs), ['build', 'sync-r2'])
   assert.equal(build.permissions, undefined)
@@ -62,9 +60,9 @@ test('只上传校验过的单个安装包，在摘要中区分临时下载链�
   assert.match(summary.run, /过期.*失效/)
 })
 
-test('只有主仓库的 master 和桌面标签在全部构建成功后才使用 R2 环境', () => {
+test('只有主仓库中与构建版本一致的标签在全部构建成功后才使用 R2 环境', () => {
   assert.equal(sync.needs, 'build')
-  assert.equal(sync.if, "github.repository == 'YaoZeyuan/stablog' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/desktop-v'))")
+  assert.equal(sync.if, "github.repository == 'YaoZeyuan/stablog' && github.ref == format('refs/tags/v{0}', needs.build.outputs.version)")
   assert.equal(sync.environment, 'r2')
   assert.deepEqual(sync.permissions, {})
   assert.equal(build.environment, undefined)

@@ -38,7 +38,7 @@ dsh --profile web
 ## 使用
 
 1. 点击「登录微博」，在独立浏览器窗口完成微博登录。如果网页版提示再次登录，请使用同一账号。后台确认并保存 Cookie 后会关闭窗口。
-2. 在「备份配置」中粘贴微博主页链接或填写 UID，每行一个。选择「抓取日期范围」，按北京时间计算，包含起止两天。
+2. 在「备份配置」中粘贴微博主页链接或填写 UID，每行一个。选择「抓取日期范围」，包含起止两天。
 3. 在「导出格式与拆分配置」中勾选需要的格式。默认按发布时间从旧到新排列。展开「高级选项」可调整导出日期、排序和收录范围。
 4. 点击「创建备份任务」。表单下方只显示正在运行的任务，最多同时显示一项抓取和一项导出。
 5. 在「任务中心」查看全部任务，可按状态筛选，每页 10 条，支持跳页。每卷生成后即可单独保存，文件名包含账号名、UID、卷号、本卷微博条数和实际起止日期。账号导出结束后，PDF 下载名会补上总卷数。任务显示「已完成」或「待核对」且有多个文件时，可点「保存全部」下载一个按账号 UID 分文件夹的 ZIP。
@@ -166,9 +166,9 @@ pnpm docs:dev
 
 ### 构建三个桌面安装包
 
-1. 每次推送到 `master` 都会自动构建三个桌面安装包。也可以手动选择分支运行 **Run workflow**，或推送与根目录版本号一致的 `desktop-vX.Y.Z` 标签。
+1. 桌面构建仅在推送 `v*` 标签时触发。标签必须与根目录 `package.json` 的版本号一致，例如 `4.2.3` 对应 `v4.2.3`。普通分支推送只做校验。
 2. 在 [Actions → Build desktop installers](https://github.com/YaoZeyuan/stablog/actions/workflows/desktop.yml) 打开对应提交的构建记录。另一个流程 **Verify the DSH npm package** 只做插件测试和 npm 打包预演。
-3. 三个平台分别测试并保留 Actions 产物。主仓库的 `master` 和 `desktop-v*` 标签在全部成功后，自动把 Windows x64 的 EXE 和两种 Mac 的 DMG 上传到 Cloudflare R2。其他分支手动运行时只生成 Actions 产物。
+3. 三个平台分别测试并保留 Actions 产物。全部成功后，主仓库自动把 Windows x64 的 EXE 和两种 Mac 的 DMG 上传到 Cloudflare R2。
 4. 在运行摘要的「R2 公开下载」里验收三个安装包，复制摘要里的命令到本地运行，按提交更新官网清单。不要填会过期的 Actions 临时链接。
 5. 运行 `pnpm docs:build`，确认[下载页](website/desktop.md)后提交并部署官网。
 
@@ -185,13 +185,13 @@ pnpm run sync-version --commit cd0c440
 git diff -- website/public/version.json
 ```
 
-命令从指定提交的 `package.json` 读取版本号，从同一提交的 `website/changelog.md` 提取对应版本标题下的摘要。`publishedAt` 使用安装包上传当天的北京时间。若只有「尚未发布」且缺少本版摘要，先归档更新日志并重新构建。
+命令从指定提交的 `package.json` 读取版本号，从同一提交的 `website/changelog.md` 提取对应版本标题下的摘要。`publishedAt` 使用安装包的上传日期。若只有「尚未发布」且缺少本版摘要，先归档更新日志并重新构建。
 
 脚本会检查三个 R2 地址，再一起写入清单并保留官网首页地址。命令不需要 R2 密钥，不会自动提交或部署。**选择旧提交也会把清单切换到旧版**，请先预览。省略 `--commit` 时仍按 npm 已发布版本同步。
 
 #### R2 上传如何配置？
 
-在 GitHub 的 **Settings → Environments → r2** 只允许分支 `master` 和标签 `desktop-v*` 部署。按 [Cloudflare R2 API 令牌说明](https://developers.cloudflare.com/r2/api/tokens/) 创建仅授予 `stablog` 桶「对象读和写」权限的令牌。
+在 GitHub 的 **Settings → Environments → r2** 只允许标签 `v*` 部署。按 [Cloudflare R2 API 令牌说明](https://developers.cloudflare.com/r2/api/tokens/) 创建仅授予 `stablog` 桶「对象读和写」权限的令牌。
 
 | GitHub 环境配置 | 名称 | Cloudflare 对应字段 |
 | --- | --- | --- |
@@ -239,7 +239,7 @@ npm login --registry=https://registry.npmjs.org/
 
 发布前，在[文档站更新日志](website/changelog.md)的页标题下添加 `## 尚未发布`、`## Unreleased` 或本次版本号（如 `## 4.1.2`）。紧接着用顶格的纯文本列表写更新弹窗摘要，每条占一行。从第一个三级标题开始的详细说明只在文档站显示。发布脚本会把草稿标题替换为实际版本号，缺少摘要时会在上传前提示补充。
 
-npm 上传并核验成功后，脚本从所有已发布版本中按 SemVer 选出最高版本，包含预发布版。脚本将版本号、按北京时间计算的发布日期、变更说明和官网地址同步到 [文档站版本清单](website/public/version.json)，有变更时单独提交。推送并部署文档站后，新清单生效。
+npm 上传并核验成功后，脚本从所有已发布版本中按 SemVer 选出最高版本，包含预发布版。脚本将版本号、发布日期、变更说明和官网地址同步到 [文档站版本清单](website/public/version.json)，有变更时单独提交。推送并部署文档站后，新清单生效。
 
 DSH 插件通过 npm 分发，版本清单只维护三个桌面安装包的下载地址。用户可以复制官网的安装提示词，或在 DSH 的「插件 → 添加插件」输入 `dsh-plugin-stablog@latest`。更新时可从工作台打开 DSH 插件详情页，也可以复制更新提示词。
 

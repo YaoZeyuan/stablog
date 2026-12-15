@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-stablog",
-  "version": "4.2.2",
+  "version": "4.2.3",
   "description": "稳部落 · 在 DSH 中将微博备份为PDF",
   "repository": {
     "type": "git",

@@ -177,7 +177,6 @@ nav button[aria-current="page"] { border-bottom-color: var(--accent); color: var
 fieldset, .options { min-width: 0; border: none; margin: 0; padding: 0 }
 fieldset { position: relative; padding-top: 10px }
 legend { width: 100%; padding: 14px 0 0; border-top: 1px solid var(--line) }
-legend span { float: right; color: var(--muted); font-size: 12px; font-weight: 400 }
 .date-presets, .segmented { display: flex; padding: 3px; gap: 2px; border-radius: 9px; background: var(--surface) }
 .date-presets { margin-bottom: 11px }
 .date-presets button, .segmented button {
