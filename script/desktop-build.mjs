@@ -43,6 +43,7 @@ async function request(url, method) {
 
 export async function readDesktopBuild({ commit, version }) {
   let timestamp = initialBuilds.get(commit)
+  let folder
   if (!timestamp) {
     const response = await request(`${cdn}/builds/${commit}.json`, 'GET')
     if (response.status === 404) throw new Error(`未找到 ${commit} 的构建索引，请确认 Actions 已成功上传到 R2`)
@@ -53,12 +54,19 @@ export async function readDesktopBuild({ commit, version }) {
       throw new Error('构建索引中的提交、版本或时间戳无效，请核对 R2 上传记录')
     }
     timestamp = index.timestamp
+    if (index.folder !== undefined) {
+      const date = new Date(timestamp).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
+      folder = `${version}-${date}-${timestamp}`
+      if (index.folder !== folder) throw new Error('构建索引中的目录名与版本或上传时间不符')
+    }
   }
 
+  // 早期构建和旧索引没有 folder，继续使用已经公开的原始下载地址。
+  folder ??= `${version}-${timestamp}`
   // 只接受固定 CDN 和约定的安装包名称，不从外部索引读取任意下载地址。
   const downloads = await Promise.all(targets.map(async target => {
     const name = installerName(target, version)
-    const url = `${cdn}/${version}-${timestamp}/${name}`
+    const url = `${cdn}/${folder}/${name}`
     const response = await request(url, 'HEAD')
     if (response.status !== 200 || !(Number(response.headers.get('content-length')) > 0) ||
         /^text\/html\b/i.test(response.headers.get('content-type'))) {

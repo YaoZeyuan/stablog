@@ -110,8 +110,10 @@ jobs:
             fi
           done
 
-          timestamp=$(date -u +%s%3N)
-          folder="$VERSION-$timestamp"
+          # 一次读取日期和时间戳，避免跨零点时与官网的发布日期不一致。
+          stamp=$(TZ=Asia/Shanghai date +%Y-%m-%d-%s%3N)
+          timestamp="${stamp##*-}"
+          folder="$VERSION-$stamp"
           endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
           echo '检查 R2 身份验证和存储桶访问权限'
           if ! aws s3api list-objects-v2 --region auto --endpoint-url "$endpoint" \
@@ -130,7 +132,7 @@ jobs:
           done
 
           # 同一提交重跑时，只在三份安装包全部上传后替换索引，旧目录仍可下载。
-          printf '{"commit":"%s","version":"%s","timestamp":%s}\n' "$COMMIT_SHA" "$VERSION" "$timestamp" > build.json
+          printf '{"commit":"%s","version":"%s","timestamp":%s,"folder":"%s"}\n' "$COMMIT_SHA" "$VERSION" "$timestamp" "$folder" > build.json
           aws s3api put-object --region auto --endpoint-url "$endpoint" \
             --bucket stablog --key "builds/$COMMIT_SHA.json" --body build.json \
             --content-type application/json --cache-control no-store \

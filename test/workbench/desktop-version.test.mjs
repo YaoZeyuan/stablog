@@ -71,6 +71,29 @@ test('按短哈希预览和完整哈希同步使用同一提交的源码，丢�
   assert.ok(siteRelease(file).downloads['mac-x64'].includes(String(index.timestamp)))
 })
 
+test('新构建目录和发布日期使用同一上海日期，拒绝日期错误或包含其他路径的索引', async t => {
+  const { file, cwd, commit, index } = fixture(t)
+  const folder = `${version}-2026-12-15-${timestamp}`
+  const heads = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method === 'GET') return Response.json(index)
+    heads.push(url)
+    return installer()
+  })
+  for (const invalid of [folder.replace('12-15', '12-14'), '../' + folder, folder + '/other', null]) {
+    index.folder = invalid
+    await assert.rejects(syncDesktopVersion(commit, { file, cwd }), /构建索引中的目录名/)
+  }
+  assert.deepEqual(heads, [])
+  assert.equal(readFileSync(file, 'utf8'), original)
+  index.folder = folder
+  const { manifest } = await syncDesktopVersion(commit, { file, cwd })
+  assert.equal(manifest.publishedAt, '2026-12-15')
+  assert.equal(heads.length, 3)
+  assert.deepEqual(heads, Object.values(manifest.downloads))
+  for (const url of heads) assert.ok(url.startsWith(`${cdn}/${folder}/stablog-${version}-`))
+})
+
 test('按提交同步完整桌面构建后移除官网回退信息，预览保留原文件', async t => {
   const { file, cwd, commit, index } = fixture(t)
   const downloads = { 'win-x64': null, 'mac-arm64': null, 'mac-x64': null }

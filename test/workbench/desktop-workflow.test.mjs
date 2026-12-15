@@ -107,7 +107,7 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
         echo "mock $*"
         [[ "$*" != *"$FAIL_ON"* ]]
       }
-      date() { [[ "$*" == "-u +%s%3N" ]] && echo 1797264000123; }
+      date() { [[ "$TZ" == "Asia/Shanghai" && "$*" == "+%Y-%m-%d-%s%3N" ]] && echo 2026-12-15-1797264000123; }
       ${sync.steps[1].run}
     `,
   })
@@ -143,8 +143,9 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
   const calls = result.stdout.split('\n').filter(line => line.startsWith('mock '))
   assert.equal(calls.length, names.length + 1)
   const links = readFileSync(summary, 'utf8')
+  const folder = `${version}-2026-12-15-1797264000123`
   for (const [i, name] of names.entries()) {
-    const key = `${version}-1797264000123/${name}`
+    const key = `${folder}/${name}`
     assert.ok(calls[i].includes(`--bucket stablog --key ${key} --body installers/${name}`))
     assert.ok(calls[i].includes('--if-none-match *'))
     assert.ok(links.includes(`https://cdn-stablog.bookflaneur.cn/${key}`))
@@ -154,7 +155,7 @@ test('R2 先检查全部文件，再上传同目录的原包，缺少文件或�
   assert.ok(index.includes('--content-type application/json --cache-control no-store'))
   assert.doesNotMatch(index, /--if-none-match/)
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'build.json'), 'utf8')), {
-    commit, version, timestamp: 1797264000123,
+    commit, version, timestamp: 1797264000123, folder,
   })
   assert.ok(links.includes(`pnpm run sync-version --commit ${commit} --dry-run`))
   assert.doesNotMatch(links + result.stdout + result.stderr, /b{32}|c{64}|unrelated/)
