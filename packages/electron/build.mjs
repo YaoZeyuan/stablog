@@ -86,6 +86,8 @@ await build({
     appId: 'stablog',
     artifactName,
     productName: app.productName,
+    // 与官网共用矢量图。builder 生成 ICO 和 ICNS，NSIS 安装、卸载程序和 DMG 沿用应用图标。
+    icon: join(root, 'website/public/favicon.svg'),
     directories: { output: join(desktop, 'release') },
     electronVersion: app.devDependencies.electron,
     // macOS 可执行文件在 dist/Electron.app/Contents/MacOS 下，builder 会自行追加 Electron.app。
@@ -108,7 +110,6 @@ await build({
     publish: null,
     forceCodeSigning: signing,
     mac: {
-      icon: join(root, 'src/public/image/icon.icns'),
       category: 'public.app-category.utilities',
       identity: '-',
       hardenedRuntime: false,
@@ -116,7 +117,6 @@ await build({
     },
     dmg: { sign: false, writeUpdateInfo: false },
     win: {
-      icon: join(root, 'src/public/image/icon.ico'),
       signExecutable: signing,
       signtoolOptions: { publisherName: signing ? publisherName : null },
     },
