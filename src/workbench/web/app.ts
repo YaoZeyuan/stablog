@@ -36,6 +36,7 @@ type Job = {
   // 旧任务仍可能带有单独的断点续传模式。
   config: Omit<ReturnType<typeof taskConfig>, 'fetchMode'> & { fetchMode?: 'rebuild' | 'resume'; retryDetailOf?: string }
   pendingErrors: number
+  pageRetry?: { uid: string; startDate: string; endDate: string; page: number; retry: number; maxRetries: number; retryAt: number }
   error?: string
   targets: Target[]
   artifacts: Artifact[]
@@ -965,6 +966,11 @@ function jobProgress(target: Target, job: Job) {
       item.append(progress)
     }
   }
+  if (job.pageRetry && job.pageRetry.uid === target.uid && job.phase === 'fetch' && canPause.has(job.status)) {
+    const { startDate, endDate, page, retry, maxRetries, retryAt } = job.pageRetry
+    const time = new Date(retryAt).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hourCycle: 'h23' })
+    item.append(node('p', `${dateRange(startDate, endDate)} 第 ${page} 页暂时无法读取，${time} 后自动重试（${retry} / ${maxRetries}）`))
+  }
   if (target.stage === 'details' && job.status === 'running') item.append(node('p', '正在补全长文和文章'))
   if (target.failedListItems) {
     item.append(node('p', `${target.failedListItems} 条微博抓取失败，已跳过。可在运行日志中查看原因。`, 'target-issue'))
@@ -992,6 +998,7 @@ function jobGroup(job: Job) {
 }
 
 function jobStatus(job: Job) {
+  if (job.status === 'queued' && job.phase === 'fetch' && job.pageRetry) return '等待重试'
   if (job.status === 'queued') return job.phase === 'html' ? '等待导出' : '等待抓取'
   if (job.status === 'running') {
     if (job.phase !== 'html') return '正在抓取'
@@ -1209,7 +1216,9 @@ function jobItem(job: Job) {
     }))
   }
   if (canResume.has(job.status)) {
-    const resumeLabel = job.status === 'needs_rescan' ? '重新抓取异常时段' : job.status === 'failed' ? '重试任务' : '继续'
+    const resumeLabel = job.status === 'needs_rescan' ? '重新抓取异常时段'
+      : job.status === 'waiting_network' ? '重试并继续'
+      : job.status === 'failed' ? '重试任务' : '继续'
     actions.append(action(resumeLabel, async () => {
       // 任务可能在首次登录前暂停，此后用户还可能导入新档案。只列出尚未清理的博主。
       if (job.config.fetchMode === 'rebuild') {
@@ -2085,6 +2094,8 @@ function showJsonProgress({ stage, processed = 0, total = jsonTotal }: SaveProgr
   jsonProgressPanel.hidden = false
 }
 
+const saveFileLabel = '保存文件'
+
 async function exportArchiveFile() {
   if (saveJson.disabled) return
   const { uid, filename } = exportDialog.dataset
@@ -2108,7 +2119,7 @@ async function exportArchiveFile() {
       cancelJson.textContent = '取消'
       jsonAdvanced.disabled = saveJson.disabled = false
       jsonOptions.disabled = !jsonAdvanced.checked
-      saveJson.textContent = '保存 JSON'
+      saveJson.textContent = saveFileLabel
     }
   }
 }
@@ -2145,7 +2156,7 @@ function appendDownloads(item: HTMLElement, job: Job) {
     button.dataset.fileAction = key
     button.dataset.filename = filename
     button.className = id === 'all' && kind === 'save' ? 'secondary download-all' : 'secondary download-' + kind
-    button.setAttribute('aria-label', id === 'all' ? label : `${kind === 'open' ? '打开' : '保存'} ${filename}`)
+    button.setAttribute('aria-label', id === 'all' ? label : `${label} ${filename}`)
     return button
   }
   function fileRow(file: Artifact) {
@@ -2155,8 +2166,7 @@ function appendDownloads(item: HTMLElement, job: Job) {
     if (isHtmlFolder(file)) {
       open.title = '打开本卷文件夹，双击 index.html 即可阅读'
     } else {
-      const label = isPdf(file) ? '保存 PDF' : isMarkdown(file) ? '保存纯文本' : '保存 HTML'
-      buttons.append(fileButton(file, 'save', label))
+      buttons.append(fileButton(file, 'save', saveFileLabel))
     }
     buttons.append(open)
     row.append(node('span', file.filename), buttons)
@@ -2954,7 +2964,7 @@ exportJson.addEventListener('click', () => {
   exportDialog.dataset.uid = archiveSelect.value
   element('export-json-account').textContent = archiveSelect.selectedOptions[0].textContent
   jsonAdvanced.disabled = jsonAdvanced.checked = false
-  saveJson.textContent = '保存 JSON'
+  saveJson.textContent = saveFileLabel
   void updateJsonCount()
   exportDialog.showModal()
 })

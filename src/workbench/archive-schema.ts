@@ -104,8 +104,10 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
     if (!await db.schema.hasColumn('backup_range', 'initial_expected')) {
       await db.schema.alterTable('backup_range', table => table.integer('initial_expected'))
     }
-    if (!await db.schema.hasColumn('backup_range', 'failed_items')) {
-      await db.schema.alterTable('backup_range', table => table.integer('failed_items').notNullable().defaultTo(0))
+    for (const column of ['failed_items', 'retry_count', 'retry_at']) {
+      if (!await db.schema.hasColumn('backup_range', column)) {
+        await db.schema.alterTable('backup_range', table => table.integer(column).notNullable().defaultTo(0))
+      }
     }
     if (!await db.schema.hasColumn('backup_range', 'observed')) {
       await db.schema.alterTable('backup_range', table => table.integer('observed').notNullable().defaultTo(0))

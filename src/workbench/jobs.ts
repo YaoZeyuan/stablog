@@ -8,6 +8,7 @@ import { weiboDay } from '../library/weibo-date.js'
 import { reserveBookFolder } from './book-path.js'
 import { pdfSizeMb } from './pdf-limits.js'
 import { PdfBrowserError } from './system-browser.js'
+import { rangeProblem } from './range-problem.js'
 import { incompleteJobIds, pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
 import type { FetchOptions, WorkbenchFetcher } from '../command/fetch/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
@@ -40,6 +41,7 @@ type AuthSnapshot = { state: string; uid?: string }
 type ActiveJob = { id: string; controller: AbortController; exportProgress?: HtmlProgress }
 type JobPhase = BackupJobRow['phase']
 type Worker = { active?: ActiveJob; work?: Promise<void>; wake: boolean }
+type FetchTurn = { retryAt: number; detailCursors: Map<string, string> }
 type RetryRange = { jobId: string; uid: string; rangeId: number }
 type RetryDetails = { jobId: string }
 type NewTask = Partial<BackupTaskConfig> & { rebuildConfirmed?: boolean }
@@ -208,6 +210,9 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
 
   // SQLite 保存两个队列的待办项。每个阶段只运行一个任务，互不占用对方的名额。
   const workers: Record<JobPhase, Worker> = { fetch: { wake: false }, html: { wake: false } }
+  // 断点和重试时间在 SQLite。这里只记录本次运行中让出抓取队列的任务，手动暂停即移除。
+  const deferred = new Map<string, FetchTurn>()
+  let retryTimer: ReturnType<typeof setTimeout>
   // 同一任务从抓取队列交给导出队列时不重复检查。单独导出、重试和手动恢复都算一次启动。
   const handedOff = new Set<string>()
   let maintenance: Promise<void> | undefined
@@ -297,6 +302,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         }
       }),
       artifacts: artifacts.map(({ id, filename }) => ({ id, filename })), pendingErrors: progress.pendingErrors,
+      ...(job.phase === 'fetch' && ACTIVE.includes(job.status) && progress.pageRetry && { pageRetry: progress.pageRetry }),
       ...(exportProgress && { exportProgress: { ...exportProgress } }),
     }
   }
@@ -433,6 +439,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       return job
     })
     handedOff.delete(id)
+    if (deferred.delete(id)) kick('fetch')
     onEvent?.(id, { event: action === 'delete' ? 'job_deleted' : 'pause_requested', phase: job.phase, status: job.status })
   }
 
@@ -505,7 +512,9 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     try {
       signal.throwIfAborted()
       const config = savedConfig(job.config)
-      if (!handedOff.delete(job.id) && beforeStart) {
+      const turn = deferred.get(job.id)
+      deferred.delete(job.id)
+      if (!turn && !handedOff.delete(job.id) && beforeStart) {
         // 两条队列同时启动时共用一次清理。清理出错不能中断备份。
         maintenance ??= Promise.resolve().then(beforeStart).catch(error => {
           onEvent?.('service', { event: 'log_cleanup_failed', error })
@@ -513,10 +522,11 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         await maintenance
         signal.throwIfAborted()
       }
-      onEvent?.(job.id, { event: 'job_started', phase, config, loginUid: job.login_uid })
+      if (!turn) onEvent?.(job.id, { event: 'job_started', phase, config, loginUid: job.login_uid })
       if (phase === 'fetch') {
-        const verified = await auth.check()
-        onEvent?.(job.id, { event: 'login_checked', ...verified })
+        const current = turn && auth.status()
+        const verified = current?.state === 'authenticated' ? current : await auth.check()
+        if (verified !== current) onEvent?.(job.id, { event: 'login_checked', ...verified })
         signal.throwIfAborted()
         if (verified.state !== 'authenticated' || !verified.uid) throw authFailure(verified.state)
         const uid = String(verified.uid)
@@ -528,14 +538,35 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
           job.login_uid = uid
         }
         const fetcher = createFetcher(job.id)
-        const targets = await knex(TARGETS).where({ job_id: job.id }).orderBy('sequence')
+        // 多个账号同时等待时，先处理最早到期的页。下一个账号到期后，在页或详情保存后切换。
+        const targets = await knex(TARGETS).where({ job_id: job.id }).whereNot('stage', 'complete')
+          .select('*', knex.raw(`(SELECT min(retry_at) FROM backup_range r WHERE r.job_id = backup_target.job_id
+            AND r.account_uid = backup_target.account_uid AND r.state = 'pending' AND r.retry_at > 0) AS retry_at`))
+          .orderByRaw('retry_at ASC NULLS LAST').orderBy('sequence')
+        let retryAt = Infinity
         const options = fetchOptions(job.id, uid, signal)
-        for (const target of targets) {
+        const detailCursors = turn?.detailCursors ?? new Map<string, string>()
+        for (const [index, target] of targets.entries()) {
           signal.throwIfAborted()
-          if (target.stage === 'complete') continue
           onEvent?.(job.id, { event: 'target_started', uid: target.account_uid, stage: target.stage })
-          await scanTarget(knex, target, config, fetcher, options)
+          const otherRetry = Math.min(retryAt, targets[index + 1]?.retry_at ?? Infinity)
+          const next = await scanTarget(knex, target, config, fetcher, {
+            ...options, detailCursors, shouldYield: () => otherRetry <= Date.now() || dueJob() !== undefined,
+          })
+          if (next !== undefined) {
+            retryAt = Math.min(retryAt, next)
+            if (next === 0) break
+            continue
+          }
           onEvent?.(job.id, { event: 'target_complete', uid: target.account_uid })
+        }
+        if (Number.isFinite(retryAt)) {
+          await knex.transaction(async database => {
+            options.assertAccount()
+            await setJob(job.id, { status: 'queued' }, database)
+            deferred.set(job.id, { retryAt, detailCursors })
+          })
+          return
         }
         // 与暂停、删除串行交接，避免已停止的任务进入导出队列。
         await knex.transaction(async database => {
@@ -555,9 +586,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         const obsolete = database(ARTIFACTS).where({ job_id: job.id })
         if (artifacts.length) obsolete.whereNotIn('id', artifacts.map(artifact => artifact.id))
         await obsolete.delete()
-        const mismatch = await database('backup_range').where({ job_id: job.id, state: 'mismatch' })
-          .select('*', database.raw('COUNT(*) OVER () AS problem_count')).orderBy('end_date', 'desc').first()
-        const error = mismatch ? `${mismatch.start_date} 至 ${mismatch.end_date}，${mismatch.issue}。` : ''
+        const { problem: mismatch, error } = await rangeProblem(database, job.id)
         await setJob(job.id, {
           status: mismatch ? 'needs_rescan' : 'complete', error, export_progress: savedProgress(task),
         }, database)
@@ -570,6 +599,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         volumes: artifacts.length, pdfVolumes, markdownVolumes, htmlVolumes: artifacts.length - pdfVolumes - markdownVolumes,
       })
     } catch (error) {
+      deferred.delete(job.id)
       handedOff.delete(job.id)
       onEvent?.(job.id, { event: signal.aborted ? 'job_stopped' : 'job_failed', phase, error })
       let status: BackupStatus = 'failed'
@@ -593,6 +623,29 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     }
   }
 
+  function dueJob(now = Date.now()) {
+    for (const [id, turn] of deferred) {
+      if (turn.retryAt > 0 && turn.retryAt <= now) return id
+    }
+  }
+
+  async function nextJob(phase: JobPhase): Promise<BackupJobRow | undefined> {
+    const queue = knex(JOBS).where({ status: 'queued', phase })
+    if (phase === 'fetch') {
+      clearTimeout(retryTimer)
+      const now = Date.now()
+      const due = dueJob(now)
+      if (due) queue.orderByRaw('id = ? DESC', [due])
+      const waiting = [...deferred].filter(([, turn]) => turn.retryAt > now)
+      if (waiting.length) {
+        queue.whereNotIn('id', waiting.map(([id]) => id))
+        const earliest = Math.min(...waiting.map(([, turn]) => turn.retryAt))
+        retryTimer = setTimeout(() => kick('fetch'), earliest - now)
+      }
+    }
+    return queue.orderBy('created_at').orderBy('rowid').first()
+  }
+
   function kick(phase: JobPhase) {
     const worker = workers[phase]
     worker.wake = true
@@ -601,7 +654,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       while (!shutdown) {
         worker.wake = false
         const queued = { status: 'queued', phase }
-        const job: BackupJobRow | undefined = await knex(JOBS).where(queued).orderBy('created_at').orderBy('rowid').first()
+        const job = await nextJob(phase)
         if (!job || shutdown) break
         // 先登记停止信号，再将任务改为运行中。排队时已被暂停的任务不能被领取。
         const task = { id: job.id, controller: new AbortController() }
@@ -727,6 +780,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     },
     async shutdown() {
       shutdown = true
+      clearTimeout(retryTimer)
       for (const worker of Object.values(workers)) worker.active?.controller.abort()
       await Promise.all(Object.values(workers).map(worker => worker.work))
     },

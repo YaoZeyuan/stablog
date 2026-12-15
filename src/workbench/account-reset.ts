@@ -1,5 +1,6 @@
 import type { Knex } from 'knex'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
+import { rangeProblem } from './range-problem.js'
 
 // 与新计划、博主资料和 pending → fetch 一起提交，恢复任务时不会再次清理。
 export async function resetAccount(trx: Knex, key: { job_id: string; account_uid: string }) {
@@ -31,11 +32,8 @@ export async function resetAccount(trx: Knex, key: { job_id: string; account_uid
       config: JSON.stringify(config), export_progress: null,
     }
     if (job.status === 'needs_rescan') {
-      const issue = await trx('backup_range').where({ job_id: job.id, state: 'mismatch' }).orderBy('end_date', 'desc').first()
-      await row.update({
-        ...changes, status: issue ? 'needs_rescan' : 'complete',
-        error: issue ? `${issue.start_date} 至 ${issue.end_date}，${issue.issue}。` : '',
-      })
+      const { problem, error } = await rangeProblem(trx, job.id)
+      await row.update({ ...changes, status: problem ? 'needs_rescan' : 'complete', error })
     } else {
       await row.update(changes)
     }

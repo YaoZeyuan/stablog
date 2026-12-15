@@ -28,6 +28,9 @@ type LogEvent = {
   coveredStartDate?: string
   coveredEndDate?: string
   page?: number
+  retry?: number
+  maxRetries?: number
+  delayMs?: number
   received?: number
   reusedRanges?: number
   recovery?: { unit: 'week' | 'day'; count: number; reason: string }
@@ -88,6 +91,7 @@ const labels: Record<string, string> = {
   log_cleanup_failed: '自动清理日志失败', cache_size_failed: '统计缓存占用失败',
   ranges_reused: '沿用历史记录', range_resumed: '接续未读列表页', account_reset: '已清空该博主的档案和旧任务',
   page_started: '抓取列表', page_committed: '列表已保存', detail_started: '获取详情',
+  page_retry_scheduled: '列表等待重试', page_retry_exhausted: '列表重试失败',
   list_item_failed: '微博抓取失败',
   detail_pending: '详情待补', detail_failed: '详情失败', longtext_reused: '复用本地全文',
   article_reused: '复用本地文章',
@@ -102,6 +106,8 @@ function severity(entry: LogEvent, status: number): Level {
   const name = entry.event ?? ''
   // 用户主动暂停时，任务会携带被取消的请求异常。
   if (name === 'job_stopped') return 'info'
+  if (name === 'page_retry_scheduled') return 'warning'
+  if (name === 'page_retry_exhausted') return 'error'
   if (name === 'child_exit') return entry.state === 'stopping' && !entry.code && !entry.signal ? 'info' : 'error'
   if (name === 'child_stderr') return 'warning'
   // 明确的可见性限制仍保留真实 HTTP 状态码和 ok 字段。
@@ -165,6 +171,10 @@ function summarize(entry: LogEvent) {
   if (start && !config?.isSkipFetch) description.push(end && start !== end ? start + ' 至 ' + end : start)
   const page = entry.page ?? params?.get('page')
   if (page) description.push(`第 ${page} 页`)
+  if (name === 'page_retry_scheduled') {
+    description.push(`${Math.ceil(entry.delayMs / 1000)} 秒后自动重试（${entry.retry} / ${entry.maxRetries}）`)
+  }
+  if (name === 'page_retry_exhausted') description.push(`已自动重试 ${entry.retry} 次，仍未成功`)
   if (name === 'ranges_reused') metric.push(`沿用 ${entry.reusedRanges} 个时段`)
   if (name === 'page_committed') {
     if (!entry.issue && entry.received !== undefined) description.push(`本页 ${entry.received} 条，共 ${entry.total} 条`)

@@ -113,6 +113,21 @@ test('日志区分翻页时的数量变化和结算后的异常时段，说明�
   assert.match(summary(page), /首页显示 544 条.*本段去重后 99 条.*继续抓取至第 11 页/)
 })
 
+test('异常日志区分等待重试和重试耗尽，列出具体页码、次数和原因', () => {
+  const list = container()
+  const page = { time, uid: '123', startDate: '2021-01-01', endDate: '2021-01-31', page: 6, maxRetries: 3 }
+  renderLogEvents(list, events(
+    { ...page, event: 'page_retry_scheduled', retry: 1, delayMs: 10000, httpStatus: 500, message: '微博暂时无法访问' },
+    { ...page, event: 'page_retry_exhausted', retry: 3, message: '请求超时' },
+  ), true)
+  const [exhausted, scheduled] = list.children
+  assert.equal(scheduled.dataset.level, 'warning')
+  assert.match(summary(scheduled), /列表等待重试.*UID 123 · 2021-01-01 至 2021-01-31 · 第 6 页.*10 秒后自动重试（1 \/ 3）.*微博暂时无法访问.*HTTP 500/)
+  assert.equal(exhausted.dataset.level, 'error')
+  assert.match(summary(exhausted), /列表重试失败.*第 6 页.*已自动重试 3 次.*请求超时/)
+  assert.doesNotMatch(summary(exhausted), /秒后/)
+})
+
 test('权限占位仅作说明，单条异常显示失败项的原始位置和 ID', () => {
   const list = container()
   const log = events(

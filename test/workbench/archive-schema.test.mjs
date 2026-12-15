@@ -50,8 +50,8 @@ test('现有档案升级后按博主 UID 查看全部关联表，保留登录账
     .map(e => JSON.stringify(e)).join('\n') + '\n{"page_committed"')
   for (let i = 0; i < 2; i++) await prepareArchiveSchema(db, schema, dir)
   assert.deepEqual(await db.raw('PRAGMA foreign_key_check'), [])
-  assert.deepEqual(await db('backup_range').first('initial_expected', 'expected', 'observed', 'failed_items'),
-    { initial_expected: null, expected: 1, observed: 1, failed_items: 0 })
+  assert.deepEqual(await db('backup_range').first('initial_expected', 'expected', 'observed', 'failed_items', 'retry_count', 'retry_at'),
+    { initial_expected: null, expected: 1, observed: 1, failed_items: 0, retry_count: 0, retry_at: 0 })
   for (const table of ['total_user', 'total_mblog', 'pending_detail', 'backup_range', 'backup_day',
     'backup_range_retry', 'backup_seen', 'backup_artifact', 'backup_range_check']) {
     assert.deepEqual(await db(table).pluck('account_uid'), ['123'], table)

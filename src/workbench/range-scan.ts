@@ -24,6 +24,8 @@ type RangeRow = {
   expected: number | null
   observed: number
   failed_items: number
+  retry_count: number
+  retry_at: number
   issue: string
   reused?: number
 }
@@ -61,6 +63,10 @@ function countedRanges<T extends RangeRow>(ranges: T[]) {
 const planningKinds: DateRange['kind'][] = ['decade', 'threeYear', 'year', 'halfYear', 'quarter', 'month']
 const planOrder = `CASE ${planningKinds.map((kind, i) =>
   `WHEN next_page = 1 AND kind = '${kind}' THEN ${i}`).join(' ')} ELSE ${planningKinds.length} END`
+const MAX_PAGE_RETRIES = 3
+const PAGE_RETRY_DELAY_MS = 10_000
+// 到期的页优先，未到期的放到可抓时段之后。任务卡和抓取队列使用相同的顺序。
+const retryOrder = 'CASE WHEN retry_at = 0 THEN 1 WHEN retry_at <= ? THEN 0 ELSE 2 END, retry_at'
 
 type ReportRange = RangeRow & {
   retry_job_id: string | null
@@ -82,7 +88,8 @@ function rangeProgress(ranges: ReportRange[]) {
     const expected = range.expected
     // 首批覆盖的子段没有单独查过总数。它和沿用历史的时段都不消耗列表请求。
     const fromParent = !range.reused && range.parent_id !== null && range.state === 'verified' && expected === null
-    const pages = range.reused || fromParent ? 0 : range.next_page - Number(range.state === 'pending')
+    const unreadPage = range.state === 'pending' || range.retry_count > 0
+    const pages = range.reused || fromParent ? 0 : range.next_page - Number(unreadPage)
     return {
       id: range.id, parentId: range.parent_id, kind: range.kind, state: range.state,
       startDate: range.start_date, endDate: range.end_date, pages,
@@ -183,7 +190,7 @@ export async function dailyReport(db: Knex, jobId: string, uid: string, period: 
     }
     if (range?.state === 'mismatch') {
       result.status = 'mismatch'
-      result.issue = range.issue
+      result.issue = yearly ? range.issue : range.failure || range.issue
     }
     if (yearly) {
       if (range?.checked_at != null) result.checkedAt = range.checked_at
@@ -249,6 +256,7 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
   const ranges = await db<RangeRow>('backup_range').where({ job_id: jobId })
     .leftJoin('backup_range_check', 'backup_range_check.range_id', 'backup_range.id')
     .select<RangeRow[]>('backup_range.*', 'backup_range_check.reused')
+    .orderByRaw(retryOrder, [Date.now()])
     .orderByRaw(planOrder).orderBy('end_date', 'desc')
   const byUid = new Map<string, RangeRow[]>()
   for (const range of ranges) {
@@ -267,7 +275,12 @@ export async function scanProgress(db: Knex, jobId: string, config: BackupTaskCo
     const totals = await db('backup_day').where({ job_id: jobId }).select('account_uid').sum({ received: 'observed' }).groupBy('account_uid')
     for (const row of totals) planningCounts.set(row.account_uid, Number(row.received))
   }
+  const retry = ranges.find(row => row.state === 'pending' && row.retry_at > 0)
   return {
+    pageRetry: retry && {
+      uid: retry.account_uid, startDate: retry.start_date, endDate: retry.end_date,
+      page: retry.next_page, retry: retry.retry_count, maxRetries: MAX_PAGE_RETRIES, retryAt: retry.retry_at,
+    },
     pendingErrors: Number(pending?.count ?? 0),
     target(uid: string) {
       const plan = byUid.get(uid) ?? []
@@ -302,6 +315,10 @@ export async function resetMismatches(db: Knex, jobId: string) {
   const mismatches = db('backup_range').where({ job_id: jobId, state: 'mismatch' })
   await db('backup_target').where({ job_id: jobId }).whereIn('account_uid', mismatches.clone().select('account_uid'))
     .update({ stage: 'fetch' })
+  // 列表没读完的时段保留前几页的 ID、每日统计和首批总数。其余核对异常仍需从头查。
+  const interrupted = mismatches.clone().where('retry_count', '>', 0)
+  await db('backup_range_check').whereIn('range_id', interrupted.clone().select('id')).update({ failure: '' })
+  await interrupted.update({ state: 'pending', retry_count: 0, retry_at: 0 })
   await db('backup_day').where({ job_id: jobId }).whereExists(mismatches.clone().select('id')
     .whereRaw('backup_range.account_uid = backup_day.account_uid')
     .whereRaw('backup_day.date BETWEEN backup_range.start_date AND backup_range.end_date')).delete()
@@ -449,6 +466,39 @@ async function saveCoveredRange(db: Knex, parent: RangeRow, covered: DateRange, 
   await db('backup_range_check').insert({ account_uid: parent.account_uid, range_id: id, checked_at: checkedAt })
 }
 
+type PageError = { code?: string; reason?: string; httpStatus?: number; cause?: { code?: string; cause?: { code?: string } } }
+const timeoutCodes = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'])
+
+async function retryPage(db: Knex, range: RangeRow, options: FetchOptions, error: PageError) {
+  if (error?.code !== 'WEIBO_UNAVAILABLE') throw error
+  const { httpStatus, reason, cause } = error
+  // Node fetch 的连接超时可能比请求定时器更早触发，错误码在 TypeError.cause 上。
+  const timeout = reason === 'timeout' || (reason === 'network' &&
+    (timeoutCodes.has(cause?.code) || timeoutCodes.has(cause?.cause?.code)))
+  if (!timeout && ![500, 502, 503, 504].includes(httpStatus)) throw error
+  options.assertAccount()
+  const { account_uid: uid, start_date: startDate, end_date: endDate, next_page: page } = range
+  const message = timeout ? '请求超时' : '微博服务暂时不可用'
+  const event = { uid, startDate, endDate, page, reason, httpStatus, message, maxRetries: MAX_PAGE_RETRIES }
+  const retry = range.retry_count + 1
+  if (retry <= MAX_PAGE_RETRIES) {
+    const retryAt = Date.now() + PAGE_RETRY_DELAY_MS
+    await db('backup_range').where({ id: range.id }).update({ retry_count: retry, retry_at: retryAt })
+    options.onEvent?.({ event: 'page_retry_scheduled', ...event, retry, retryAt, delayMs: PAGE_RETRY_DELAY_MS })
+    return
+  }
+
+  const failure = `第 ${page} 页${message}${timeout ? '' : `（HTTP ${httpStatus}）`}，已重试 ${MAX_PAGE_RETRIES} 次，仍未读完`
+  await db.transaction(async trx => {
+    options.assertAccount()
+    // issue 还可能记录前几页的总数变动，接页后核对时仍需要它。
+    await trx('backup_range').where({ id: range.id }).update({ state: 'mismatch', retry_at: 0 })
+    await trx('backup_range_check').insert({ account_uid: uid, range_id: range.id, failure })
+      .onConflict('range_id').merge({ failure })
+  })
+  options.onEvent?.({ event: 'page_retry_exhausted', ...event, retry: range.retry_count })
+}
+
 async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, options: FetchOptions, verifyDaily: boolean) {
   const { job_id, account_uid: uid, next_page: page } = range
   const dates: DateRange = {
@@ -457,9 +507,16 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
   }
   const event = { uid, startDate: dates.startDate, endDate: dates.endDate, page }
   options.onEvent?.({ event: 'page_started', ...event })
-  const { posts, total, skippedPostIds = [], failedItems = [], pageError } = await fetcher.fetchWorkbenchPage(uid, {
-    page, startAt: dates.startAt, endAt: dates.endAt,
-  }, { ...options, allowPartialPage: true })
+  let response: Awaited<ReturnType<WorkbenchFetcher['fetchWorkbenchPage']>>
+  try {
+    response = await fetcher.fetchWorkbenchPage(uid, {
+      page, startAt: dates.startAt, endAt: dates.endAt,
+    }, { ...options, allowPartialPage: true })
+  } catch (error) {
+    options.signal.throwIfAborted()
+    return retryPage(db, range, options, error)
+  }
+  const { posts, total, skippedPostIds = [], failedItems = [], pageError } = response
   const checkedAt = Date.now()
   options.assertAccount()
   const unique = new Map<string, TypeMblog>()
@@ -531,6 +588,7 @@ async function scanPage(db: Knex, range: RangeRow, fetcher: WorkbenchFetcher, op
     const progress = { initial_expected: initialExpected, expected, observed, failed_items: range.failed_items + failures.length }
     await trx('backup_target').where({ job_id, account_uid: uid }).increment({ pages_committed: 1, added_posts: rows.length })
     const current = trx('backup_range').where({ id: range.id })
+    if (range.retry_count) await current.clone().update({ retry_count: 0, retry_at: 0 })
     if (page === 1) {
       await trx('backup_range_check').insert({ account_uid: uid, range_id: range.id, checked_at: checkedAt })
         .onConflict('range_id').merge({ checked_at: checkedAt, failure: '' })
@@ -578,7 +636,12 @@ export async function reuseLongText(db: Knex, post: TypeMblog, options: Pick<Fet
   }
 }
 
-async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskConfig, fetcher: WorkbenchFetcher, options: FetchOptions) {
+type ScanOptions = FetchOptions & {
+  shouldYield(): boolean
+  detailCursors: Map<string, string>
+}
+
+async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskConfig, fetcher: WorkbenchFetcher, options: ScanOptions) {
   const { job_id, account_uid: uid } = target
   // 默认补齐所选日期内其他任务未完成的详情。任务卡重试只处理原任务登记的微博。
   let cursor = ''
@@ -594,14 +657,19 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
     cursor = missing.at(-1).post_id
   }
   const articles = new ArticleCache(db, uid)
-  cursor = ''
+  cursor = options.detailCursors.get(uid) ?? ''
   while (true) {
     const pending = await pendingDetails(db, config, job_id)
       .where({ 'total_mblog.account_uid': uid }).where('post_id', '>', cursor)
       .orderBy('post_id').limit(50).select('post_id', 'raw_json')
-    if (!pending.length) return
+    if (!pending.length) return true
     for (const record of pending) {
       options.assertAccount()
+      if (options.shouldYield()) {
+        // 让出队列后接着本轮的游标走，避免反复请求本轮已经失败的详情。
+        options.detailCursors.set(uid, cursor)
+        return false
+      }
       options.onEvent?.({ event: 'detail_started', uid, postId: record.post_id })
       const post: TypeMblog = JSON.parse(record.raw_json)
       await reuseLongText(db, post, options)
@@ -635,8 +703,9 @@ async function completeDetails(db: Knex, target: ScanTarget, config: BackupTaskC
   }
 }
 
+// 返回下次可运行的时间。0 表示让其他已到期的任务先执行，undefined 表示该账号已完成。
 export async function scanTarget(db: Knex, target: ScanTarget, config: BackupTaskConfig,
-  fetcher: WorkbenchFetcher, options: FetchOptions) {
+  fetcher: WorkbenchFetcher, options: ScanOptions): Promise<number | undefined> {
   const { job_id, account_uid: uid } = target
   const key = { job_id, account_uid: uid }
   if (target.stage === 'pending') {
@@ -679,10 +748,12 @@ export async function scanTarget(db: Knex, target: ScanTarget, config: BackupTas
     while (true) {
       // 先查大段的首批，再查细分段和后续页。空段和有内容的页面都与断点一起提交。
       const range = await db<RangeRow>('backup_range').where({ ...key, state: 'pending' })
+        .orderByRaw(retryOrder, [Date.now()])
         .orderByRaw(planOrder)
         .orderBy('end_date', 'desc').first()
       if (!range) break
       options.assertAccount()
+      if (range.retry_at > Date.now()) return range.retry_at
       try {
         await scanPage(db, range, fetcher, options, config.verifyDaily)
       } catch (error) {
@@ -693,10 +764,12 @@ export async function scanTarget(db: Knex, target: ScanTarget, config: BackupTas
         }
         throw error
       }
+      if (options.shouldYield()) return 0
     }
     await db('backup_target').where(key).update({ stage: 'details' })
   }
 
-  await completeDetails(db, target, config, fetcher, options)
+  if (!await completeDetails(db, target, config, fetcher, options)) return 0
+  options.detailCursors.delete(uid)
   await db('backup_target').where(key).update({ stage: 'complete' })
 }

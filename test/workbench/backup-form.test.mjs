@@ -669,6 +669,50 @@ test('任务卡明确提示异常时段，保留原任务的重新抓取入口',
   assert.ok(card.children.at(-1).children.some(button => button.textContent === '重新抓取异常时段'))
 })
 
+test('等待网络时可重试并继续原任务，暂停和等待登录仍显示继续', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const calls = []
+  browser.post = async path => { calls.push(path) }
+  browser.refreshState = async () => {}
+  const actions = status => browser.jobItem({
+    id: 'backup', status, phase: 'fetch', config: browser.taskConfig(), artifacts: [],
+    targets: [{ uid: '123', stage: 'fetch' }],
+  }).children.at(-1).children
+  for (const status of ['paused', 'interrupted', 'waiting_login']) {
+    assert.ok(actions(status).some(button => button.textContent === '继续'))
+  }
+  const waiting = actions('waiting_network')
+  assert.ok(!waiting.some(button => button.textContent === '继续'))
+  waiting.find(button => button.textContent === '重试并继续').click()
+  assert.deepEqual(calls, ['/api/jobs/backup/resume'])
+})
+
+test('自动重试只提示对应账号和列表页，可暂停，暂停或开始导出后不再提示', async () => {
+  const { browser } = await loadForm()
+  enableMarkup(browser)
+  const pageRetry = {
+    uid: '456', startDate: '2021-01-01', endDate: '2021-01-31', page: 6, retry: 2, maxRetries: 3,
+    retryAt: Date.parse('2024-03-01T00:00:10+08:00'),
+  }
+  const card = (status, phase = 'fetch') => browser.jobItem({
+    id: 'backup', status, phase, config: browser.taskConfig(), pageRetry, artifacts: [],
+    targets: [{ uid: '123', stage: 'complete' }, { uid: '456', stage: 'fetch' }],
+  })
+  const text = el => [el.textContent, ...(el.children ?? []).map(text)].join(' ')
+  for (const status of ['running', 'queued']) {
+    const item = card(status)
+    const [first, second] = item.children.find(el => el.className === 'job-targets').children
+    if (status === 'queued') assert.match(text(item), /等待重试/)
+    assert.doesNotMatch(text(first), /自动重试/)
+    assert.match(text(second), /2021-01-01 至 2021-01-31 第 6 页.*00:00:10 后自动重试（2 \/ 3）/)
+    assert.match(text(item), /暂停/)
+    assert.doesNotMatch(text(item), /重试并继续/)
+  }
+  assert.doesNotMatch(text(card('paused')), /自动重试/)
+  assert.doesNotMatch(text(card('running', 'html')), /自动重试/)
+})
+
 test('任务卡仍能显示旧版断点续传和清空重抓任务', async () => {
   const { browser } = await loadForm()
   enableMarkup(browser)
@@ -1243,6 +1287,7 @@ test('JSON 导出只显示最新范围的条数，取消高级选项和重新打
   }
   field('export-json').click()
   await settle()
+  assert.equal(save.textContent, '保存文件')
   assert.equal(count.textContent, '共 61,199 条')
   advanced.checked = true
   await advanced.change()
@@ -1650,7 +1695,7 @@ test('HTML 目录单卷只打开，含 HTML 的多卷任务可打开任务文件
   await new Promise(resolve => setImmediate(resolve))
   assert.match(field('notice').textContent, /index\.html/)
   const mixed = card([html, md, pdf])
-  assert.deepEqual(fileButtons(mixed).map(button => button.textContent), ['打开', '保存纯文本', '打开', '保存 PDF', '打开'])
+  assert.deepEqual(fileButtons(mixed).map(button => button.textContent), ['打开', '保存文件', '打开', '保存文件', '打开'])
   assert.equal(mixed.children.some(button => button.textContent === '保存全部'), false)
   folder(mixed).click()
   assert.deepEqual(calls, [
@@ -1684,7 +1729,7 @@ test('单卷打开只提交任务和文件 ID，轮询保留焦点和忙碌状�
   browser.updateJobs([job])
   const controls = () => fileButtons(list.children[0], 'open')
   assert.deepEqual(fileButtons(list.children[0]).map(button => button.textContent),
-    ['保存 HTML', '打开', '保存纯文本', '打开', '保存 PDF', '打开'])
+    ['保存文件', '打开', '保存文件', '打开', '保存文件', '打开'])
   assert.deepEqual(controls().map(button => button['aria-label']), artifacts.map(file => '打开 ' + file.filename))
   assert.ok(controls().every(button => button.type === 'button' && button.textContent === '打开'))
   controls()[1].focus()
@@ -1727,7 +1772,7 @@ test('备份配置和任务中心可以提前打开或保存最新 PDF，剩余�
   const card = running.children[0]
   const direct = fileButtons(card, 'save')
   assert.deepEqual(fileButtons(card, 'open').map(button => button['aria-label']), ['打开 已生成第4卷.pdf'])
-  assert.deepEqual(direct.map(button => button['aria-label']), ['保存 已生成第4卷.pdf'])
+  assert.deepEqual(direct.map(button => button['aria-label']), ['保存文件 已生成第4卷.pdf'])
   direct[0].click()
   assert.deepEqual(saved, ['42-4-pdf'])
   const list = card.children.find(child => child.className === 'download-list')
@@ -1736,7 +1781,7 @@ test('备份配置和任务中心可以提前打开或保存最新 PDF，剩余�
   list.toggle()
   assert.deepEqual(fileButtons(list, 'save').map(btn => btn.dataset.filename), ['纯文本.md', '已生成第1卷.pdf', '已生成第2卷.pdf', '已生成第3卷.pdf'])
   new Script("view = 'jobs'").runInContext(browser)
-  assert.ok(fileButtons(browser.jobItem(job), 'save').some(button => button['aria-label'] === '保存 已生成第4卷.pdf'))
+  assert.ok(fileButtons(browser.jobItem(job), 'save').some(button => button['aria-label'] === '保存文件 已生成第4卷.pdf'))
 })
 
 test('导出结束后可一次保存全部，多卷列表按卷号排序并记住展开状态', async () => {
@@ -1795,7 +1840,7 @@ test('保存期间更新卷名时保持按钮禁用，下一次保存采用含 U
   const completed = render('complete', final)
   assert.equal(completed.disabled, true)
   assert.equal(completed.dataset.filename, final)
-  assert.equal(completed['aria-label'], '保存 ' + final)
+  assert.equal(completed['aria-label'], '保存文件 ' + final)
   completed.click()
   assert.deepEqual(saved, [first])
   pending.resolve()
@@ -1952,7 +1997,7 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   assert.equal(summary.bar, undefined)
   assert.match(summary.text, /HTML 共 3 卷（复用 1 卷）.*图片 100 张.*新下载 86 张.*使用缓存 12 张.*失败 2 张/)
   assert.match(summary.card, /从本地数据导出 HTML.*打开任务文件夹.*微博-HTML-1 打开/)
-  assert.doesNotMatch(summary.card, /PDF|保存全部|保存 HTML/)
+  assert.doesNotMatch(summary.card, /PDF|保存全部|保存文件/)
   const reused = render({ stage: 'complete', total: 0, completedVolumes: 3, reusedVolumes: 3 }, finished)
   assert.equal(reused.text, 'HTML 共 3 卷（复用 3 卷）')
   const empty = render({ stage: 'complete', total: 0, volumes: 0, completedVolumes: 0, reusedVolumes: 0 }, { status: 'complete' })
@@ -1981,7 +2026,7 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   })
   assert.match(downloads.text, /PDF 共 1 卷（复用 1 卷）.*HTML 共 1 卷（复用 1 卷）/)
   assert.match(downloads.card, /从本地数据导出 PDF 和 HTML/)
-  assert.match(downloads.card, /微博\.zip 保存 HTML 打开.*微博\.pdf 保存 PDF 打开/)
+  assert.match(downloads.card, /微博\.zip 保存文件 打开.*微博\.pdf 保存文件 打开/)
   const historical = render({ ...pdf, stage: 'complete', reusedVolumes: 0, reusedPdfs: 0 }, {
     status: 'complete', config: { isSkipFetch: true, exportPdf: true },
     artifacts: [finished.artifacts[0], ...[1, 2, 3, 4].map(n => ({ id: '42-' + n + '-pdf', filename: n + '.pdf' }))],
@@ -2007,7 +2052,7 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
     ...pdfOnly, status: 'complete', artifacts: [{ filename: '微博.pdf', id: '42-1-pdf' }],
   })
   assert.match(printed.text, /PDF 共 1 卷（复用 1 卷）/)
-  assert.match(printed.card, /微博\.pdf 保存 PDF 打开/)
+  assert.match(printed.card, /微博\.pdf 保存文件 打开/)
   assert.doesNotMatch(printed.card, /HTML|ZIP|未生成文件/)
 })
 

@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS backup_range (
   expected INTEGER,
   observed INTEGER NOT NULL DEFAULT 0,
   failed_items INTEGER NOT NULL DEFAULT 0,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER NOT NULL DEFAULT 0,
   issue TEXT NOT NULL DEFAULT '',
   FOREIGN KEY (job_id, account_uid) REFERENCES backup_target(job_id, account_uid) ON DELETE CASCADE,
   UNIQUE (job_id, account_uid, start_date, end_date)

@@ -34,6 +34,12 @@ function problem(code) {
   return Object.assign(new Error('微博请求不可用'), { code })
 }
 
+function pageFailure(httpStatus) {
+  return Object.assign(problem('WEIBO_UNAVAILABLE'), {
+    endpoint: '/ajax/statuses/searchProfile', reason: httpStatus ? 'http' : 'timeout', httpStatus,
+  })
+}
+
 // 由测试明确放行每个阶段，超时仅用于在调度异常时结束等待。
 function gate(label) {
   const started = Promise.withResolvers()
@@ -63,14 +69,17 @@ function imageProgress(downloaded) {
   }
 }
 
-async function state(jobs, expected, id) {
+async function state(jobs, expected, id, pageRetry) {
   for (let attempt = 0; attempt < 200; attempt++) {
     const result = (await jobs.list()).find(job => !id || job.id === id)
-    if (result?.status === expected) return result
+    if (result?.status === expected && (!pageRetry ||
+      (result.pageRetry?.page === pageRetry.page && result.pageRetry.retry === pageRetry.retry))) return result
     await delay(10)
   }
   const latest = (await jobs.list()).find(job => !id || job.id === id)
   assert.equal(latest?.status, expected, latest?.error)
+  if (pageRetry) assert.partialDeepStrictEqual(latest.pageRetry, pageRetry)
+  return latest
 }
 
 async function fixture(t) {
@@ -590,6 +599,189 @@ test('先查各多年时段再翻页，规划中断后直接复用已保存的�
   const result = await state(jobs, 'complete')
   assert.deepEqual(queries, [[boundary, 1], [boundary - 86400, 1], [boundary - 86400, 1], [boundary, 2]])
   assert.partialDeepStrictEqual(result.targets[0], { planning: false, verifiedRanges: 2, verifiedPosts: 51, pagesCommitted: 3 })
+})
+
+test('列表页失败后等满 10 秒再重试，期间抓取其他时段和新任务，下一页独立计数', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const calls = []
+  const secondPage = firstPage.map((_, index) => post(String(index + 51)))
+  f.pages(({ startAt, page }, _options, uid) => {
+    calls.push([uid, startAt, page])
+    if (uid !== '123' || startAt !== midnight) return response([])
+    if (page === 1) return response(firstPage, 101)
+    if (calls.filter(call => call[2] === page).length === 1) throw pageFailure(500)
+    return response(page === 2 ? secondPage : [post('101')], 101)
+  })
+  const { id } = await jobs.create({ ...config, verifyDaily: true, fetchStartDate: '2024-02-28' })
+  const waiting = await state(jobs, 'queued', id, { page: 2, retry: 1 })
+  assert.partialDeepStrictEqual(waiting.pageRetry, {
+    uid: '123', startDate: config.fetchStartDate, endDate: config.fetchEndDate,
+    page: 2, retry: 1, maxRetries: 3, retryAt: now + 10_000,
+  })
+  assert.partialDeepStrictEqual(waiting.targets[0], { pagesCommitted: 2, receivedPosts: 50, verifiedRanges: 1 })
+  assert.equal(waiting.artifacts.length, 0)
+  t.mock.timers.tick(9999)
+  const other = await jobs.create({ ...config, configList: [{ uid: '456' }] })
+  await state(jobs, 'complete', other.id)
+  assert.deepEqual(calls, [
+    ['123', midnight, 1], ['123', midnight, 2], ['123', midnight - 86400, 1], ['456', midnight, 1],
+  ])
+  t.mock.timers.tick(1)
+  const next = await state(jobs, 'queued', id, { page: 3, retry: 1 })
+  assert.partialDeepStrictEqual(next.pageRetry, { page: 3, retryAt: now + 20_000 })
+  t.mock.timers.tick(10_000)
+  const done = await state(jobs, 'complete', id)
+  assert.equal(done.pageRetry, undefined)
+  assert.partialDeepStrictEqual(done.targets[0], { pagesCommitted: 4, verifiedPosts: 101, addedPosts: 101 })
+  assert.deepEqual(calls.slice(4), [['123', midnight, 2], ['123', midnight, 3], ['123', midnight, 3]])
+})
+
+test('多个账号的连接超时各自计时，到期的重试优先于其他账号的后续页，普通断网则暂停', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const calls = []
+  f.pages(({ page }, _options, uid) => {
+    calls.push([uid, page])
+    if (calls.length <= 2 || uid === '789') {
+      if (uid === '456') t.mock.timers.tick(1000)
+      const code = uid === '789' ? 'ENETUNREACH' : 'UND_ERR_CONNECT_TIMEOUT'
+      throw Object.assign(problem('WEIBO_UNAVAILABLE'), { reason: 'network', cause: { cause: { code } } })
+    }
+    if (uid === '456') return response([])
+    if (page === 1) t.mock.timers.tick(1000)
+    return response(page === 1 ? firstPage : [post('51')], 51)
+  })
+  const { id } = await jobs.create({ ...config, configList: [{ uid: '123' }, { uid: '456' }] })
+  await state(jobs, 'queued', id, { page: 1, retry: 1 })
+  assert.deepEqual(calls, [['123', 1], ['456', 1]])
+  t.mock.timers.tick(9000)
+  await state(jobs, 'complete', id)
+  assert.deepEqual(calls.slice(2), [['123', 1], ['456', 1], ['123', 2]])
+  const other = await jobs.create({ ...config, configList: [{ uid: '789' }] })
+  await state(jobs, 'waiting_network', other.id)
+  assert.equal(calls.length, 6)
+})
+
+test('重启后恢复原任务仍保留本页的重试次数和最早重试时间', async t => {
+  const f = await fixture(t)
+  let jobs = await f.open()
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  let attempts = 0
+  f.pages(() => {
+    if (++attempts <= 2) throw pageFailure(503)
+    return response([])
+  })
+  const { id } = await jobs.create(config)
+  await state(jobs, 'queued', id, { page: 1, retry: 1 })
+  jobs = await f.open()
+  assert.equal((await jobs.inspect(id)).status, 'paused')
+  t.mock.timers.tick(5000)
+  await jobs.resume(id)
+  const restored = await state(jobs, 'queued', id, { page: 1, retry: 1 })
+  assert.equal(restored.pageRetry.retryAt, now + 10_000)
+  assert.equal(attempts, 1)
+  t.mock.timers.tick(5000)
+  await state(jobs, 'queued', id, { page: 1, retry: 2 })
+  t.mock.timers.tick(10_000)
+  await state(jobs, 'complete', id)
+  assert.equal(attempts, 3)
+})
+
+test('另一个任务补详情期间重试到期，处理完当前微博后让出队列，继续时不重复请求失败的详情', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const calls = []
+  f.pages((_query, _options, uid) => {
+    calls.push(uid)
+    if (calls.length === 1) throw pageFailure(504)
+    if (uid === '123') return response([])
+    return response(['1', '2'].map(id => ({ ...post(id), user: { id: uid }, isLongText: true })))
+  })
+  f.details(p => {
+    calls.push('详情' + p.id)
+    if (p.id === '1') {
+      t.mock.timers.tick(10_000)
+      return { ...row(p), complete: false }
+    }
+    return row({ ...p, longTextLoaded: true, text: '完整长文' })
+  })
+  const a = await jobs.create(config)
+  await state(jobs, 'queued', a.id, { page: 1, retry: 1 })
+  const b = await jobs.create({ ...config, configList: [{ uid: '456' }] })
+  await state(jobs, 'complete', a.id)
+  assert.equal((await state(jobs, 'complete', b.id)).pendingErrors, 1)
+  assert.deepEqual(calls, ['123', '456', '详情1', '123', '详情2'])
+})
+
+test('三次重试仍失败只标记该时段，保留已读页和导出，手动重抓从故障页继续', async t => {
+  const f = await fixture(t)
+  const events = []
+  const jobs = await f.open((_id, event) => events.push(event))
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const calls = []
+  const failures = [pageFailure(502), pageFailure(), pageFailure(503), pageFailure(504)]
+  f.pages(({ page }) => {
+    calls.push(page)
+    if (page === 1) return response(firstPage, 51)
+    if (failures.length) throw failures.shift()
+    return response([post('51')], 51)
+  })
+  const { id } = await jobs.create(config)
+  for (let retry = 1; retry <= 3; retry++) {
+    const waiting = await state(jobs, 'queued', id, { page: 2, retry })
+    assert.equal(waiting.pageRetry.retryAt, now + retry * 10_000)
+    assert.equal(waiting.targets[0].pagesCommitted, 1)
+    t.mock.timers.tick(10_000)
+  }
+  const result = await state(jobs, 'needs_rescan', id)
+  assert.deepEqual(calls, [1, 2, 2, 2, 2])
+  assert.match(result.error, /第 2 页.*HTTP 504.*已重试 3 次/)
+  assert.deepEqual(events.filter(e => e.event === 'page_retry_scheduled').map(e => e.retry), [1, 2, 3])
+  assert.equal(events.filter(e => e.event === 'page_retry_exhausted').length, 1)
+  assert.ok(!events.some(e => e.event === 'job_failed'))
+  assert.equal(result.artifacts.length, 1)
+  assert.equal(result.pageRetry, undefined)
+  assert.partialDeepStrictEqual(result.targets[0], { pagesCommitted: 1, receivedPosts: 50, pendingRanges: 1, nextPage: 2 })
+  assert.partialDeepStrictEqual((await rangeReport(f.db(), id, '123')).ranges[0], { state: 'mismatch', pages: 1, observed: 50 })
+  assert.equal((await f.db()('backup_seen')).length, 50)
+  await jobs.resume(id)
+  const done = await state(jobs, 'complete', id)
+  assert.deepEqual(calls, [1, 2, 2, 2, 2, 2])
+  assert.partialDeepStrictEqual(done.targets[0], { pagesCommitted: 2, verifiedPosts: 51, pendingRanges: 0 })
+  assert.equal((await dailyReport(f.db(), id, '123', '2024-02')).days[0].observed, 51)
+  assert.deepEqual(await f.db()('backup_seen'), [])
+})
+
+test('等待重试时暂停或删除均停止自动请求，暂停后可手动恢复', async t => {
+  const f = await fixture(t)
+  const jobs = await f.open()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const calls = []
+  f.pages((_query, _options, uid) => {
+    calls.push(uid)
+    if (calls.length <= 2) throw pageFailure()
+    return response([])
+  })
+  const a = await jobs.create(config)
+  await state(jobs, 'queued', a.id, { page: 1, retry: 1 })
+  const b = await jobs.create({ ...config, configList: [{ uid: '456' }] })
+  await state(jobs, 'queued', b.id, { page: 1, retry: 1 })
+  await jobs.pause(a.id)
+  await jobs.remove(b.id)
+  t.mock.timers.tick(30_000)
+  assert.equal((await jobs.inspect(a.id)).status, 'paused')
+  assert.equal(await jobs.hasActiveJobs(), false)
+  assert.deepEqual(calls, ['123', '456'])
+  await jobs.resume(a.id)
+  await state(jobs, 'complete', a.id)
+  assert.deepEqual(calls, ['123', '456', '123'])
 })
 
 test('限流后从第 2 页恢复，沿用上次已提交的唯一 ID', async t => {
