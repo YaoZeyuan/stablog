@@ -46,6 +46,43 @@ test('DSH can load the desktop bundle as a classic script and open the footer en
   assert.equal(compact.children[1].children[0], '稳')
 })
 
+test('DSH panel waits past the service startup deadline and keeps the shorter stop timeout', async () => {
+  const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
+  const requests = []
+  let client, render, toggle, status
+  new Script(bundle).runInContext(createContext({
+    window: { __ModuleLoader__: { load(value) { client = value } } },
+    AbortSignal: { timeout: ms => ({ ms }) },
+    async fetch(url, { signal }) {
+      requests.push([url, signal.ms])
+      return { ok: true, json: async () => ({}) }
+    },
+  }))
+  client.factory(() => ({
+    createElement(tag, props) { if (props?.role === 'switch') toggle = props.onClick },
+    useState(value) {
+      const current = status ?? value
+      status = undefined
+      return [current, () => {}]
+    },
+    useRef: current => ({ current }),
+    useEffect() {},
+  })).apply({
+    effect: setup => setup(),
+    sidebarRightTabs: { register() {} },
+    slots: {
+      inject: (_slot, register) => register(),
+      register({ name }, component) { if (name === 'sidebar.right.pane.tab') render = component },
+    },
+  })
+  for (const state of ['stopped', 'running']) {
+    status = { state }
+    render()
+    toggle()
+  }
+  assert.deepEqual(requests, [['/stablog/start', 65_000], ['/stablog/stop', 25_000]])
+})
+
 test('DSH only opens HTTP links or its own plugin details from the active workbench frame with a user gesture', async () => {
   const bundle = await readFile(new URL('../../dist/workbench/desktop/client.js', import.meta.url), 'utf8')
   const origin = 'http://127.0.0.1:6135'

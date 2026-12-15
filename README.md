@@ -74,7 +74,7 @@ PDF 和 HTML 的「图片清晰度」默认选「自动」，超过 300 KB 的�
 
 工作台首屏的「本机备份服务」开关控制稳部落后台。重启 DSH 或备份服务后，原先运行和排队的任务都会显示为「已暂停」。在想恢复的任务上点「继续」，即可从已保存的进度续跑。新建任务照常排队执行。
 
-桌面版和 DSH 插件各有一个「参与页面访问统计」开关，默认都关闭。在「备份配置」底部勾选后，工作台通过官网向 Vercel 发送当前版本类型和四个主标签对应的固定页面路径，不发送工作台地址、会话令牌、微博或日志。[统计范围和关闭方式](https://stablog.yaozeyuan.online/guide/faq.html#pageviews)
+桌面版和 DSH 插件默认统计四个主标签的浏览次数，可在「备份配置 → 高级选项 → 页面访问统计」分别关闭。工作台通过官网向 Vercel 发送对应版本和标签的固定页面路径，不发送工作台地址、会话令牌、微博或日志。[统计范围和关闭方式](https://stablog.yaozeyuan.online/guide/faq.html#pageviews)
 
 工作台顶部显示当前版本，并提供「检查更新」。关闭更新提示后，同一版本不再自动提醒。需要更新时，可手动[下载桌面版](https://stablog.yaozeyuan.online/desktop.html#update)或[在 DSH 中更新插件](https://stablog.yaozeyuan.online/guide/install.html#update)。
 

@@ -53,7 +53,8 @@ async function visit(directory: string, clear: boolean, signal?: AbortSignal): P
 async function openDirectory(path: string) {
   const command = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe')
     : process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open'
-  const child = childProcess.spawn(command, [path], { windowsHide: true, stdio: 'ignore', shell: false })
+  // 这是用户主动打开的文件管理器。windowsHide 会让 Explorer 创建不可见的窗口。
+  const child = childProcess.spawn(command, [path], { stdio: 'ignore', shell: false })
   if (process.platform === 'win32') {
     // 资源管理器可能复用窗口，退出码不能代表打开结果。
     await once(child, 'spawn')

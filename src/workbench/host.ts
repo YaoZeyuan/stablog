@@ -14,6 +14,8 @@ export const name = 'stablog-host'
 export const inject = ['webServer', 'connection']
 
 const prefix = '/stablog'
+// 首次启动时加载原生模块、打开本地档案可能较慢。两种分发方式都以子进程的 ready 为准。
+const startupTimeoutMs = 60_000
 const loopback = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i
 const artifactId = '[a-zA-Z0-9_-]{1,100}'
 const allowedDownload = new RegExp(`^/stablog/artifacts/${artifactId}/${artifactId}$`)
@@ -74,6 +76,7 @@ export class WorkbenchService {
     this.current = { state: 'starting' }
     const { record } = createDiagnostics(this.dataDir)
     const session = randomBytes(32).toString('hex')
+    const startedAt = Date.now()
     const child = fork(this.entry, [], {
       env: {
         ...process.env,
@@ -89,8 +92,7 @@ export class WorkbenchService {
     child.stderr.setEncoding('utf8').on('data', text => record('service', { event: 'child_stderr', text }))
     if (this.distribution === 'dsh') attachDiagnosis(child, this.diagnose)
     this.opening = new Promise<void>((resolve, reject) => {
-      // Windows 首次打开解压版时，磁盘繁忙可能让服务加载原生模块超过 20 秒。
-      const timer = setTimeout(() => fail('稳部落服务启动超时'), this.distribution === 'electron' ? 60000 : 20000)
+      const timer = setTimeout(() => fail('稳部落服务启动超时'), startupTimeoutMs)
       let ready = false
       let settled = false
       const fail = (message: string) => {
@@ -98,7 +100,7 @@ export class WorkbenchService {
         settled = true
         clearTimeout(timer)
         if (this.current.state !== 'stopping') this.current = { state: 'failed', message }
-        record('service', { event: 'startup_failed', message })
+        record('service', { event: 'startup_failed', message, durationMs: Date.now() - startedAt, timeoutMs: startupTimeoutMs })
         child.kill()
         reject(new Error(message))
       }
@@ -112,6 +114,7 @@ export class WorkbenchService {
         if (!Number.isInteger(port) || port < 1 || port > 65535) return
         settled = ready = true
         clearTimeout(timer)
+        record('service', { event: 'startup_ready', durationMs: Date.now() - startedAt })
         this.session = session
         if (this.current.state !== 'stopping') {
           this.current = { state: 'running', url: `http://127.0.0.1:${port}/#${session}` }

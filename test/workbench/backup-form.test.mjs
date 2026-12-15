@@ -66,7 +66,7 @@ async function loadForm() {
   return { browser, start, end, field }
 }
 
-test('仅主动开启后发送固定标签，加载时暂存切换，关闭后丢弃未发送的记录', async () => {
+test('统计开启时仅发送固定标签，加载时暂存切换，关闭后丢弃未发送的记录', async () => {
   const { browser, field } = await loadForm()
   enableMarkup(browser)
   const frames = []
@@ -593,7 +593,8 @@ test('查看缓存展示缓存与日志的合计和明细，打开文件夹不�
     calls.push([url, data?.confirmed])
     return Response.json({ cacheBytes: 0, logBytes: 0 })
   }
-  browser.displayCache({ cacheBytes: null })
+  const path = 'C:\\Test User\\stablog\\缓存文件'
+  browser.displayCache({ cacheBytes: null, cachePath: path })
   assert.match(field('cache-usage').textContent, /正在统计/)
   browser.displayCache({ cacheBytes: 1.25 * 1024 ** 3, logBytes: 0.25 * 1024 ** 3 })
   assert.equal(field('cache-usage').textContent, '（当前占用 1.25 GB）')
@@ -601,6 +602,21 @@ test('查看缓存展示缓存与日志的合计和明细，打开文件夹不�
   assert.equal(field('cache-logs-size').textContent, '0.25 GB')
   field('view-cache').click()
   assert.equal(dialog.open, true)
+  const directory = field('cache-path')
+  const copy = field('copy-cache-path')
+  assert.equal(directory.value, path)
+  assert.equal(copy.disabled, false)
+  let copied
+  browser.navigator = { clipboard: { async writeText(value) { copied = value } } }
+  await copy.click()
+  assert.equal(copied, path)
+  assert.match(field('cache-message').textContent, /已复制/)
+  browser.navigator = {}
+  directory.focus = () => {}
+  directory.select = () => { directory.selected = true }
+  await copy.click()
+  assert.equal(directory.selected, true)
+  assert.match(field('cache-message').textContent, /手动复制/)
   assert.equal(field('cache-confirmation').hidden, true)
   await field('open-cache').click()
   field('clear-cache').click()
@@ -612,6 +628,7 @@ test('查看缓存展示缓存与日志的合计和明细，打开文件夹不�
   await field('confirm-cache').click()
   assert.deepEqual(calls.slice(1), [['/api/cache/clear', true], 'reset'])
   assert.equal(field('cache-usage').textContent, '（当前占用 0 GB）')
+  assert.equal(directory.value, path)
   assert.match(field('cache-message').textContent, /已清空/)
   field('clear-cache').click()
   browser.post = async () => { throw new Error('缓存正在使用中') }

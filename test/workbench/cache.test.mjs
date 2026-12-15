@@ -55,6 +55,7 @@ test('缓存统计只在启动和任务结束后更新，手动清理保留档�
   }
   try {
     const initial = await stateWhen(state => typeof state.cacheBytes === 'number')
+    assert.equal(initial.cachePath, await realpath(cachePath))
     assert.ok(initial.logBytes > 0)
     assert.equal(initial.cacheBytes - initial.logBytes, 13)
     await writeFile(join(htmlCachePath, 'cache.html'), 'html')
@@ -68,8 +69,12 @@ test('缓存统计只在启动和任务结束后更新，手动清理保留档�
     assert.equal((await post('cache/open', { path: '..' })).status, 400)
     assert.equal(launch.mock.callCount(), 0)
     assert.deepEqual(await (await post('cache/open')).json(), { opened: true })
-    const [, args, options] = launch.mock.calls[0].arguments
-    assert.deepEqual(args, [await realpath(cachePath)])
+    const [command, args, options] = launch.mock.calls[0].arguments
+    assert.deepEqual(args, [initial.cachePath])
+    if (process.platform === 'win32') {
+      assert.match(command, /explorer\.exe$/i)
+      assert.ok(!options.windowsHide, '用户打开的资源管理器窗口必须可见')
+    }
     assert.equal(options.shell, false)
     launch.mock.mockImplementationOnce(() => { throw new Error('failed to open ' + cachePath) })
     const failed = await post('cache/open')

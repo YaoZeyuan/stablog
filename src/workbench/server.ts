@@ -122,7 +122,11 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
   const updates = desktop ? undefined : createVersionCheck(dataDir, version)
   // 工作台重启会更换端口。只在这个数据目录中保存用户的选择，不保存浏览记录。
   const pageviewFile = join(dataDir, 'pageviews.txt')
-  let pageviews = dev ? undefined : await readFile(pageviewFile, 'utf8').catch(() => '') === 'enabled'
+  // 仅首次使用时默认开启。明确关闭、文件损坏或不可读时不加载统计页。
+  let pageviews = dev ? undefined : await readFile(pageviewFile, 'utf8').then(
+    value => value.trim() === 'enabled',
+    error => error.code === 'ENOENT',
+  )
   const frameSources = dev ? "'self'" : `'self' https://stablog.yaozeyuan.online/${distribution}-analytics.html`
   diagnostics.record('service', { event: 'service_started', distribution, ...diagnostics.environment })
   const auth = authFactory({ dataDir, onError: error => diagnostics.record('service', { event: 'auth_failed', error }) })
@@ -130,7 +134,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
     const config = require('../config/path.js').default
     const archiveDatabase = require('../config/database.js').default.uri
     const cache = createCache(dataDir, config, error => diagnostics.record('service', { event: 'cache_size_failed', error }))
-    await cache.prepare()
+    const cachePath = await cache.prepare()
     await mkdir(config.outputPath, { recursive: true })
     const preview = createArchivePreview(config.resourcePath, config.imgCachePath, session)
     const Fetcher = require('../command/fetch/customer.js').default as typeof import('../command/fetch/customer.js').default
@@ -184,7 +188,7 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
             ? await jobs.page(integer(params.get('jobPage'), 1, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
               params.get('jobFilter') ?? 'all', params.get('focusJob') ?? undefined)
             : { jobs: await jobs.list() }
-          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, distribution, pageviews, ...cache.usage })
+          return json(response, { auth: auth.status(), ...result, requestIntervalMs, version, distribution, pageviews, cachePath, ...cache.usage })
         }
         if (pageviews !== undefined && method === 'POST' && path === '/api/pageviews') {
           const body = await readJson(request, 128)

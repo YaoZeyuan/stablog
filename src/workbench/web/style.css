@@ -174,7 +174,7 @@ nav button[aria-current="page"] { border-bottom-color: var(--accent); color: var
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px }
 .check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); flex: none }
 .check:hover { color: var(--accent) }
-.pageview-preference { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); font-size: 12px }
+.pageview-preference { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line) }
 .pageview-preference .check { cursor: pointer }
 fieldset, .options { min-width: 0; border: none; margin: 0; padding: 0 }
 fieldset { position: relative; padding-top: 10px }
@@ -556,6 +556,9 @@ html:has(#image-viewer[open]) { overflow: hidden; scrollbar-gutter: stable }
 .cache-sizes div { display: flex; justify-content: space-between; gap: 8px }
 .cache-sizes div + div { margin-top: 6px }
 .cache-sizes dd { margin: 0; color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums }
+.cache-location { margin: 0 0 14px }
+.cache-location > div { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px }
+#cache-path { display: block; width: 100%; min-height: 0; padding: 8px 10px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; field-sizing: content }
 #cache-dialog p + p { margin-top: 9px }
 #cache-dialog .dialog-actions { justify-content: space-between }
 #clear-cache, #cache-message[data-error="true"] { color: var(--error) }

@@ -355,7 +355,8 @@ type Loader = {
               setAction(next)
               setActionError('')
               try {
-                setStatus(await control(next, AbortSignal.timeout(25000)))
+                // 启动服务最多等 60 秒，再给宿主 5 秒返回结果。
+                setStatus(await control(next, AbortSignal.timeout(next === 'start' ? 65_000 : 25_000)))
                 setConnectionError('')
               } catch (reason) {
                 setActionError(reason instanceof Error ? reason.message : '操作失败')

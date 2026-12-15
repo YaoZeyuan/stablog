@@ -89,11 +89,11 @@ async function checkApp() {
         node: 'require' in window || 'process' in window || 'Buffer' in window,
       }
     })
-    assert.deepEqual(state, { jobs: 0, stats: false, bridge: true, node: false })
-    const preference = page.locator('#pageviews')
-    assert.equal(await preference.isVisible(), true)
-    assert.equal(await preference.isChecked(), false)
-    assert.equal(await page.locator('iframe[src*="-analytics.html"]').count(), 0)
+    assert.deepEqual(state, { jobs: 0, stats: true, bridge: true, node: false })
+    const options = page.locator('#new-job details.options')
+    const preference = options.locator('#pageviews')
+    assert.equal(await options.getAttribute('open'), null)
+    assert.equal(await preference.isChecked(), true)
     // 域名解析已禁用，手动检查必须走桌面版的离线回退。拦下原生对话框并选择关闭。
     await desktop.evaluate(({ dialog }) => {
       dialog.showMessageBox = async (_win, options) => {
@@ -117,13 +117,15 @@ async function checkApp() {
     await page.route('https://**/*', route => route.request().url() === analytics
       ? route.fulfill({ contentType: 'text/html', body })
       : route.abort())
+    // 首次启动时统计页已被离线规则拦截。安装本地路由后重载，确认无需操作就能记录首个标签。
     const [receiver] = await Promise.all([
       page.waitForEvent('framenavigated', { predicate: f => f.url() === analytics }),
-      preference.check(),
+      page.reload(),
     ])
     assert.equal(await receiver.evaluate(() => document.referrer), '')
+    await receiver.waitForFunction(() => window.vaq?.length >= 1)
     const views = ['config', 'jobs', 'archives', 'logs']
-    for (const view of views) {
+    for (const view of views.slice(1)) {
       await page.locator(`nav [data-view="${view}"]`).click()
       await page.locator('#view-' + view).waitFor()
       if (view === 'archives') await checkExport(page)
@@ -135,6 +137,7 @@ async function checkApp() {
     }))
     assert.equal(await page.locator('iframe[src*="dsh-analytics"]').count(), 0)
     await page.locator('nav [data-view="config"]').click()
+    await options.locator('summary').click()
     await preference.uncheck()
     await page.locator('iframe[src*="-analytics.html"]').waitFor({ state: 'detached' })
     await page.locator('#pageviews:enabled').waitFor()

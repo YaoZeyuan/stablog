@@ -8,6 +8,28 @@ import Database from 'better-sqlite3'
 import { WorkbenchService } from '../../dist/workbench/host.js'
 import manifest from '../../package.json' with { type: 'json' }
 
+test('DSH gives a slow service 60 seconds to report ready', async t => {
+  const temp = resolve('tmp')
+  await mkdir(temp, { recursive: true })
+  const dataDir = await mkdtemp(join(temp, 'stablog-startup-'))
+  const entry = join(dataDir, 'pending.mjs')
+  await writeFile(entry, "process.on('message', () => process.exit(0))")
+  const service = new WorkbenchService(dataDir, entry)
+  t.after(async () => {
+    t.mock.timers.reset()
+    await service.dispose()
+    await rm(dataDir, { recursive: true, force: true })
+  })
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const failed = assert.rejects(service.start(), /稳部落服务启动超时/)
+  t.mock.timers.tick(59_999)
+  assert.equal(service.status().state, 'starting')
+  t.mock.timers.tick(1)
+  await failed
+  assert.equal(service.status().state, 'failed')
+})
+
 test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Markdown after restart', async t => {
   const temp = resolve('tmp')
   await mkdir(temp, { recursive: true })
@@ -41,13 +63,14 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   assert.equal(firstState.status, 200)
   const initial = await firstState.json()
   assert.equal(initial.version, manifest.version)
-  assert.equal(initial.pageviews, false)
+  assert.equal(initial.pageviews, true)
   const setPageviews = enabled => ({ method: 'POST', body: JSON.stringify({ enabled }) })
   assert.equal((await fetch(new URL('/api/pageviews', address), setPageviews(true))).status, 403)
   assert.equal((await fetchApi('/api/pageviews', setPageviews('false'))).status, 400)
   assert.equal((await fetchApi('/api/pageviews', { method: 'POST', body: '{"enabled":true,"uid":"42"}' })).status, 400)
-  assert.deepEqual(await (await fetchApi('/api/pageviews', setPageviews(true))).json(), { enabled: true })
+  assert.deepEqual(await (await fetchApi('/api/pageviews', setPageviews(false))).json(), { enabled: false })
   const empty = await (await fetchApi('/api/state?jobPage=2&jobFilter=all')).json()
+  assert.equal(empty.pageviews, false)
   assert.deepEqual(empty.jobPage, { page: 1, total: 0, matched: 0, ids: [] })
   assert.deepEqual(empty.jobs, [])
   assert.equal((await fetchApi('/api/state?jobPage=1.5')).status, 400)
@@ -174,11 +197,11 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
     headers: { 'x-stablog-session': restarted.hash.slice(1) },
   })).json()
   const restored = state.jobs.find(candidate => candidate.id === id)
-  assert.equal(state.pageviews, true)
-  const turnOff = await fetch(new URL('/api/pageviews', restarted), {
-    ...setPageviews(false), headers: { 'x-stablog-session': restarted.hash.slice(1) },
+  assert.equal(state.pageviews, false, '重启后保留之前的关闭选择')
+  const turnOn = await fetch(new URL('/api/pageviews', restarted), {
+    ...setPageviews(true), headers: { 'x-stablog-session': restarted.hash.slice(1) },
   })
-  assert.deepEqual(await turnOff.json(), { enabled: false })
+  assert.deepEqual(await turnOn.json(), { enabled: true })
   assert.equal(restored?.status, 'complete')
   assert.deepEqual(restored.artifacts, [artifact, markdown, pdf])
   const pdfUrl = new URL(`/api/artifacts/${id}/${pdf.id}`, restarted)

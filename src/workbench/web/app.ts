@@ -42,7 +42,7 @@ type Job = {
   exportProgress?: import('../html.js').HtmlProgress
 }
 type JobPage = { page: number; total: number; matched: number; ids: string[] }
-type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null }
+type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null; cachePath?: string }
 type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; requestIntervalMs: number; version: string; distribution: 'dsh' | 'electron'; pageviews?: boolean }
 interface Window {
   stablogUpdater?: { checkForUpdates(): Promise<void> }
@@ -1420,6 +1420,8 @@ function updateQueryHint() {
 }
 
 const cacheDialog = element<HTMLDialogElement>('cache-dialog')
+const cachePath = element<HTMLTextAreaElement>('cache-path')
+const copyCachePath = element<HTMLButtonElement>('copy-cache-path')
 const openCache = element<HTMLButtonElement>('open-cache')
 const clearCache = element<HTMLButtonElement>('clear-cache')
 const confirmCache = element<HTMLButtonElement>('confirm-cache')
@@ -1433,7 +1435,12 @@ function cacheSize(bytes: number) {
   return gb < 0.01 ? '< 0.01 GB' : gb.toFixed(2) + ' GB'
 }
 
-function displayCache({ cacheBytes, logBytes }: CacheUsage) {
+function displayCache({ cacheBytes, logBytes, cachePath: path }: CacheUsage) {
+  // 清空操作只返回占用量。轮询时保留用户在路径框中的选区。
+  if (path && cachePath.value !== path) {
+    cachePath.value = path
+    copyCachePath.disabled = false
+  }
   const usage = cacheBytes === null ? '正在统计…' : cacheBytes === undefined ? '暂时无法统计' : '当前占用 ' + cacheSize(cacheBytes)
   element('cache-usage').textContent = '（' + usage + '）'
   element('cache-files-size').textContent = cacheBytes != null && logBytes != null ? cacheSize(cacheBytes - logBytes) : '—'
@@ -1466,6 +1473,20 @@ clearCache.addEventListener('click', () => promptClearCache(true))
 cancelCache.addEventListener('click', () => {
   promptClearCache(false)
   clearCache.focus()
+})
+copyCachePath.addEventListener('click', async () => {
+  if (!cachePath.value) return
+  try {
+    await navigator.clipboard.writeText(cachePath.value)
+  } catch {
+    if (!cacheDialog.open) return
+    cachePath.focus()
+    cachePath.select()
+    let copied = false
+    try { copied = document.execCommand('copy') } catch { /* 保留选区供手动复制。 */ }
+    if (!copied) return cacheMessage('已选中缓存路径，请手动复制。')
+  }
+  cacheMessage('已复制缓存路径。')
 })
 openCache.addEventListener('click', async () => {
   openCache.disabled = true

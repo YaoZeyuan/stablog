@@ -154,6 +154,10 @@
                 <label class="check"><input type="checkbox" name="onlyOriginal"><span>仅原创微博</span></label>
                 <label class="check"><input type="checkbox" name="onlyArticle"><span>仅微博文章</span></label>
               </div>
+              <div class="pageview-preference" id="pageview-preference" hidden>
+                <label class="check"><input type="checkbox" id="pageviews" autocomplete="off">页面访问统计</label>
+                <span id="pageview-error" class="job-error" role="alert" hidden></span>
+              </div>
             </details>
           </div>
         </div>
@@ -172,11 +176,6 @@
         </div>
         <div id="running-list"></div>
       </section>
-      <div class="pageview-preference" id="pageview-preference" hidden>
-        <label class="check"><input type="checkbox" id="pageviews" autocomplete="off" aria-describedby="pageview-hint">参与页面访问统计</label>
-        <span id="pageview-hint">通过 Vercel 分别统计桌面版和 DSH 插件四个主标签的访问量，不含本机地址、账号、微博或日志。</span>
-        <span id="pageview-error" class="job-error" role="alert" hidden></span>
-      </div>
     </section>
 
     <section id="view-jobs" class="task-board" aria-labelledby="job-heading" hidden>
@@ -461,6 +460,10 @@
       <div><dt>缓存文件</dt><dd id="cache-files-size">—</dd></div>
       <div><dt>运行日志与诊断文件</dt><dd id="cache-logs-size">—</dd></div>
     </dl>
+    <div class="cache-location">
+      <div><label for="cache-path">缓存目录</label><button type="button" class="text-action" id="copy-cache-path" disabled>复制路径</button></div>
+      <textarea id="cache-path" rows="2" readonly spellcheck="false" placeholder="正在读取缓存目录…"></textarea>
+    </div>
     <p id="cache-description">清空会删除所有账号的图片缓存、临时文件和日志。已备份的微博、任务记录和导出文件都会保留。</p>
     <p class="date-hint" id="cache-policy">任务启动时自动清理 7 天前的日志。日志超过 10 GB 时，只保留最近 24 小时的日志。</p>
     <p id="cache-busy" class="date-hint" hidden>有任务正在排队或运行，请在任务结束后清空。</p>
