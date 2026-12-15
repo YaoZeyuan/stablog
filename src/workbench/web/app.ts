@@ -42,7 +42,7 @@ type Job = {
   exportProgress?: import('../html.js').HtmlProgress
 }
 type JobPage = { page: number; total: number; matched: number; ids: string[] }
-type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null; cachePath?: string }
+type CacheUsage = { cacheBytes?: number | null; logBytes?: number | null; outputBytes?: number | null; bookCount?: number | null; cachePath?: string }
 type State = CacheUsage & { auth: Auth; jobs: Job[]; jobPage?: JobPage; preview?: ArchiveUpdate; requestIntervalMs: number; version: string; distribution: 'dsh' | 'electron'; pageviews?: boolean }
 interface Window {
   stablogUpdater?: { checkForUpdates(): Promise<void> }
@@ -998,7 +998,7 @@ function jobStatus(job: Job) {
     switch (job.exportProgress?.stage) {
       case 'preparing': return '正在整理微博'
       case 'images': return '正在处理图片'
-      case 'packing': return '正在打包 HTML'
+      case 'packing': return '正在生成 HTML'
       case 'pdf': return '正在生成 PDF'
       case 'markdown': return '正在导出纯文本'
       case 'complete': return '正在收尾'
@@ -1021,7 +1021,7 @@ function detailRetryButton(job: Job) {
     try {
       await post(path)
       resetJobFilter()
-      showNotice('已创建详情重试任务。只补抓尚未取得的长文和文章，完成后请保存新文件。')
+      showNotice('已创建详情重试任务。只补抓尚未取得的长文和文章，完成后可在任务中心打开新生成的电子书。')
       await refreshState(true)
     } finally {
       pendingRetries.delete(path)
@@ -1034,9 +1034,11 @@ function detailRetryButton(job: Job) {
 
 const isPdf = (file: Artifact) => /\.pdf$/i.test(file.filename)
 const isMarkdown = (file: Artifact) => /\.md$/i.test(file.filename)
+const isHtml = (file: Artifact) => !isPdf(file) && !isMarkdown(file)
+const isHtmlFolder = (file: Artifact) => isHtml(file) && !/\.zip$/i.test(file.filename)
 
 function exportSummary(job: Job) {
-  // 旧任务可能没保存格式开关，已完成的任务直接按可下载的文件统计。
+  // 旧任务可能没保存格式开关，已完成的任务直接按成品统计。
   if (job.artifacts.length && ['complete', 'needs_rescan'].includes(job.status)) {
     const pdfVolumes = job.artifacts.filter(isPdf).length
     const markdownVolumes = job.artifacts.filter(isMarkdown).length
@@ -1069,7 +1071,7 @@ function appendExportProgress(item: HTMLElement, job: Job, summary: ReturnType<t
   const stats = node('p', undefined, 'export-stats')
   if (!complete) {
     const heading = node('div', undefined, 'export-heading')
-    let label = '打包 HTML'
+    let label = '生成 HTML'
     let count = volumes ? `已完成 ${completedVolumes} / ${volumes} 卷${withPdf ? '' : reuse}` : ''
     let max = volumes
     let value = completedVolumes
@@ -1191,7 +1193,9 @@ function jobItem(job: Job) {
     }
   }
   appendExportProgress(item, job, summary)
-  if (job.status === 'complete' && !job.artifacts.length) {
+  if (job.exportProgress?.booksCleared) {
+    item.append(node('p', '已清理本机电子书，可从本地档案重新导出。', 'job-range'))
+  } else if (job.status === 'complete' && !job.artifacts.length) {
     item.append(node('p', '本地档案中没有符合导出条件的微博，未生成文件。', 'job-range'))
   }
   if (job.error) item.append(node('p', job.error, 'job-error'))
@@ -1280,7 +1284,12 @@ function renderJobCards(jobs: Job[]) {
   // 进度轮询会重绘卡片，按任务 ID 恢复菜单和键盘焦点。
   const previous = openJobMenu() ?? list.querySelector<HTMLDetailsElement>('.job-menu:focus-within')
   const focus = previous?.contains(document.activeElement) ? document.activeElement.localName : ''
+  const fileFocus = (document.activeElement as HTMLElement)?.dataset?.fileAction
   list.replaceChildren(...jobs.map(job => jobItem(job)))
+  if (fileFocus) {
+    const controls = [...list.querySelectorAll<HTMLElement>('[data-file-action]')]
+    controls.find(control => control.dataset.fileAction === fileFocus)?.focus({ preventScroll: true })
+  }
   if (previous) {
     const menu = [...list.querySelectorAll<HTMLDetailsElement>('.job-menu')].find(item => item.dataset.jobId === previous.dataset.jobId)
     if (menu) {
@@ -1412,6 +1421,7 @@ const cachePath = element<HTMLTextAreaElement>('cache-path')
 const copyCachePath = element<HTMLButtonElement>('copy-cache-path')
 const openCache = element<HTMLButtonElement>('open-cache')
 const clearCache = element<HTMLButtonElement>('clear-cache')
+const includeBooks = element<HTMLInputElement>('cache-include-books')
 const confirmCache = element<HTMLButtonElement>('confirm-cache')
 const cancelCache = element<HTMLButtonElement>('cancel-cache')
 const closeCache = element<HTMLButtonElement>('close-cache')
@@ -1423,7 +1433,7 @@ function cacheSize(bytes: number) {
   return gb < 0.01 ? '< 0.01 GB' : gb.toFixed(2) + ' GB'
 }
 
-function displayCache({ cacheBytes, logBytes, cachePath: path }: CacheUsage) {
+function displayCache({ cacheBytes, logBytes, outputBytes, bookCount, cachePath: path }: CacheUsage) {
   // 清空操作只返回占用量。轮询时保留用户在路径框中的选区。
   if (path && cachePath.value !== path) {
     cachePath.value = path
@@ -1433,6 +1443,8 @@ function displayCache({ cacheBytes, logBytes, cachePath: path }: CacheUsage) {
   element('cache-usage').textContent = '（' + usage + '）'
   element('cache-files-size').textContent = cacheBytes != null && logBytes != null ? cacheSize(cacheBytes - logBytes) : '—'
   element('cache-logs-size').textContent = logBytes != null ? cacheSize(logBytes) : '—'
+  element('cache-output-size').textContent = outputBytes != null ? cacheSize(outputBytes) : '—'
+  element('cache-book-count').textContent = bookCount != null ? '（' + bookCount.toLocaleString('zh-CN') + ' 本）' : ''
 }
 
 function cacheMessage(text: string, error = false) {
@@ -1442,11 +1454,19 @@ function cacheMessage(text: string, error = false) {
   message.dataset.error = String(error)
 }
 
+function updateCacheScope() {
+  element('cache-books-warning').hidden = !includeBooks.checked
+  confirmCache.textContent = includeBooks.checked ? '确认清空缓存、日志和电子书' : '确认清空缓存和日志'
+}
+includeBooks.addEventListener('change', updateCacheScope)
+
 function promptClearCache(confirming: boolean) {
+  includeBooks.checked = false
+  updateCacheScope()
   element('cache-actions').hidden = confirming
-  element('cache-confirmation').hidden = element('cache-warning').hidden = !confirming
-  element('cache-policy').hidden = confirming
-  element('cache-title').textContent = confirming ? '清空缓存和日志？' : '缓存与日志'
+  element('cache-confirmation').hidden = element('cache-warning').hidden = element('cache-books-option').hidden = !confirming
+  element('cache-policy').hidden = element('cache-path-hint').hidden = confirming
+  element('cache-title').textContent = confirming ? '确认清理范围' : '缓存、日志与电子书'
   cacheMessage('')
   if (confirming) cancelCache.focus()
 }
@@ -1480,7 +1500,7 @@ openCache.addEventListener('click', async () => {
   openCache.disabled = true
   try {
     await post('/api/cache/open')
-    cacheMessage('已请求打开缓存文件夹。日志保存在单独的目录中。')
+    cacheMessage('已请求打开数据目录，可在其中查看缓存和电子书。')
   } catch (error) {
     cacheMessage(error instanceof Error ? error.message : String(error), true)
   } finally {
@@ -1489,22 +1509,23 @@ openCache.addEventListener('click', async () => {
 })
 confirmCache.addEventListener('click', async () => {
   if (!cacheDialog.open || element('cache-confirmation').hidden || confirmCache.disabled) return
-  clearingCache = closeCache.disabled = cancelCache.disabled = confirmCache.disabled = true
+  const deleteBooks = includeBooks.checked
+  clearingCache = includeBooks.disabled = closeCache.disabled = cancelCache.disabled = confirmCache.disabled = true
   confirmCache.textContent = '正在清空…'
   cacheMessage('')
   try {
-    const result = await post('/api/cache/clear', { confirmed: true })
+    const result = await post('/api/cache/clear', deleteBooks ? { confirmed: true, includeBooks: true } : { confirmed: true })
     displayCache(await result.json() as CacheUsage)
     resetLog()
     promptClearCache(false)
-    cacheMessage('已清空缓存和日志。本地档案和导出文件已保留。')
+    cacheMessage(deleteBooks ? '已清空缓存、日志和电子书。本地档案和任务记录已保留。' : '已清空缓存和日志。本地档案和电子书已保留。')
     openCache.focus()
   } catch (error) {
     cacheMessage(error instanceof Error ? error.message : String(error), true)
   } finally {
-    clearingCache = closeCache.disabled = cancelCache.disabled = false
+    clearingCache = includeBooks.disabled = closeCache.disabled = cancelCache.disabled = false
     confirmCache.disabled = clearCache.disabled
-    confirmCache.textContent = '确认清空缓存和日志'
+    updateCacheScope()
   }
 })
 
@@ -2096,56 +2117,75 @@ type SaveRequest = (Artifact & { type: 'stablog:save'; jobId: string })
   | { type: 'stablog:save-json'; uid: string; from: string; to: string; filename?: string; total?: number }
 type SaveResult = { status: string; message?: string }
 const expandedDownloads = new Set<string>()
-const savingFiles = new Map<string, HTMLButtonElement>()
+const pendingFileActions = new Map<string, HTMLButtonElement>()
 const fileOrder = new Intl.Collator('en', { numeric: true })
 
 function appendDownloads(item: HTMLElement, job: Job) {
   const count = job.artifacts.length
-  function download({ id, filename }: Artifact, label: string) {
-    // 保存期间沿用禁用中的按钮，分卷完成后同步新卷名供下次保存使用。
-    const key = `${job.id}/${id}`
-    const current = savingFiles.get(key)
-    const button = current ?? action('', async control => {
-      savingFiles.set(key, control)
+  function fileButton(file: Artifact, kind: 'open' | 'save' | 'folder', label: string) {
+    const { id, filename } = file
+    // 轮询期间沿用正在操作的按钮，分卷完成后同步新卷名供下次保存使用。
+    const key = `${job.id}/${id}/${kind}`
+    const button = pendingFileActions.get(key) ?? action(label, async control => {
+      pendingFileActions.set(key, control)
       try {
-        await saveArchive({ type: 'stablog:save', jobId: job.id, id, filename: control.dataset.filename })
+        if (kind === 'save') {
+          await saveArchive({ type: 'stablog:save', jobId: job.id, id, filename: control.dataset.filename })
+        } else {
+          await post(`/api/artifacts/${encodeURIComponent(job.id)}/${encodeURIComponent(id)}/${kind}`)
+          if (kind === 'folder') showNotice('已请求打开任务文件夹。')
+          else if (isHtmlFolder(file)) showNotice('已请求打开本卷文件夹，双击 index.html 即可阅读。')
+          else if (isHtml(file)) showNotice('已请求打开旧版压缩包所在的文件夹。')
+          else showNotice('已请求使用系统默认应用打开文件。')
+        }
       } finally {
-        savingFiles.delete(key)
+        pendingFileActions.delete(key)
       }
     })
+    button.dataset.fileAction = key
     button.dataset.filename = filename
-    button.className = 'secondary download' + (id === 'all' ? ' download-all' : '')
-    if (!current) {
-      if (id !== 'all') button.append(node('span', filename))
-      button.append(node('strong', label))
-    } else if (id !== 'all') current.children[0].textContent = filename
-    button.setAttribute('aria-label', id === 'all' ? label : `保存 ${filename}`)
+    button.className = id === 'all' && kind === 'save' ? 'secondary download-all' : 'secondary download-' + kind
+    button.setAttribute('aria-label', id === 'all' ? label : `${kind === 'open' ? '打开' : '保存'} ${filename}`)
     return button
   }
-  if (count > 1 && ['complete', 'needs_rescan'].includes(job.status)) {
+  function fileRow(file: Artifact) {
+    const row = node('div', undefined, 'download')
+    const buttons = node('div', undefined, 'download-actions')
+    const open = fileButton(file, 'open', '打开')
+    if (isHtmlFolder(file)) {
+      open.title = '打开本卷文件夹，双击 index.html 即可阅读'
+    } else {
+      const label = isPdf(file) ? '保存 PDF' : isMarkdown(file) ? '保存纯文本' : '保存 HTML'
+      buttons.append(fileButton(file, 'save', label))
+    }
+    buttons.append(open)
+    row.append(node('span', file.filename), buttons)
+    return row
+  }
+  function allFilesButton() {
+    if (job.artifacts.some(isHtml)) return fileButton({ id: 'all', filename: '' }, 'folder', '打开任务文件夹')
     const first = job.targets[0]
     const name = (first?.screenName || first?.uid || '微博备份').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
     const others = job.targets.length > 1 ? `等${job.targets.length}个账号` : ''
     const stamp = job.createdAt ? queryTime(job.createdAt).replace(' ', '_').replace(':', '') : job.id
     const filename = `${name}${others}-全部分卷-${stamp}.zip`
-    item.append(download({ id: 'all', filename }, '保存全部'))
+    return fileButton({ id: 'all', filename }, 'save', '保存全部')
   }
+  if (count > 1 && ['complete', 'needs_rescan'].includes(job.status)) item.append(allFilesButton())
   const artifacts = [...job.artifacts].sort((a, b) => fileOrder.compare(a.id, b.id))
   // 导出期间将最新可用的 PDF 留在折叠区外。保存仍按文件 ID 查找已发布的成品。
   const latest = job.status === 'running' && count > 1
     ? artifacts.find(file => file.id === job.exportProgress?.latestPdfId) ?? artifacts.filter(isPdf).at(-1)
     : undefined
-  if (latest) item.append(download(latest, '保存 PDF'))
+  if (latest) item.append(fileRow(latest))
   function appendFiles(container: HTMLElement) {
-    for (const artifact of artifacts) {
-      if (artifact === latest) continue
-      const label = isPdf(artifact) ? '保存 PDF' : isMarkdown(artifact) ? '保存纯文本' : '保存 HTML'
-      container.append(download(artifact, label))
-    }
+    for (const artifact of artifacts) if (artifact !== latest) container.append(fileRow(artifact))
   }
   if (count <= 4 && !(latest && view === 'config')) return appendFiles(item)
   const details = node('details', undefined, 'download-list')
-  details.append(node('summary', latest ? `其他已生成文件（${count - 1} 个）` : `分别保存（${count} 个文件）`))
+  const summary = node('summary', latest ? `其他已生成文件（${count - 1} 个）` : `分卷列表（${count} 卷）`)
+  summary.dataset.fileAction = job.id + '/summary'
+  details.append(summary)
   details.open = expandedDownloads.has(job.id)
   if (details.open) appendFiles(details)
   details.addEventListener('toggle', () => {
@@ -2199,7 +2239,7 @@ async function saveArchive(request: SaveRequest, signal?: AbortSignal) {
         armTimeout(info.stage === 'choosing' || info.stage === 'saving' ? 3_600_000 : 300_000)
         showJsonProgress(info)
       }
-      armTimeout(!json && (request.id === 'all' || request.id.endsWith('-pdf')) ? 3_600_000 : 300_000)
+      armTimeout(json ? 300_000 : 3_600_000)
       saves.set(requestId, { finish, progress: json ? progress : undefined })
       signal?.addEventListener('abort', cancel, { once: true })
       window.parent.postMessage({ ...request, requestId }, '*')
@@ -2852,7 +2892,7 @@ async function createBackup(config: ReturnType<typeof taskConfig>) {
   }
   resetJobFilter()
   const message = config.fetchMode === 'rebuild' ? '已创建重新抓取任务' : '备份任务已创建'
-  showNotice(message + '，可在任务中心查看进度和保存文件。')
+  showNotice(message + '，可在任务中心查看进度和打开电子书。')
   await refreshState(true)
 }
 form.addEventListener('submit', event => {

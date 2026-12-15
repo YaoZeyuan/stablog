@@ -124,6 +124,33 @@ async function fixture(t) {
   }
 }
 
+test('第一卷完成前中断，改名和重启后仍继续使用原任务的电子书目录', async t => {
+  const f = await fixture(t)
+  const root = await mkdtemp(join(tmpdir(), 'stablog-books-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let jobs = await f.open()
+  await f.db()('total_user').insert({ account_uid: '123', raw_json: JSON.stringify({ screen_name: '山/海' }) })
+  const folders = []
+  f.html(async (_signal, _report, { resolveOutputFolder }) => {
+    folders.push(await resolveOutputFolder(root))
+    if (folders.length === 1) throw new Error('第一卷中断')
+    return []
+  })
+  const task = { ...config, isSkipFetch: true }
+  const { id } = await jobs.create(task)
+  assert.deepEqual((await state(jobs, 'failed', id)).artifacts, [])
+  assert.match(folders[0], /^山／海\(123\)-生成于-\d{4}-\d{2}-\d{2}$/)
+  await f.db()('total_user').where({ account_uid: '123' }).update({ raw_json: JSON.stringify({ screen_name: '山川' }) })
+  jobs = await f.open()
+  await jobs.resume(id)
+  await state(jobs, 'complete', id)
+  assert.equal(folders[1], folders[0])
+  await state(jobs, 'complete', (await jobs.create(task)).id)
+  await state(jobs, 'complete', (await jobs.create(task)).id)
+  assert.match(folders[2], /^山川\(123\)-生成于-/)
+  assert.equal(folders[3], folders[2] + '-v1')
+})
+
 test('启动任务只检查一次日志，抓取交接导出不重复检查，清理失败仍能独立导出', async t => {
   const f = await fixture(t)
   const steps = []
@@ -1166,8 +1193,9 @@ test('新建和跳过抓取均默认仅 PDF，格式至少选一种，分卷名�
     assert.equal(config.exportHtml, false)
     const file = { id: '123-1-pdf', accountUid: '123', filename: filename.replace('(共001卷)', ''), archivePath: 'fixture.pdf' }
     await onVolumePublished(file)
-    await onPdfNamesReady([{ ...file, filename }])
-    return [{ ...file, filename }]
+    const final = { ...file, filename, archivePath: join('分卷', filename) }
+    await onPdfNamesReady([final])
+    return [final]
   })
   for (const invalid of [{ exportHtml: false, exportPdf: false }, { exportHtml: 1 }, { exportPdf: 'true' }, { exportPdf: null }]) {
     await assert.rejects(jobs.create({ ...config, ...invalid }), { status: 400, code: 'INVALID_CONFIG' })
@@ -1180,6 +1208,7 @@ test('新建和跳过抓取均默认仅 PDF，格式至少选一种，分卷名�
     assert.equal(result.config.exportHtml, false)
     jobs = await f.open()
     assert.equal((await jobs.getArtifact(id, '123-1-pdf')).filename, filename)
+    assert.equal((await jobs.getArtifact(id, '123-1-pdf')).archivePath, join('分卷', filename))
     assert.equal((await jobs.listArtifacts(id))[0].filename, filename)
     await assert.rejects(jobs.getArtifact(id, '123-1'), { status: 404 })
   }

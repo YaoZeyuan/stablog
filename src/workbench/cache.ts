@@ -1,8 +1,10 @@
-import childProcess from 'node:child_process'
-import { once } from 'node:events'
 import { lstat, mkdir, opendir, realpath, rmdir, unlink } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { clearLogs, logBytes } from './log-retention.js'
+import { openLocalPath } from './open-local.js'
+
+type Usage = { cacheBytes?: number | null; logBytes?: number | null; outputBytes?: number | null; bookCount?: number | null }
+type VisitOptions = { mode: 'measure' | 'check' | 'clear'; signal?: AbortSignal; onFile?: (path: string) => void }
 
 class CacheError extends Error {
   constructor(readonly status: number, message: string, cause?: unknown) { super(message, { cause }) }
@@ -10,10 +12,12 @@ class CacheError extends Error {
 
 async function checkDirectory(path: string) {
   // lstat 同时拒绝 Windows 目录联接。每层都校验真实位置，避免经链接进入缓存目录以外。
-  if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) throw new Error('缓存目录无效')
+  if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) throw new Error('目录无效')
 }
 
-async function visit(directory: string, clear: boolean, signal?: AbortSignal): Promise<number> {
+async function visit(directory: string, options: VisitOptions): Promise<number> {
+  const { mode, signal, onFile } = options
+  const clear = mode === 'clear'
   await checkDirectory(directory)
   let total = 0
   const files: string[] = []
@@ -26,7 +30,10 @@ async function visit(directory: string, clear: boolean, signal?: AbortSignal): P
         if (clear) await unlink(path)
         else {
           const info = await lstat(path)
-          if (info.isFile()) total += info.size
+          if (info.isFile()) {
+            total += info.size
+            onFile?.(path)
+          }
         }
       } catch (error) {
         if (error.code !== 'ENOENT') throw error
@@ -39,48 +46,60 @@ async function visit(directory: string, clear: boolean, signal?: AbortSignal): P
     signal?.throwIfAborted()
     const path = join(directory, entry.name)
     if (entry.isDirectory()) {
-      total += await visit(path, clear, signal)
+      total += await visit(path, options)
       if (clear) await rmdir(path)
     } else if (entry.isFile()) {
+      if (mode === 'check') continue
       files.push(path)
       if (files.length === 32) await flush()
-    } else if (clear) throw new Error('缓存中存在链接或特殊文件')
+    } else if (mode !== 'measure') throw new Error('目录中存在链接或特殊文件')
   }
   await flush()
   return total
 }
 
-async function openDirectory(path: string) {
-  const command = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe')
-    : process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open'
-  // 这是用户主动打开的文件管理器。windowsHide 会让 Explorer 创建不可见的窗口。
-  const child = childProcess.spawn(command, [path], { stdio: 'ignore', shell: false })
-  if (process.platform === 'win32') {
-    // 资源管理器可能复用窗口，退出码不能代表打开结果。
-    await once(child, 'spawn')
-    child.unref()
-  } else {
-    const [code] = await once(child, 'close')
-    if (code !== 0) throw new Error('文件管理器无法打开目录')
+async function visitOutput(directory: string, options: VisitOptions) {
+  try { return await visit(directory, options) }
+  catch (error) {
+    if (error.code === 'ENOENT' && error.path === directory) return 0
+    throw error
   }
+}
+
+async function measureOutput(directory: string, signal: AbortSignal) {
+  const books = new Set<string>()
+  const outputBytes = await visitOutput(directory, {
+    mode: 'measure', signal,
+    onFile(path) {
+      // 全部文件都计入空间。只按「任务/成品」计数，阅读目录的入口和同名 ZIP 代表同一本书。
+      if (/\.(pdf|md|zip)$/i.test(path) && dirname(dirname(path)) === directory) {
+        books.add(path.replace(/\.zip$/i, '.zip'))
+      } else if (path.endsWith(sep + 'index.html') && dirname(dirname(dirname(path))) === directory) {
+        books.add(dirname(path) + '.zip')
+      }
+    },
+  })
+  return { outputBytes, bookCount: books.size }
 }
 
 export function createCache(dataDir: string, paths: { cachePath: string; imgCachePath: string; htmlCachePath: string },
   onError: (error: unknown) => void) {
   if (paths.cachePath !== resolve(dataDir, '缓存文件')) throw new Error('缓存目录无效')
-  let usage: { cacheBytes?: number | null; logBytes?: number | null } = { cacheBytes: null, logBytes: null }
+  let usage: Usage = { cacheBytes: null, logBytes: null, outputBytes: null, bookCount: null }
   let scanning: Promise<void> | undefined
   let pending = false
   let clearing = false
   let users = 0
   const stop = new AbortController()
   let root: string
+  let outputPath: string
 
   async function prepare() {
     // 运行期间不重新绑定已被移动的数据目录。先检查父级，再创建并校验固定子目录。
     const expected = join(await realpath(dataDir), '缓存文件')
     root ??= expected
     if (expected !== root) throw new Error('数据目录已变更')
+    outputPath = join(dirname(root), '稳部落输出的电子书')
     await mkdir(root, { recursive: true })
     await checkDirectory(root)
     for (const path of [paths.imgCachePath, paths.htmlCachePath]) {
@@ -94,9 +113,14 @@ export function createCache(dataDir: string, paths: { cachePath: string; imgCach
 
   async function measure() {
     // 统计只读取工作台启动时校验过的目录，不在后台重建手动移走的目录。
-    const cached = await visit(root, false, stop.signal)
+    const cached = await visit(root, { mode: 'measure', signal: stop.signal })
     const logs = await logBytes(dataDir)
-    return { cacheBytes: cached + logs, logBytes: logs }
+    const output = await measureOutput(outputPath, stop.signal).catch(error => {
+      // 电子书目录不可读时仍可查看和清理缓存。
+      if (!stop.signal.aborted) onError(error)
+      return {}
+    })
+    return { cacheBytes: cached + logs, logBytes: logs, ...output }
   }
 
   function refresh() {
@@ -119,7 +143,7 @@ export function createCache(dataDir: string, paths: { cachePath: string; imgCach
     try { return await action() } finally { users-- }
   }
 
-  async function clear(hasActiveJobs: () => Promise<boolean>) {
+  async function clear(hasActiveJobs: () => Promise<boolean>, includeBooks = false, onBooksCleared?: () => Promise<void>) {
     if (clearing || users) throw new CacheError(409, '缓存正在使用中，请稍后重试')
     clearing = true
     try {
@@ -127,8 +151,17 @@ export function createCache(dataDir: string, paths: { cachePath: string; imgCach
       await scanning
       try {
         const directory = await prepare()
-        try { await visit(directory, true) }
+        if (includeBooks) {
+          // 先检查两棵目录，避免遇到链接时才发现有一部分成品已被移除。删除时仍逐层复核。
+          await visit(directory, { mode: 'check' })
+          await visitOutput(outputPath, { mode: 'check' })
+        }
+        try { await visit(directory, { mode: 'clear' }) }
         finally { await prepare() }
+        if (includeBooks) {
+          await visitOutput(outputPath, { mode: 'clear' })
+          await onBooksCleared?.()
+        }
         await clearLogs(dataDir)
         usage = await measure()
         pending = false
@@ -136,7 +169,8 @@ export function createCache(dataDir: string, paths: { cachePath: string; imgCach
       } catch (error) {
         usage = {}
         pending = true
-        throw new CacheError(500, '未能清空全部缓存和日志，请检查目录权限、链接或文件占用后重试', error)
+        const target = includeBooks ? '缓存、日志和电子书' : '缓存和日志'
+        throw new CacheError(500, '未能清空全部' + target + '，请检查目录权限、链接或文件占用后重试', error)
       }
     } finally {
       clearing = false
@@ -149,8 +183,11 @@ export function createCache(dataDir: string, paths: { cachePath: string; imgCach
     get usage() { return usage },
     async open() {
       return use(async () => {
-        try { await openDirectory(await prepare()) }
-        catch (error) { throw new CacheError(500, '无法打开缓存目录，请检查目录和系统文件管理器', error) }
+        try {
+          const parent = dirname(await prepare())
+          await checkDirectory(parent)
+          await openLocalPath(parent)
+        } catch (error) { throw new CacheError(500, '无法打开数据目录，请复制缓存路径，在文件管理器中打开上一级目录', error) }
       })
     },
     async dispose() { stop.abort(); await scanning },

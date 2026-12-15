@@ -140,7 +140,7 @@ description: 对照微博文章权限、删除、长文摘要、登录、限流�
 - 图片返回 HTTP 403、404、429，或内容为空、返回网页时，不按上述规则连续重试。图片的 HTTP 429 和微博列表请求的限流分开处理。
 - 想补图，在 **备份配置** 里[从本地数据重新导出](./backup#local-export)带图 PDF 或 HTML。工作台会复用缓存，尝试下载缺少的图片。原图已失效时仍可能缺图。「重试失败详情」只补长文和文章。
 
-如果整本 HTML 都没有样式或图片，先检查[解压目录](./faq#offline-images)。如果只有预览里的链接失效，见[图片缓存与本地地址](./rules#image-cache)。
+如果整本 HTML 都没有样式或图片，先检查[分卷文件夹是否完整](./faq#offline-images)。如果只有预览里的链接失效，见[图片缓存与本地地址](./rules#image-cache)。
 
 ::: details 对照源码与测试
 - [微博响应识别](https://github.com/YaoZeyuan/stablog/blob/master/src/api/weibo-response.ts) · [详情处理](https://github.com/YaoZeyuan/stablog/blob/master/src/command/fetch/customer.ts) · [详情测试](https://github.com/YaoZeyuan/stablog/blob/master/test/workbench/weibo-fetch.test.mjs)

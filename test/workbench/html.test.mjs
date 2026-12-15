@@ -3,8 +3,22 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { renderHtml } from '../../dist/workbench/html.js'
+import { reserveBookFolder } from '../../dist/workbench/book-path.js'
 
-test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volume', async () => {
+test('同名任务目录只在冲突时追加 -v1、-v2，保留原目录及仍有任务引用的目录名', async t => {
+  const root = await mkdtemp(join(process.cwd(), 'stablog-folders-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const name = '山间(42)-生成于-2026-12-15'
+  const reserve = () => reserveBookFolder(root, name, new Set())
+  assert.equal(await reserve(), name)
+  await writeFile(join(root, name, '留存.md'), 'test')
+  assert.deepEqual((await Promise.all([reserve(), reserve()])).sort(), [name + '-v1', name + '-v2'])
+  assert.equal(await reserveBookFolder(root, name, new Set([name + '-v3'])), name + '-v4')
+  assert.equal(await readFile(join(root, name, '留存.md'), 'utf8'), 'test')
+  await assert.rejects(reserveBookFolder(root, '../other', new Set()), /无效/)
+})
+
+test('HTML 只保留阅读目录，恢复任务时复用已发布卷并重新生成中断的卷', async () => {
   const runtimeDirectory = await mkdtemp(join(process.cwd(), 'stablog-html-'))
   try {
     const output = join(runtimeDirectory, 'outputs')
@@ -49,7 +63,9 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
       /中断第二卷/,
     )
     assert.deepEqual(first, ['123456-1'])
-    assert.match((await readdir(join(output, 'test-job'))).join(' '), /^123456-1-[a-f0-9]{64}\.zip$/)
+    const folder = join(output, 'test-job')
+    assert.deepEqual((await readdir(folder)).sort(), ['.html', '微博归档-1'])
+    assert.match(await readFile(join(folder, '微博归档-1', 'index.html'), 'utf8'), /备份 1.1/)
 
     const replayed = []
     const artifacts = await renderHtml({
@@ -58,11 +74,10 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
     })
     assert.deepEqual(replayed, ['123456-1', '123456-2'])
     assert.equal(await readFile(generationLog, 'utf8'), '1\n2\n2\n')
-    assert.deepEqual(artifacts.map(artifact => artifact.filename), ['微博归档-1.zip', '微博归档-2.zip'])
+    assert.deepEqual(artifacts.map(artifact => artifact.filename), ['微博归档-1', '微博归档-2'])
     for (const artifact of artifacts) {
-      const zip = await readFile(artifact.archivePath)
-      assert.equal(zip.readUInt32LE(0), 0x04034b50)
-      assert.ok(zip.includes(Buffer.from('index.html')))
+      assert.equal(artifact.archivePath, join(folder, artifact.filename))
+      assert.deepEqual((await readdir(artifact.archivePath)).sort(), ['html', 'index.html'])
     }
 
     const updated = await renderHtml({ ...options, config: { ...options.config, version: 2 } })
@@ -70,6 +85,16 @@ test('HTML ZIP resume reuses a published volume and rebuilds an interrupted volu
     assert.equal(updated[0].archivePath, artifacts[0].archivePath)
     assert.notEqual(updated[1].archivePath, artifacts[1].archivePath)
     assert.equal(await readFile(generationLog, 'utf8'), '1\n2\n2\n2\n')
+    assert.match(await readFile(join(updated[1].archivePath, 'index.html'), 'utf8'), /备份 2.2/)
+    assert.match(await readFile(join(artifacts[1].archivePath, 'index.html'), 'utf8'), /备份 2.1/)
+
+    // 单独删除一卷后，恢复时只重新生成缺失的这一卷。
+    await rm(join(folder, '微博归档-1'), { recursive: true })
+    await renderHtml({ ...options, config: { ...options.config, version: 2 } })
+    assert.match(await readFile(join(folder, '微博归档-1', 'index.html'), 'utf8'), /备份 1.1/)
+    assert.equal(await readFile(generationLog, 'utf8'), '1\n2\n2\n2\n1\n')
+    assert.ok(!(await readdir(folder)).some(name => name.endsWith('.zip')))
+    await assert.rejects(renderHtml({ ...options, resolveOutputFolder: async () => '../test-job' }), /无效的归档任务目录/)
   } finally {
     await rm(runtimeDirectory, { recursive: true, force: true })
   }

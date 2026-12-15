@@ -161,12 +161,16 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     configList: [{ uid: user.id }], imageQuilty: 'auto', postAtOrderBy: 'asc', volumeSplitBy: 'single',
     outputStartAtMs: start * 1000, outputEndAtMs: (start + 3 * day - 1) * 1000, exportPdf: true, exportHtml: true,
   }
-  await t.test('不勾选 PDF 时只生成 ZIP', async () => {
+  await t.test('只勾选 HTML 时只生成可直接打开的阅读目录', async () => {
     const artifacts = await renderHtml({
       jobId: 'html-only', config: { ...config, exportPdf: false, outputEndAtMs: (start + day - 1) * 1000 },
     })
     assert.deepEqual(artifacts.map(item => item.id), ['42-1'])
-    assert.match(artifacts[0].filename, /\.zip$/)
+    const [book] = artifacts
+    assert.equal(basename(book.archivePath), book.filename)
+    assert.match(book.filename, /-HTML-.*\)$/)
+    assert.ok((await stat(join(book.archivePath, 'index.html'))).isFile())
+    assert.ok(!(await readdir(dirname(book.archivePath))).some(name => /\.(zip|pdf)$/.test(name)))
   })
 
   const skip = await hasPdfBrowser() ? false : '未安装受支持的系统浏览器，跳过真实打印'
@@ -190,6 +194,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
       jobId: 'pdf-prefetch', config: { ...config, configList: [{ uid: author.id }], outputStartAtMs: (start - 1) * 1000,
         exportHtml: false, volumeSplitBy: 'year' },
       async onVolumePublished(file) {
+        assert.equal(basename(file.archivePath), file.filename)
         const pdf = await PDFDocument.load(await readFile(file.archivePath))
         saved.push([file.id, pdf.getPageCount(), progress.at(-1).pdfProcessed])
       },
@@ -209,7 +214,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.deepEqual(files.map(item => item.id), ['81-1-pdf', '81-2-pdf'])
   })
 
-  await t.test('跨天和跨批次合并仍然一条一页，重复导出复用两个独立文件', { skip }, async () => {
+  await t.test('跨天和跨批次合并仍然一条一页，重复导出复用独立的 HTML 目录和 PDF', { skip }, async () => {
     const progress = []
     const published = []
     const options = {
@@ -221,14 +226,16 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.ok(progress.some(entry => entry.pdfPart?.posts > 0 && !entry.pdfPart.writing && entry.pdfPart.estimatedBytes > 0))
     assert.deepEqual(published.sort(), ['42-1', '42-1-pdf'])
     assert.ok(files.every(item => item.accountUid === '42'))
-    const zip = files.find(item => item.id === '42-1')
+    const book = files.find(item => item.id === '42-1')
     const pdf = files.find(item => item.id === '42-1-pdf')
     assert.match(pdf.filename, /\.pdf$/)
-    assert.notEqual(zip.archivePath, pdf.archivePath)
-    const html = await readFile(zip.archivePath)
-    assert.equal(html.readUInt32LE(0), 0x04034b50)
-    for (const date of ['01', '02', '03']) assert.ok(html.includes(Buffer.from('html/2025-01-' + date + '.html')))
-    assert.ok(!html.includes(Buffer.from(pdf.filename)))
+    assert.equal(basename(book.archivePath), book.filename)
+    assert.equal(dirname(book.archivePath), dirname(pdf.archivePath))
+    const html = await readdir(book.archivePath, { recursive: true })
+    assert.ok(html.includes('index.html'))
+    for (const date of ['01', '02', '03']) assert.ok(html.includes(join('html', '2025-01-' + date + '.html')))
+    assert.ok(!html.some(name => name.endsWith('.pdf')))
+    assert.ok(!(await readdir(dirname(book.archivePath))).some(name => name.endsWith('.zip')))
     const expectedRequests = [picture, linkedPhoto(200), linkedPhoto(201)].sort()
     assert.deepEqual(requests.toSorted(), expectedRequests)
 
@@ -289,13 +296,14 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     })
 
     const stamp = new Date('2020-01-01T00:00:00Z')
-    for (const file of files) await utimes(file.archivePath, stamp, stamp)
+    const outputs = [pdf.archivePath, join(book.archivePath, 'index.html')]
+    for (const path of outputs) await utimes(path, stamp, stamp)
     progress.length = published.length = 0
     const replay = await renderHtml(options)
     assert.deepEqual(replay, files)
     assert.deepEqual(published.sort(), ['42-1', '42-1-pdf'])
     assert.partialDeepStrictEqual(progress.at(-1), { stage: 'complete', reusedVolumes: 1, reusedPdfs: 1 })
-    for (const file of files) assert.equal((await stat(file.archivePath)).mtimeMs, stamp.getTime())
+    for (const path of outputs) assert.equal((await stat(path)).mtimeMs, stamp.getTime())
     assert.deepEqual(requests.toSorted(), expectedRequests)
   })
 
@@ -325,7 +333,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     }
   })
 
-  await t.test('仅导 PDF 跳过网页目录和打包，断点复用后不生成多余的 ZIP，卷名更新总数', { skip }, async t => {
+  await t.test('仅导 PDF 跳过 HTML 阅读目录，断点复用后卷名更新总数', { skip }, async t => {
     const { default: View } = require('../../dist/view/base.js')
     t.mock.method(View, 'renderIndex', () => assert.fail('PDF 不生成 HTML 目录'))
     const progress = []
@@ -333,7 +341,13 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const options = {
       jobId: 'pdf-only', config: { ...config, exportHtml: false, pdfVolumePostCount: 1, outputEndAtMs: (start + day - 1) * 1000 },
       onProgress: event => progress.push(event),
-      onPdfNamesReady: files => names.push(files.map(file => file.filename)),
+      onPdfNamesReady: async files => {
+        for (const file of files) {
+          assert.equal(basename(file.archivePath), file.filename)
+          assert.ok((await stat(file.archivePath)).isFile())
+        }
+        names.push(files.map(file => file.filename))
+      },
     }
     const files = await renderHtml(options)
     assert.deepEqual(files.map(file => file.id), ['42-1-pdf', '42-2-pdf'])
@@ -348,6 +362,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     const saved = await readdir(dirname(files[0].archivePath))
     assert.equal(saved.filter(name => name.endsWith('.pdf')).length, 2)
     assert.ok(saved.every(name => name === 'pdf-images' || /\.(pdf|jsonl)$/.test(name)))
+    assert.deepEqual(saved.filter(name => name.endsWith('.pdf')).sort(), names[0])
     assert.equal((await readdir(join(dirname(files[0].archivePath), 'pdf-images'))).length, 2)
   })
 

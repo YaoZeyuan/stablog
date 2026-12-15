@@ -1,12 +1,13 @@
-import { createHash } from 'node:crypto'
-import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { PDFDocument } from 'pdf-lib'
 import type { HtmlVolume } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { HtmlArtifact } from './html.js'
 import type { PrintedBatch } from './pdf.js'
+import { bookDirectory, entry, isBookName } from './book-path.js'
 import { addDateBookmarks, copyBatchPages, finishPages, VolumeWriter } from './pdf-document.js'
 import { VolumeImages, type BatchImageFiles } from './pdf-image-index.js'
 import { pdfSizeMb } from './pdf-limits.js'
@@ -14,10 +15,16 @@ import { pdfSizeMb } from './pdf-limits.js'
 const { default: StringUtil } = createRequire(import.meta.url)('../library/util/string.js') as typeof import('../library/util/string.js')
 type Post = PrintedBatch['posts'][number]
 type PendingPost = Post & { file: string; imageFiles: BatchImageFiles; start: number; estimate: number }
-type Part = { first: string; last: string; posts: number; bytes: number }
+type Naming = { copy: number; total?: number }
+type Part = { first: string; last: string; posts: number; bytes: number; name?: Naming; next?: Naming }
 type Publish = (file: HtmlArtifact, reused: boolean, oversized: boolean) => Promise<void>
 export type PdfPartProgress = {
   author: string; number: number; posts: number; estimatedBytes: number; writing: boolean
+}
+
+function validName(name: Naming, number: number) {
+  return Number.isSafeInteger(name?.copy) && name.copy > 0 &&
+    (name.total === undefined || (Number.isSafeInteger(name.total) && name.total >= number))
 }
 
 export function pdfPolicy(config: BackupTaskConfig) {
@@ -66,47 +73,128 @@ export class PdfVolumes {
   private estimated = 0
 
   constructor(
-    output: string, private readonly staging: string,
+    private readonly output: string, private readonly staging: string,
     private readonly account: Pick<HtmlVolume, 'authorName' | 'authorUid' | 'groupFingerprint'>,
     private readonly policy: ReturnType<typeof pdfPolicy>,
     private readonly publish: Publish, private readonly signal?: AbortSignal,
     private readonly onWriting?: (part: PdfPartProgress) => void,
   ) {
+    if (!/^\d{1,25}$/.test(account.authorUid)) throw new Error('无效的微博账号')
     const key = createHash('sha256').update(JSON.stringify([account.groupFingerprint, policy])).digest('hex')
     this.prefix = join(output, account.authorUid + '-pdf-v8-' + key)
     this.manifest = this.prefix + '.jsonl'
   }
 
-  private artifact(part: Part, number = this.saved.length + 1, total?: number) {
+  private artifact(part: Part, number: number, name: Naming) {
     const { authorName, authorUid } = this.account
-    const filename = StringUtil.volumeTitle(authorName, authorUid, number, total, part.posts, part.first, part.last, 'pdf') + '.pdf'
-    return { id: authorUid + '-' + number + '-pdf', accountUid: authorUid, filename, archivePath: this.prefix + '-' + number + '.pdf' }
+    const suffix = StringUtil.volumeTitle('', authorUid, number, name.total, part.posts, part.first, part.last, 'pdf')
+    // 关联的 .json 比 .pdf 多一个字节。只截短作者名，保留卷号和重名序号。
+    const filename = StringUtil.authorFilename(authorName, suffix + (name.copy > 1 ? ` (${name.copy})` : ''), 5) + '.pdf'
+    if (!isBookName(filename)) throw new Error('无效的 PDF 卷名')
+    return { id: authorUid + '-' + number + '-pdf', accountUid: authorUid, filename, archivePath: join(this.output, filename) }
+  }
+
+  private indexPath(filename: string) {
+    return join(this.output, 'pdf-images', basename(filename, '.pdf') + '.json')
+  }
+
+  private async available(part: Part, number: number, total?: number) {
+    for (let copy = 1; ; copy++) {
+      this.signal?.throwIfAborted()
+      const name = { copy, total }
+      const file = this.artifact(part, number, name)
+      if (!await entry(file.archivePath) && !await entry(this.indexPath(file.filename))) return name
+    }
+  }
+
+  private async readIndex(file: HtmlArtifact, legacy = false) {
+    const path = this.indexPath(file.filename)
+    if (!(await entry(path))?.isFile()) return
+    const contents = await readFile(path, 'utf8')
+    let index
+    try { index = JSON.parse(contents) } catch { return }
+    if (index?.pdf === file.filename && Array.isArray(index.images) &&
+      (legacy || index.snapshot === basename(this.prefix))) return index
+  }
+
+  private async writeManifest() {
+    // 恢复阶段可能尚未生成任何临时打印批次。
+    await mkdir(this.staging, { recursive: true })
+    const tmp = join(this.staging, randomUUID() + '.jsonl')
+    await writeFile(tmp, this.saved.map(({ part }) => JSON.stringify(part) + '\n').join(''), { flag: 'wx' })
+    await rename(tmp, this.manifest)
+  }
+
+  // 先把改名计划落盘，再逐卷移动。崩溃后，清单的 name 和 next 都可按卷号重建，无需信任外部路径。
+  private async renameParts(total?: number) {
+    for (const [i, { part }] of this.saved.entries()) {
+      if (!part.name || (total && part.name.total !== total)) part.next = await this.available(part, i + 1, total)
+    }
+    if (!this.saved.some(({ part }) => part.next)) return
+    await bookDirectory(this.output, 'pdf-images')
+    await this.writeManifest()
+    for (const [i, { part, file }] of this.saved.entries()) {
+      if (!part.next) continue
+      this.signal?.throwIfAborted()
+      const next = this.artifact(part, i + 1, part.next)
+      const pdf = await entry(file.archivePath)
+      const index = await this.readIndex(file, !part.name)
+      if (!pdf?.isFile() || pdf.size !== part.bytes || !index || await entry(next.archivePath)) {
+        throw new Error('PDF 分卷文件已变化，请重新导出')
+      }
+      const updated = { ...index, pdf: next.filename, snapshot: basename(this.prefix) }
+      await writeFile(this.indexPath(next.filename), JSON.stringify(updated, null, 2), { flag: 'wx' })
+      await rename(file.archivePath, next.archivePath)
+      await unlink(this.indexPath(file.filename))
+      part.name = part.next
+      delete part.next
+      Object.assign(file, next)
+    }
+    await this.writeManifest()
   }
 
   // 清单只记录本账号本次快照已原子落盘的完整分卷。断点之后的临时打印批次可以丢弃。
   async restore() {
-    const contents = await readFile(this.manifest, 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return ''
-      throw error
-    })
-    const valid: string[] = []
-    for (const line of contents.split('\n')) {
-      if (!line) continue
+    const info = await entry(this.manifest)
+    if (!info) return
+    if (!info.isFile()) throw new Error('PDF 分卷清单无效')
+    await bookDirectory(this.output, 'pdf-images')
+    const contents = await readFile(this.manifest, 'utf8')
+    const lines = contents.split('\n').filter(Boolean)
+    let repair = !contents.endsWith('\n')
+    for (const line of lines) {
       this.signal?.throwIfAborted()
       let part: Part
       try { part = JSON.parse(line) } catch { break }
       if (!part || !Number.isSafeInteger(part.posts) || part.posts <= 0 || part.posts > this.policy.maxPosts
         || !Number.isSafeInteger(part.bytes) || part.bytes <= 0 || (part.bytes > this.policy.maxBytes && part.posts > 1)
-        || ![part.first, part.last].every(date => /^\d{4}-\d{2}-\d{2}$/.test(date))) break
-      const artifact = this.artifact(part)
-      const info = await stat(artifact.archivePath).catch(() => undefined)
-      if (!info?.isFile() || info.size !== part.bytes) break
-      this.saved.push({ part, file: artifact })
+        || ![part.first, part.last].every(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date))) break
+      const number = this.saved.length + 1
+      if ((part.name !== undefined && !validName(part.name, number)) ||
+        (part.next !== undefined && !validName(part.next, number))) break
+      let file = this.artifact(part, number, part.name ?? { copy: 1 })
+      if (!part.name) {
+        // 旧版只在清单保存卷信息，PDF 和索引都使用快照哈希命名。
+        file.archivePath = this.prefix + '-' + number + '.pdf'
+        file.filename = basename(file.archivePath)
+      }
+      if (part.next) {
+        const next = this.artifact(part, number, part.next)
+        if (!await entry(file.archivePath)) {
+          file = next
+          part.name = part.next
+        }
+        delete part.next
+        repair = true
+      }
+      const pdf = await entry(file.archivePath)
+      if (!pdf?.isFile() || pdf.size !== part.bytes || !await this.readIndex(file, !part.name)) break
+      this.saved.push({ part, file })
       this.skip += part.posts
-      valid.push(line + '\n')
-      await this.publish(artifact, true, part.bytes > this.policy.maxBytes)
     }
-    if (valid.join('') !== contents) await writeFile(this.manifest, valid.join(''))
+    if (repair || this.saved.length !== lines.length) await this.writeManifest()
+    await this.renameParts()
+    for (const { part, file } of this.saved) await this.publish(file, true, part.bytes > this.policy.maxBytes)
   }
 
   skipIn(postCount: number) {
@@ -153,11 +241,8 @@ export class PdfVolumes {
 
   async flush() {
     await this.finishPart()
-    // 打印最后一卷后才知道总数。仅更新下载名，保留已写好的 PDF 和断点路径。
-    return this.saved.map(({ part, file }, index) => {
-      file.filename = this.artifact(part, index + 1, this.saved.length).filename
-      return file
-    })
+    await this.renameParts(this.saved.length)
+    return this.saved.map(({ file }) => file)
   }
 
   private async commit(activeFile?: string) {
@@ -167,9 +252,10 @@ export class PdfVolumes {
       this.signal?.throwIfAborted()
       const posts = this.pending.slice(0, count)
       const [first, last] = [posts[0].date, posts.at(-1).date].sort()
-      const part = { first, last, posts: count, bytes: 0 }
-      const file = this.artifact(part)
-      // 阅读器推荐语只出现在下载文件名中，保留原来的 PDF 文档标题。
+      const part: Part = { first, last, posts: count, bytes: 0 }
+      const number = this.saved.length + 1
+      // 阅读器推荐语和重名序号只出现在文件名中，保留原来的 PDF 文档标题。
+      const file = this.artifact(part, number, { copy: 1 })
       const title = file.filename.slice(0, -(StringUtil.pdfReadingHint + '.pdf').length)
       const { writer, images } = await assemble(posts, title, this.signal)
       part.bytes = writer.size
@@ -183,14 +269,13 @@ export class PdfVolumes {
       }
       const pendingFile = join(this.staging, file.id + '.pdf')
       await writer.write(pendingFile, this.signal)
-      // 仅最终切分结果写入索引。每卷一份，和临时批次分开，避免将缓存打进下载包。
-      const cache = join(dirname(file.archivePath), 'pdf-images')
-      const index = { pdf: basename(file.archivePath), images }
-      await mkdir(cache, { recursive: true })
-      await writeFile(pendingFile + '.json', JSON.stringify(index, null, 2), { signal: this.signal })
+      await bookDirectory(this.output, 'pdf-images')
+      part.name = await this.available(part, number)
+      Object.assign(file, this.artifact(part, number, part.name))
+      const index = { pdf: file.filename, snapshot: basename(this.prefix), images }
+      await writeFile(this.indexPath(file.filename), JSON.stringify(index, null, 2), { flag: 'wx', signal: this.signal })
       this.signal?.throwIfAborted()
       await rename(pendingFile, file.archivePath)
-      await rename(pendingFile + '.json', join(cache, basename(file.archivePath, '.pdf') + '.json'))
       await appendFile(this.manifest, JSON.stringify(part) + '\n')
       this.saved.push({ part, file })
       await this.publish(file, false, part.bytes > this.policy.maxBytes)

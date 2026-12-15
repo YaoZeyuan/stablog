@@ -4,6 +4,8 @@ import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Knex } from 'knex'
 import { normalizeFetchRange } from './date-range.js'
+import { weiboDay } from '../library/weibo-date.js'
+import { reserveBookFolder } from './book-path.js'
 import { pdfSizeMb } from './pdf-limits.js'
 import { PdfBrowserError } from './system-browser.js'
 import { incompleteJobIds, pendingDetails, resetMismatches, scanProgress, scanTarget, type ScanTarget } from './range-scan.js'
@@ -23,6 +25,7 @@ type BackupJobRow = {
   login_uid: string | null
   account_uid: string | null
   export_progress: string | null
+  output_folder?: string | null
   error: string
   created_at: number
   updated_at: number
@@ -237,7 +240,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     // 历史成品只更新下载名。已知的总卷数沿用原值，仅在任务完成后才按账号、格式推算缺失值。
     const complete = ['complete', 'needs_rescan'].includes(job.status)
     const counts = new Map<string, number>()
-    const group = (file: HtmlArtifact) => file.accountUid + (file.id.endsWith('-pdf') ? '/pdf' : file.id.endsWith('-md') ? '/md' : '/zip')
+    const group = (file: HtmlArtifact) => file.accountUid + (file.id.endsWith('-pdf') ? '/pdf' : file.id.endsWith('-md') ? '/md' : '/html')
     if (complete && files.some(file => !file.filename.includes('卷(共'))) {
       for (const file of files) counts.set(group(file), (counts.get(group(file)) ?? 0) + 1)
     }
@@ -433,7 +436,26 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     onEvent?.(id, { event: action === 'delete' ? 'job_deleted' : 'pause_requested', phase: job.phase, status: job.status })
   }
 
-  async function renderExport(task: ActiveJob, config: BackupTaskConfig) {
+  // 抓取时才能拿到最新昵称。首次导出时确定目录，后续恢复任务不随改名或跨天而移动。
+  async function outputFolder(root: string, job: BackupJobRow, config: BackupTaskConfig) {
+    if (job.output_folder) return job.output_folder
+    const [{ uid }] = config.configList
+    const [profile] = await knex.raw(`SELECT CASE WHEN json_valid(raw_json) THEN json_extract(raw_json, '$.screen_name') END AS name
+      FROM total_user WHERE account_uid = ? LIMIT 1`, [uid])
+    const name = typeof profile?.name === 'string' ? profile.name.trim() : ''
+    const count = config.configList.length
+    const others = count > 1 ? ` 等 ${count} 个账号` : ''
+    const title = name ? `(${uid})` : uid
+    const suffix = `${title}${others}-生成于-${weiboDay(Date.now() / 1000)}`
+    // 任务目录本身也是 HTML 页面和图片路径的一部分，为下层文件名预留空间。
+    const base = StringUtil.authorFilename(name, suffix, 100)
+    const reserved = await knex(JOBS).whereNotNull('output_folder').pluck('output_folder')
+    const folder = await reserveBookFolder(root, base, new Set(reserved))
+    await setJob(job.id, { output_folder: folder })
+    return folder
+  }
+
+  async function renderExport(task: ActiveJob, job: BackupJobRow, config: BackupTaskConfig) {
     // 轮询直接读取内存快照。图片并发下载时合并写入，前一次写入尚未完成就跳过本次。
     let changed = false
     let closed = false
@@ -451,6 +473,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
     try {
       return await renderHtml({
         config, jobId: task.id, signal: task.controller.signal, runtimeDirectory,
+        resolveOutputFolder: root => outputFolder(root, job, config),
         onProgress(progress) {
           if (closed) return
           task.exportProgress = { ...progress }
@@ -462,9 +485,9 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
           onEvent?.(task.id, { event: 'volume_saved', id, filename, archivePath })
         },
         onPdfNamesReady: files => knex.transaction(async db => {
-          for (const { id, filename } of files) {
+          for (const { id, filename, archivePath } of files) {
             task.controller.signal.throwIfAborted()
-            await db(ARTIFACTS).where({ job_id: task.id, id }).update({ filename })
+            await db(ARTIFACTS).where({ job_id: task.id, id }).update({ filename, archive_path: archivePath })
           }
         }),
       })
@@ -525,7 +548,7 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
         return
       }
       onEvent?.(job.id, { event: 'html_started' })
-      const artifacts = await renderExport(task, config)
+      const artifacts = await renderExport(task, job, config)
       signal.throwIfAborted()
       const problem = await knex.transaction(async database => {
         signal.throwIfAborted()
@@ -677,6 +700,16 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       await stopJob(id, 'delete')
       return { deleted: true }
     },
+    async forgetArtifacts() {
+      // 只移除已清空的本机成品入口，任务、抓取断点和微博档案保留。
+      await knex.transaction(async db => {
+        await db(JOBS).whereIn('id', db(ARTIFACTS).select('job_id')).update({
+          export_progress: db.raw("json_set(coalesce(export_progress, '{}'), '$.booksCleared', json('true'))"),
+        })
+        await db(ARTIFACTS).delete()
+        await db(JOBS).whereNotNull('output_folder').update({ output_folder: null })
+      })
+    },
     async listArtifacts(jobId: string) {
       const job = await getJob(jobId)
       if (!['complete', 'needs_rescan'].includes(job.status)) {
@@ -684,13 +717,13 @@ export async function createJobs({ knex, auth, createFetcher, avatarUrl, renderH
       }
       const rows = await readArtifacts(job)
       if (!rows.length) throw new JobError('ARTIFACT_NOT_FOUND', '本次任务没有可下载的文件', 404)
-      return rows
+      return rows.map(file => ({ ...file, outputFolder: job.output_folder }))
     },
     async getArtifact(jobId: string, id: string) {
-      const job = await knex(JOBS).where({ id: jobId }).first('id', 'status')
+      const job = await knex(JOBS).where({ id: jobId }).first('id', 'status', 'output_folder')
       const artifact = job && (await readArtifacts(job)).find(file => file.id === id)
       if (!artifact) throw new JobError('ARTIFACT_NOT_FOUND', '生成文件不存在', 404)
-      return { id, filename: artifact.filename, archivePath: artifact.archivePath }
+      return { id, filename: artifact.filename, archivePath: artifact.archivePath, outputFolder: job.output_folder }
     },
     async shutdown() {
       shutdown = true

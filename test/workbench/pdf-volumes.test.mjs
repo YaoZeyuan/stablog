@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, readFile, rm, stat, truncate } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib'
 import { PdfVolumes, pdfPolicy } from '../../dist/workbench/pdf-volumes.js'
@@ -8,13 +8,15 @@ import { PdfVolumes, pdfPolicy } from '../../dist/workbench/pdf-volumes.js'
 const account = { authorUid: '123', authorName: '山水手记', groupFingerprint: 'a'.repeat(64) }
 
 async function setup(t, options = {}) {
-  const dir = await mkdtemp(join(process.cwd(), 'pdf-volumes-'))
+  const dir = await realpath(await mkdtemp(join(process.cwd(), 'pdf-volumes-')))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const published = []
-  const make = (policy = options) => new PdfVolumes(dir, dir, account, { ...pdfPolicy({}), ...policy },
+  const make = (policy = options, source = account) => new PdfVolumes(dir, dir, source, { ...pdfPolicy({}), ...policy },
     async (artifact, reused, oversized) => published.push({ ...artifact, reused, oversized }))
-  return { make, published }
+  return { make, published, dir }
 }
+
+const indexPath = file => join(dirname(file.archivePath), 'pdf-images', basename(file.archivePath, '.pdf') + '.json')
 
 async function batch(records) {
   const pdf = await PDFDocument.create()
@@ -67,7 +69,12 @@ test('PDF 书签按年、月、日跳到本卷当日首条，跨批次同日不�
   const document = await PDFDocument.load(await readFile(files[0].archivePath))
   assert.equal(document.getTitle(), '山水手记(123)-微博整理-第001卷-4条-(2024-02-29~2025-01-03)')
   assert.equal(files[0].filename, '山水手记(123)-微博整理-第001卷(共001卷)-4条-(2024-02-29~2025-01-03)_推荐使用多看阅读打开.pdf')
-  assert.deepEqual(await bookmarks(published[0]), { count: 6, output: {
+  assert.equal(basename(files[0].archivePath), files[0].filename)
+  assert.equal(basename(published[0].archivePath), published[0].filename)
+  await assert.rejects(stat(published[0].archivePath), { code: 'ENOENT' })
+  await assert.rejects(stat(indexPath(published[0])), { code: 'ENOENT' })
+  assert.equal(JSON.parse(await readFile(indexPath(files[0]), 'utf8')).pdf, files[0].filename)
+  assert.deepEqual(await bookmarks(files[0]), { count: 6, output: {
     '2024年': 0, '2024年02月': 0, '2024年02月29日': 0, '2024年03月': 3, '2024年03月01日': 3,
     '2025年': 5, '2025年01月': 5, '2025年01月03日': 5,
   } })
@@ -135,8 +142,7 @@ test('同卷跨批次复用相同头像，保留不同色彩配置、蒙版和�
   })
   assert.equal(avatars[0], avatars[1])
   assert.notEqual(avatars[1], avatars[2])
-  const index = async file => JSON.parse(await readFile(join(dirname(file.archivePath), 'pdf-images',
-    basename(file.archivePath, '.pdf') + '.json'), 'utf8')).images.filter(row => row.files.includes('imgPool/compaction/avatar.jpg'))
+  const index = async file => JSON.parse(await readFile(indexPath(file), 'utf8')).images.filter(row => row.files.includes('imgPool/compaction/avatar.jpg'))
   const records = await index(first)
   assert.deepEqual(records.map(entry => entry.sourceObject), sourceObjects.slice(0, 3))
   assert.equal(new Set(records.map(entry => entry.batch)).size, 3)
@@ -158,8 +164,8 @@ test('年界、条数、按文件长度恢复都以微博为单位，损坏的�
   const files = await volumes.flush()
   assert.equal(published.length, 3)
   assert.ok(files.every((file, index) => file.filename.includes(`山水手记(123)-微博整理-第00${index + 1}卷(共003卷)`)))
-  assert.deepEqual((await Promise.all(published.map(bookmarks))).map(item => item.count), [2, 2, 1])
-  await truncate(published[1].archivePath, 10)
+  assert.deepEqual((await Promise.all(files.map(bookmarks))).map(item => item.count), [2, 2, 1])
+  await truncate(files[1].archivePath, 10)
   published.length = 0
   const resumed = make()
   await resumed.restore()
@@ -172,6 +178,81 @@ test('年界、条数、按文件长度恢复都以微博为单位，损坏的�
   assert.equal(changed.skipIn(4), 0)
 })
 
+test('补总卷数途中中断，已改名和未改名的 PDF 都能按原顺序恢复', async t => {
+  const { dir, make, published } = await setup(t, { maxPosts: 1 })
+  const volumes = make()
+  await volumes.append(await batch([['2025-01-01'], ['2025-01-02']]))
+  for (const file of published) assert.equal(basename(file.archivePath), file.filename)
+  const files = await volumes.flush()
+  const manifest = join(dir, (await readdir(dir)).find(name => name.endsWith('.jsonl')))
+  // 模拟改名计划已落盘，第二卷仍然处于临时名。
+  const parts = (await readFile(manifest, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  await writeFile(manifest, parts.map(part => JSON.stringify({ ...part, next: part.name, name: { copy: 1 } }) + '\n').join(''))
+  await rename(files[1].archivePath, published[1].archivePath)
+  await rename(indexPath(files[1]), indexPath(published[1]))
+  const index = JSON.parse(await readFile(indexPath(published[1]), 'utf8'))
+  await writeFile(indexPath(published[1]), JSON.stringify({ ...index, pdf: published[1].filename }))
+  published.length = 0
+  const resumed = make()
+  await resumed.restore()
+  assert.equal(resumed.skipIn(3), 2)
+  assert.equal(published.length, 2)
+  assert.ok(published.every(file => file.reused))
+  assert.deepEqual(await resumed.flush(), files)
+  assert.deepEqual((await readdir(dir)).filter(name => name.endsWith('.pdf')).sort(), files.map(file => file.filename))
+  for (const file of files) assert.equal(JSON.parse(await readFile(indexPath(file), 'utf8')).pdf, file.filename)
+})
+
+test('兼容旧版哈希文件，恢复后 PDF 和图片索引一起使用可读卷名', async t => {
+  const { dir, make, published } = await setup(t, { maxPosts: 1 })
+  await make().append(await batch([['2025-10-01']]))
+  const manifest = (await readdir(dir)).find(name => name.endsWith('.jsonl'))
+  const { name, ...part } = JSON.parse(await readFile(join(dir, manifest), 'utf8'))
+  await writeFile(join(dir, manifest), JSON.stringify(part) + '\n')
+  const legacy = basename(manifest, '.jsonl') + '-1'
+  await rename(published[0].archivePath, join(dir, legacy + '.pdf'))
+  await rename(indexPath(published[0]), join(dir, 'pdf-images', legacy + '.json'))
+  await writeFile(join(dir, 'pdf-images', legacy + '.json'), JSON.stringify({ pdf: legacy + '.pdf', images: [] }))
+  published.length = 0
+  const resumed = make()
+  await resumed.restore()
+  assert.equal(resumed.skipIn(1), 1)
+  assert.equal(published[0].reused, true)
+  assert.equal(basename(published[0].archivePath), published[0].filename)
+  const [file] = await resumed.flush()
+  assert.match(file.filename, /第001卷\(共001卷\)/)
+  assert.equal(JSON.parse(await readFile(indexPath(file), 'utf8')).pdf, file.filename)
+  assert.equal((await bookmarks(file)).count, 1)
+})
+
+test('同名卷保留原文件，按快照分别恢复，超长昵称也给索引和重名序号留足空间', async t => {
+  const { make, dir } = await setup(t)
+  const source = { ...account, authorName: '../长昵称'.repeat(100) }
+  const changed = { ...source, groupFingerprint: 'b'.repeat(64) }
+  const print = async current => {
+    const volumes = make({}, current)
+    await volumes.restore()
+    assert.equal(volumes.skipIn(1), 0)
+    await volumes.append(await batch([['2025-01-01']]))
+    const [file] = await volumes.flush()
+    assert.equal(dirname(file.archivePath), dir)
+    assert.equal(basename(file.archivePath), file.filename)
+    assert.ok(Buffer.byteLength(basename(indexPath(file))) <= 255)
+    return file
+  }
+  const first = await print(source)
+  const original = await readFile(first.archivePath)
+  const second = await print(changed)
+  assert.match(second.filename, / \(2\)\.pdf$/)
+  assert.deepEqual(await readFile(first.archivePath), original)
+  for (const [current, expected] of [[source, first], [changed, second]]) {
+    const resumed = make({}, current)
+    await resumed.restore()
+    assert.equal(resumed.skipIn(1), 1)
+    assert.deepEqual(await resumed.flush(), [expected])
+  }
+})
+
 test('成品计入书签、页码和结构开销，单日过大允许拆分，单条超限保留完整内容并提示', async t => {
   const { make, published } = await setup(t, { maxBytes: 26000 })
   const volumes = make()
@@ -179,14 +260,14 @@ test('成品计入书签、页码和结构开销，单日过大允许拆分，�
   assert.ok(published.length > 0, '达到体积上限后立即发布，不能等到 flush')
   assert.ok((await stat(published[0].archivePath)).size > 0)
   await volumes.append(await batch([['2025-10-02', 2, 22000]]))
-  await volumes.flush()
+  const files = await volumes.flush()
   let count = 0
-  for (const file of published) {
+  for (const [i, file] of files.entries()) {
     const pages = (await bookmarks(file)).count
     count += pages
     const size = (await stat(file.archivePath)).size
-    assert.equal(file.oversized, size > 26000)
-    if (file.oversized) {
+    assert.equal(published[i].oversized, size > 26000)
+    if (published[i].oversized) {
       assert.equal(pages, 2)
       assert.match(file.filename, /-1条-\(2025-10-02~2025-10-02\)/)
     }

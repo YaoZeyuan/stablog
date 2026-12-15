@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import test from 'node:test'
 import Database from 'better-sqlite3'
@@ -26,7 +26,7 @@ function deferredCards(page) {
 
 const localImage = /^\/archive-images\/[a-f0-9]{64}$/
 
-test('不同账号的原图和表情标签均使用内置图片，预览和两份 ZIP 只下载普通配图', async t => {
+test('不同账号的原图和表情标签均使用内置图片，预览和两个 HTML 阅读目录只下载普通配图', async t => {
   const tmp = resolve('tmp')
   await mkdir(tmp, { recursive: true })
   const dataDir = await mkdtemp(join(tmp, 'stablog-preview-'))
@@ -152,11 +152,12 @@ test('不同账号的原图和表情标签均使用内置图片，预览和两�
   })
   assert.equal(artifacts.length, 2)
   for (const artifact of artifacts) {
-    const zip = await readFile(artifact.archivePath)
-    assert.equal(zip.readUInt32LE(0), 0x04034b50)
-    assert.ok(zip.includes(Buffer.from('image/emotion-' + basename(png))))
-    assert.ok(!zip.includes(Buffer.from('image/emotion-' + basename(gif))))
-    assert.equal(zip.includes(Buffer.from('image/emotion-' + basename(gif, '.gif') + '.jpg')), artifact.id === '43-1')
+    assert.equal(basename(artifact.archivePath), artifact.filename)
+    assert.ok((await readFile(join(artifact.archivePath, 'index.html'))).length)
+    const images = await readdir(join(artifact.archivePath, 'image'))
+    assert.ok(images.includes('emotion-' + basename(png)))
+    assert.ok(!images.includes('emotion-' + basename(gif)))
+    assert.equal(images.includes('emotion-' + basename(gif, '.gif') + '.jpg'), artifact.id === '43-1')
   }
   assert.deepEqual(imageRequests, [image])
 })

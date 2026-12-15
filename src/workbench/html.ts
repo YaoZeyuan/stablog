@@ -1,10 +1,8 @@
-import { createWriteStream, realpathSync } from 'node:fs'
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { pipeline } from 'node:stream/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import archiver from 'archiver'
+import { bookDirectory, entry, isBookName, isJobFolder } from './book-path.js'
 import type { ImageCounts } from '../command/generate/base.js'
 import type { GenerateCustomer, HtmlVolume } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
@@ -32,12 +30,14 @@ export interface HtmlProgress extends ImageCounts {
   markdownTotal?: number
   markdownProcessed?: number
   markdownVolumes?: number
+  booksCleared?: boolean
 }
 
 export interface RenderHtmlOptions {
   onProgress?: (progress: HtmlProgress) => void
   config: BackupTaskConfig
   jobId: string
+  resolveOutputFolder?: (root: string) => Promise<string>
   signal?: AbortSignal
   onVolumePublished?: (artifact: HtmlArtifact) => void | Promise<void>
   onPdfNamesReady?: (files: HtmlArtifact[]) => Promise<void>
@@ -46,30 +46,37 @@ export interface RenderHtmlOptions {
 
 const require = createRequire(import.meta.url)
 const defaultRuntimeDirectory = fileURLToPath(new URL('../', import.meta.url))
+const { default: StringUtil } = require('../library/util/string.js') as typeof import('../library/util/string.js')
 
-async function archiveReady(archivePath: string) {
-  const info = await stat(archivePath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null
-    throw error
-  })
-  return Boolean(info?.isFile() && info.size > 0)
-}
-
-async function createZip(directory: string, archivePath: string, signal?: AbortSignal) {
-  const archive = archiver('zip', { zlib: { level: 6 } })
-  const write = pipeline(archive, createWriteStream(archivePath, { flags: 'wx' }), { signal })
-  try {
-    archive.directory(directory, false)
-    await Promise.all([archive.finalize(), write])
-  } catch (error) {
-    archive.abort()
-    await write.catch(() => {})
-    throw error
+// 指纹只放进断点记录，用户可以直接复制整卷目录阅读。
+async function htmlBook(directory: string, id: string, { title, authorUid, fingerprint }: HtmlVolume) {
+  if (!isBookName(title)) throw new Error('无效的 HTML 卷名')
+  const manifest = join(await bookDirectory(directory, '.html'), id + '.json')
+  const record = await entry(manifest)
+  let saved: { fingerprint: string; number: number } | undefined
+  if (record?.isFile()) {
+    const raw = await readFile(manifest, 'utf8')
+    try { saved = JSON.parse(raw) } catch { /* 断点损坏时重新生成，保留已有成品。 */ }
+  }
+  const same = saved?.fingerprint === fingerprint && Number.isSafeInteger(saved.number) && saved.number > 0 && saved.number < 1_000_000
+  const split = title.lastIndexOf(`(${authorUid})-微博整理-`)
+  // 若原文件夹里另有文件，或同一任务恢复时数据发生了变化，保留之前的版本。
+  for (let number = same ? saved.number : 1; ; number++) {
+    const name = number === 1 ? title : split < 0 ? `${title} (${number})`
+      : StringUtil.authorFilename(title.slice(0, split), title.slice(split) + ` (${number})`, 4)
+    const archivePath = join(directory, name)
+    const dir = await entry(archivePath)
+    if (dir) {
+      if (!same || saved.number !== number || !dir.isDirectory()) continue
+      const index = await entry(join(archivePath, 'index.html'))
+      if (!index?.isFile() || !index.size) continue
+    }
+    return { archivePath, filename: name, manifest, number, ready: !!dir }
   }
 }
 
 export async function renderHtml({
-  config, jobId, signal, onProgress, onVolumePublished, onPdfNamesReady, runtimeDirectory = defaultRuntimeDirectory,
+  config, jobId, resolveOutputFolder, signal, onProgress, onVolumePublished, onPdfNamesReady, runtimeDirectory = defaultRuntimeDirectory,
 }: RenderHtmlOptions): Promise<HtmlArtifact[]> {
   if (typeof jobId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(jobId)) {
     throw new Error('无效的归档任务编号')
@@ -82,13 +89,11 @@ export async function renderHtml({
     htmlOutputPath: string
   }
   await mkdir(paths.htmlOutputPath, { recursive: true })
-  const outputDirectory = realpathSync(paths.htmlOutputPath)
-  const plannedJobDirectory = join(outputDirectory, jobId)
-  await mkdir(plannedJobDirectory, { recursive: true })
-  const jobDirectory = realpathSync(plannedJobDirectory)
-  if (dirname(jobDirectory) !== outputDirectory) {
-    throw new Error('归档目录超出输出范围')
-  }
+  const outputDirectory = await realpath(paths.htmlOutputPath)
+  if (!(await lstat(paths.htmlOutputPath)).isDirectory()) throw new Error('电子书输出目录无效')
+  const outputFolder = resolveOutputFolder ? await resolveOutputFolder(outputDirectory) : jobId
+  if (!isJobFolder(outputFolder, jobId)) throw new Error('无效的归档任务目录')
+  const jobDirectory = await bookDirectory(outputDirectory, outputFolder)
   const archiveList: HtmlArtifact[] = []
 
   const progress: HtmlProgress = {
@@ -103,7 +108,7 @@ export async function renderHtml({
   }
 
   const stagingRoot = join(jobDirectory, '.pending')
-  const ready = new Set<string>()
+  const books = new Map<string, Awaited<ReturnType<typeof htmlBook>>>()
   const pdfAccounts = new Map<string, import('./pdf-volumes.js').PdfVolumes>()
   const skippedPosts = new Map<string, number>()
   let printer: import('./pdf.js').PdfExporter | undefined
@@ -117,8 +122,7 @@ export async function renderHtml({
     }
     const id = `${authorUid}-${number}`
     const stagingDirectory = join(stagingRoot, id)
-    const archivePath = join(jobDirectory, `${id}-${fingerprint}.zip`)
-    return { id, archivePath, stagingDirectory, htmlDirectory: join(stagingDirectory, 'html-book') }
+    return { id, stagingDirectory, htmlDirectory: join(stagingDirectory, 'html-book') }
   }
 
   signal?.throwIfAborted()
@@ -147,11 +151,10 @@ export async function renderHtml({
       },
       async prepareVolume(volume) {
         signal?.throwIfAborted()
-        const { id, archivePath, htmlDirectory } = volumePaths(volume)
-        if (config.exportHtml && await archiveReady(archivePath)) {
-          ready.add(archivePath)
-          progress.reusedVolumes++
-        }
+        const { id, htmlDirectory } = volumePaths(volume)
+        const book = config.exportHtml && await htmlBook(jobDirectory, id, volume)
+        if (book) books.set(id, book)
+        if (book && book.ready) progress.reusedVolumes++
         if (config.exportPdf) {
           let account = pdfAccounts.get(volume.authorUid)
           if (!account) {
@@ -172,36 +175,40 @@ export async function renderHtml({
         }
         if (config.exportHtml) progress.volumes++
         update({})
-        if ((config.exportHtml && !ready.has(archivePath)) || (config.exportPdf && skippedPosts.get(id) < volume.postCount)) return htmlDirectory
+        if ((book && !book.ready) || (config.exportPdf && skippedPosts.get(id) < volume.postCount)) return htmlDirectory
       },
       async writeVolume(volume, render) {
         signal?.throwIfAborted()
-        const { id, archivePath, stagingDirectory, htmlDirectory } = volumePaths(volume)
+        const { id, stagingDirectory, htmlDirectory } = volumePaths(volume)
+        const book = books.get(id)
         const account = pdfAccounts.get(volume.authorUid)
         const skipped = skippedPosts.get(id) ?? 0
         const print = account && skipped < volume.postCount
-        const pack = config.exportHtml && !ready.has(archivePath)
-        if (pack || print) {
+        const produce = book && !book.ready
+        let printDirectory = htmlDirectory
+        if (produce || print) {
           update({ stage: 'images' })
           await render(htmlDirectory)
         }
-        if (pack) {
-          const pendingArchive = join(stagingDirectory, 'archive.zip')
+        if (produce) {
           update({ stage: 'packing' })
-          await createZip(htmlDirectory, pendingArchive, signal)
+          const pending = join(stagingDirectory, 'volume.json')
+          await writeFile(pending, JSON.stringify({ fingerprint: volume.fingerprint, number: book.number }))
           signal?.throwIfAborted()
-          await rename(pendingArchive, archivePath)
+          await rename(htmlDirectory, book.archivePath)
+          printDirectory = book.archivePath
+          await rename(pending, book.manifest)
         }
-        if (config.exportHtml) {
-          // 两种格式都选时先发布 ZIP，即使系统浏览器无法启动，HTML 仍可保存。
-          await publish({ id, accountUid: volume.authorUid, filename: `${volume.title}.zip`, archivePath })
+        if (book) {
+          // 先发布阅读目录，即使 PDF 排版失败，HTML 仍可打开。
+          await publish({ id, accountUid: volume.authorUid, filename: book.filename, archivePath: book.archivePath })
           update({ completedVolumes: progress.completedVolumes + 1 })
         }
         if (print) {
           signal?.throwIfAborted()
           update({ stage: 'pdf', pdfPart: account.currentPart })
           printer ??= new (await import('./pdf.js')).PdfExporter(signal)
-          for await (const batch of printer.batches(htmlDirectory, volume, skipped, config.postAtOrderBy)) {
+          for await (const batch of printer.batches(printDirectory, volume, skipped, config.postAtOrderBy)) {
             progress.pdfProcessed += batch.posts.length
             await account.append(batch, generator.imageCacheFiles)
             const pdfPart = account.currentPart

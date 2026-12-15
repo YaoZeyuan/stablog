@@ -11,7 +11,7 @@ import { createArchivePreview } from './archive-preview.js'
 import { createArchivePages } from './archive-pages.js'
 import { locateArchivePage, searchArchive } from './archive-search.js'
 import { countArchiveExport, exportArchive, importArchive } from './archive-transfer.js'
-import { sendArtifact, sendAllArtifacts } from './artifact-download.js'
+import { openArtifact, openTaskFolder, sendArtifact, sendAllArtifacts } from './artifact-download.js'
 import { createCache } from './cache.js'
 import { createDiagnostics } from './diagnostics.js'
 import { openDiagnosticFile, responseFilename } from './diagnostic-file.js'
@@ -194,17 +194,18 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         }
         if (method === 'POST' && path === '/api/cache/open') {
           if (url.search || request.headers['transfer-encoding'] || Number(request.headers['content-length'])) {
-            throw new HttpError(400, '打开缓存目录不接受参数')
+            throw new HttpError(400, '打开数据目录不接受参数')
           }
           await cache.open()
           return json(response, { opened: true })
         }
         if (method === 'POST' && path === '/api/cache/clear') {
           const body = await readJson(request, 256)
-          if (url.search || body?.confirmed !== true || Object.keys(body).length !== 1) {
+          if (url.search || body?.confirmed !== true || Object.keys(body).some(key => !['confirmed', 'includeBooks'].includes(key))
+            || ('includeBooks' in body && typeof body.includeBooks !== 'boolean')) {
             throw new HttpError(400, '请确认清空缓存和日志')
           }
-          const usage = await cache.clear(jobs.hasActiveJobs)
+          const usage = await cache.clear(jobs.hasActiveJobs, body.includeBooks === true, jobs.forgetArtifacts)
           diagnostics.clearEvidence()
           return json(response, usage)
         }
@@ -258,16 +259,29 @@ export async function startWorkbench(dataDir: string, session: string, authFacto
         if (method === 'POST' && job) {
           return json(response, await (job[2] === 'resume' ? cache.use(() => jobs.resume(job[1])) : jobs.pause(job[1])))
         }
-        const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})$/.exec(path)
-        if (method === 'GET' && artifact) {
+        const artifact = /^\/api\/artifacts\/([a-zA-Z0-9_-]{1,100})\/([a-zA-Z0-9_-]{1,100})(\/open|\/folder)?$/.exec(path)
+        if (method === 'POST' && artifact && artifact[3] === (artifact[2] === 'all' ? '/folder' : '/open')) {
+          if (url.search || request.headers['transfer-encoding'] || Number(request.headers['content-length'])) {
+            throw new HttpError(400, '打开电子书不接受参数')
+          }
+          await cache.use(async () => {
+            if (artifact[2] === 'all') {
+              const files = await jobs.listArtifacts(artifact[1])
+              return openTaskFolder(config.htmlOutputPath, artifact[1], files[0])
+            }
+            const file = await jobs.getArtifact(artifact[1], artifact[2])
+            await openArtifact(config.htmlOutputPath, artifact[1], file)
+          })
+          return json(response, { opened: true })
+        }
+        if (method === 'GET' && artifact && !artifact[3]) return await cache.use(async () => {
           if (artifact[2] === 'all') {
             const files = await jobs.listArtifacts(artifact[1])
             return await sendAllArtifacts(response, config.htmlOutputPath, artifact[1], files)
           }
           const result = await jobs.getArtifact(artifact[1], artifact[2])
-          if (!result) throw new HttpError(404, '导出文件不存在')
           return await sendArtifact(response, config.htmlOutputPath, artifact[1], result)
-        }
+        })
 
         if (method === 'GET' && path === '/api/archives') return json(response, { users: await accounts.asyncGetUserList() })
         if (method === 'POST' && path === '/api/archives/import') {

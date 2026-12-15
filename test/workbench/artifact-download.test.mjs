@@ -1,10 +1,51 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Writable } from 'node:stream'
 import test from 'node:test'
-import { needsZip64, sendAllArtifacts } from '../../dist/workbench/artifact-download.js'
+import { needsZip64, openArtifact, openTaskFolder, sendAllArtifacts, sendArtifact } from '../../dist/workbench/artifact-download.js'
+
+test('打开已登记的本机分卷，HTML 打开包含 index.html 的目录，拒绝跨任务文件、目录联接和可执行文件', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'stablog-open-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const calls = []
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    assert.equal(options.shell, false)
+    calls.push(args)
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    queueMicrotask(() => { child.emit('spawn'); child.emit('close', 0) })
+    return child
+  })
+  const job = 'job-123'
+  const outputFolder = '阿梨(42)-生成于-2026-12-15'
+  const folder = join(root, outputFolder)
+  const book = (id, filename) => ({ id, filename, outputFolder, archivePath: join(folder, filename) })
+  await mkdir(folder)
+  for (const file of [book('42-1-md', '正文.md'), book('42-1-pdf', '微博第一卷.pdf')]) {
+    await writeFile(file.archivePath, 'book')
+    await openArtifact(root, job, file)
+    assert.deepEqual(calls.at(-1), [file.archivePath])
+    await assert.rejects(openArtifact(root, 'other', { ...file, outputFolder: outputFolder + '-v1' }), { status: 404 })
+  }
+  const html = book('42-1', '离线 HTML')
+  const reader = join(folder, '离线 HTML')
+  await mkdir(reader)
+  await writeFile(join(reader, 'index.html'), 'catalog')
+  await openArtifact(root, job, html)
+  assert.deepEqual(calls.at(-1), [reader])
+  await openTaskFolder(root, job, html)
+  assert.deepEqual(calls.at(-1), [folder])
+  await assert.rejects(sendArtifact({}, root, job, html), { status: 409 })
+  await assert.rejects(sendAllArtifacts({}, root, job, [{ ...html, accountUid: '42' }]), { status: 409 })
+  const other = book('42-2', '被替换')
+  await symlink(reader, join(folder, '被替换'), 'junction')
+  await assert.rejects(openArtifact(root, job, other), { status: 404 })
+  await assert.rejects(openArtifact(root, job, book('42-1-md', '应用程序.exe')), { status: 404 })
+  assert.equal(calls.length, 4)
+})
 
 test('整包按条目数、总大小及文件名开销启用 ZIP64', () => {
   const entry = { name: '42/第一卷.zip', size: 1024 }

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { mkdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -43,7 +42,6 @@ export async function writeMarkdown({ uid, author, posts, byYear, directory, sta
     const id = `${uid}-${index + 1}-md`
     const filename = StringUtil.volumeTitle(author, uid, index + 1, starts.length, end - start, first, last, 'md') + '.md'
     const pending = join(staging, id + '.md')
-    const hash = createHash('sha256')
     async function* content() {
       let chunk = `# ${author.replace(/[\r\n]+/g, ' ')}（${uid}）\n\n${first} 至 ${last} · 共 ${end - start} 条微博\n`
       for (let i = start; i < end; i++) {
@@ -53,7 +51,6 @@ export async function writeMarkdown({ uid, author, posts, byYear, directory, sta
         const body = renderMarkdownPost(post)
         chunk += `\n## ${weiboDay(time)} ${weiboTime(time)}\n\n${body || '（无文字内容）'}\n`
         if (chunk.length >= 64 * 1024 || i + 1 === end) {
-          hash.update(chunk)
           yield chunk
           chunk = ''
           progress(i + 1)
@@ -62,7 +59,7 @@ export async function writeMarkdown({ uid, author, posts, byYear, directory, sta
     }
     await pipeline(content(), createWriteStream(pending, { flags: 'wx' }), { signal })
     signal?.throwIfAborted()
-    const archivePath = join(directory, `${id}-${hash.digest('hex')}.md`)
+    const archivePath = join(directory, filename)
     await rename(pending, archivePath)
     await publish({ accountUid: uid, id, filename, archivePath })
   }

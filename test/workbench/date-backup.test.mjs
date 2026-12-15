@@ -2,10 +2,9 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { inflateRawSync } from 'node:zlib'
 import Database from 'better-sqlite3'
 import { startWorkbench } from '../../dist/workbench/server.js'
 
@@ -13,18 +12,7 @@ function fixture(name) {
   return JSON.parse(readFileSync(new URL(`../fixtures/weibo/${name}.redacted.json`, import.meta.url), 'utf8'))
 }
 
-function readZipPage(zip, name) {
-  const entry = zip.lastIndexOf(name) - 46
-  assert.ok(entry >= 0, `Missing ZIP page ${name}`)
-  assert.equal(zip.readUInt32LE(entry), 0x02014b50)
-  const method = zip.readUInt16LE(entry + 10)
-  const header = zip.readUInt32LE(entry + 42)
-  const start = header + 30 + zip.readUInt16LE(header + 26) + zip.readUInt16LE(header + 28)
-  const data = zip.subarray(start, start + zip.readUInt32LE(entry + 20))
-  return (method === 8 ? inflateRawSync(data) : data).toString('utf8')
-}
-
-test('daily workbench backups reconcile changed IDs, preview saved posts and serve a ZIP', async t => {
+test('daily workbench backups reconcile changed IDs, preview saved posts and retain offline HTML books', async t => {
   const temp = resolve('tmp')
   await mkdir(temp, { recursive: true })
   const dataDir = await mkdtemp(join(temp, 'stablog-date-backup-'))
@@ -196,12 +184,17 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   const retryUrl = `${rangePath(first.id)}/${range.id}/retry`
   assert.equal((await api(retryUrl)).status, 404)
   assert.equal((await api(retryUrl.replace(uid, '42'), { method: 'POST' })).status, 404)
-  const firstZip = async () => {
-    const response = await api(`/api/artifacts/${first.id}/${first.artifacts[0].id}`)
-    assert.equal(response.status, 200)
-    return response.arrayBuffer()
+  function bookFolder(job) {
+    const [artifact] = job.artifacts
+    const folder = database.prepare('SELECT archive_path FROM backup_artifact WHERE job_id = ? AND id = ?')
+      .pluck().get(job.id, artifact.id)
+    assert.ok(isAbsolute(folder))
+    assert.equal(basename(folder), artifact.filename)
+    return folder
   }
-  const beforeRetry = await firstZip()
+  const firstFolder = bookFolder(first)
+  const firstBook = () => ['index.html', `html/${date}.html`].map(name => readFileSync(join(firstFolder, name)))
+  const beforeRetry = firstBook()
 
   // Same total, different visible ID. A third run must also be idempotent.
   const id = '9012345678901234567'
@@ -212,7 +205,8 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
   assert.notEqual(retry.id, first.id)
   assert.equal(retry.targets[0].addedPosts, 1)
   assert.deepEqual(await tree(first.id), [{ ...range, retryJobId: retry.id }])
-  assert.deepEqual(await firstZip(), beforeRetry)
+  assert.notEqual(bookFolder(retry), firstFolder)
+  assert.deepEqual(firstBook(), beforeRetry)
   const last = await backupDay()
   assert.equal(last.targets[0].addedPosts, 0)
   const daily = (id, month) => api(`/api/jobs/${id}/daily/${uid}?month=${month}`)
@@ -237,20 +231,20 @@ test('daily workbench backups reconcile changed IDs, preview saved posts and ser
 
   assert.equal(last.artifacts.length, 1)
   const [archive] = last.artifacts
-  assert.ok(archive.filename.endsWith(`(${date}~${date}).zip`))
+  assert.ok(archive.filename.endsWith(`(${date}~${date})`))
   const download = await api(`/api/artifacts/${last.id}/${archive.id}`)
-  assert.equal(download.status, 200)
-  assert.equal(download.headers.get('content-type'), 'application/zip')
-  const zip = Buffer.from(await download.arrayBuffer())
-  assert.equal(zip.readUInt32LE(0), 0x04034b50)
-  const exported = readZipPage(zip, `html/${date}.html`)
+  assert.equal(download.status, 409)
+  assert.equal(download.headers.get('content-disposition'), null)
+  assert.equal((await api(`/api/artifacts/${last.id}/all`)).status, 409)
+  const folder = bookFolder(last)
+  const exported = readFileSync(join(folder, 'html', date + '.html'), 'utf8')
   for (const page of [html, exported]) {
     assert.match(page, /转发者的完整评论/)
     assert.match(page, /被转发微博的完整正文/)
     assert.doesNotMatch(page, /全文待补全|转发摘要|原文摘要|<span\b[^>]*class="expand"/)
   }
-  assert.ok(zip.includes(Buffer.from('index.html')))
-  assert.ok(!zip.includes(Buffer.from('html/index.html')))
+  assert.ok(readFileSync(join(folder, 'index.html'), 'utf8').includes(`href="./html/${date}.html"`))
+  assert.throws(() => readFileSync(join(folder, 'html', 'index.html')), { code: 'ENOENT' })
 
   // Interrupt a second page before developer mode is enabled. Troubleshooting
   // must still work without reissuing the failing request.

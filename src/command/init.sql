@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS backup_job (
   -- A multi-account job has one backup_target row per account.
   account_uid TEXT,
   export_progress TEXT,
+  output_folder TEXT,
   error TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL

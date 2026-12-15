@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -30,7 +30,7 @@ test('DSH gives a slow service 60 seconds to report ready', async t => {
   assert.equal(service.status().state, 'failed')
 })
 
-test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Markdown after restart', async t => {
+test('Node 26 starts the bundled workbench, restores local HTML books and serves Markdown and PDF after restart', async t => {
   const temp = resolve('tmp')
   await mkdir(temp, { recursive: true })
   const dataDir = await mkdtemp(join(temp, 'stablog-service-'))
@@ -137,14 +137,29 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   assert.deepEqual(focused.jobPage, { page: 1, total: 1, matched: 0, ids: [] })
   assert.deepEqual(focused.jobs.map(task => task.id), [id])
   const [artifact, markdown] = job.artifacts
-  assert.match(artifact.filename, /-微博整理-HTML-第001卷.*\.zip$/)
-  const download = await fetchApi(`/api/artifacts/${job.id}/${artifact.id}`)
-  assert.equal(download.status, 200)
-  assert.equal(download.headers.get('content-type'), 'application/zip')
-  assert.ok(decodeURIComponent(download.headers.get('content-disposition')).endsWith(artifact.filename))
-  const content = Buffer.from(await download.arrayBuffer())
-  assert.equal(content.readUInt32LE(0), 0x04034b50)
-  assert.ok(content.includes(Buffer.from('index.html')))
+  const date = new Date(job.createdAt + 8 * 3600_000).toISOString().slice(0, 10)
+  const output = join(dataDir, '稳部落输出的电子书')
+  const folder = join(output, `合成账号(42) 等 2 个账号-生成于-${date}`)
+  assert.match(artifact.filename, /-微博整理-HTML-第001卷.*\(2025-01-01~2025-01-01\)$/)
+  const book = join(folder, artifact.filename)
+  const catalog = await readFile(join(book, 'index.html'), 'utf8')
+  assert.match(catalog, /合成账号/)
+  const page = await readFile(join(book, 'html', '2025-01-01.html'), 'utf8')
+  assert.match(page, /合成微博/)
+  const bookPath = `/api/artifacts/${job.id}/${artifact.id}`
+  assert.equal((await fetch(new URL(bookPath, address))).status, 403)
+  const download = await fetchApi(bookPath)
+  assert.equal(download.status, 409)
+  assert.equal(download.headers.get('content-disposition'), null)
+  assert.match((await download.json()).error, /HTML.*目录/)
+  assert.equal((await fetchApi(`/api/artifacts/${job.id}/all`)).status, 409)
+  assert.ok(!(await readdir(folder)).some(name => name.endsWith('.zip')))
+  const openUrl = bookPath + '/open'
+  assert.equal((await fetch(new URL(openUrl, address), { method: 'POST' })).status, 403)
+  assert.equal((await fetchApi(openUrl)).status, 404)
+  assert.equal((await fetchApi(openUrl + '?path=other', { method: 'POST' })).status, 400)
+  assert.equal((await fetchApi(openUrl, { method: 'POST', body: '{"path":"other"}' })).status, 400)
+  assert.equal((await fetchApi(`/api/artifacts/${job.id}/missing/open`, { method: 'POST' })).status, 404)
   assert.equal(markdown.id, '42-1-md')
   assert.match(markdown.filename, /-微博整理-纯文本-第001卷.*\.md$/)
   const mdPath = `/api/artifacts/${job.id}/${markdown.id}`
@@ -155,6 +170,7 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   assert.equal(mdFile.headers.get('x-content-type-options'), 'nosniff')
   assert.ok(decodeURIComponent(mdFile.headers.get('content-disposition')).endsWith(markdown.filename))
   const contentMd = await mdFile.text()
+  assert.equal(await readFile(join(folder, markdown.filename), 'utf8'), contentMd)
   assert.match(contentMd, /^# 合成账号（42）/)
   assert.match(contentMd, /## 2025-01-01 08:00.*\n\n合成微博/)
 
@@ -181,13 +197,26 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   await assert.rejects(fetch(address))
   // 下载接口只读取已登记的本地文件，不需要真实浏览器或微博账号。
   const pdf = { id: artifact.id + '-pdf', filename: '合成账号(42)-微博整理-第001卷(共001卷)-1条-(2025-01-01~2025-01-01)_推荐使用多看阅读打开.pdf' }
-  const pdfPath = join(dataDir, '稳部落输出的电子书', id, 'fixture.pdf')
+  // 同一个任务也可能保留旧版以 UUID 为目录名的已登记文件。
+  await mkdir(join(output, id))
+  const pdfPath = join(output, id, 'fixture.pdf')
   const contentPdf = '%PDF-1.7\n%%EOF'
   await writeFile(pdfPath, contentPdf)
+  // 不含 HTML 目录的任务仍可一次保存全部分卷。
+  const filesId = randomUUID()
+  const filesFolder = join(output, filesId)
+  await mkdir(filesFolder)
+  await writeFile(join(filesFolder, pdf.filename), contentPdf)
+  await writeFile(join(filesFolder, markdown.filename), contentMd)
   const db = new Database(join(dataDir, 'stablog.sqlite'), { fileMustExist: true })
   try {
-    db.prepare('INSERT INTO backup_artifact (account_uid, job_id, id, filename, archive_path) VALUES (?, ?, ?, ?, ?)')
-      .run(user.id, id, pdf.id, '合成账号-微博整理-第001卷-1条-(2025-01-01~2025-01-01).pdf', pdfPath)
+    const insert = db.prepare('INSERT INTO backup_artifact (account_uid, job_id, id, filename, archive_path) VALUES (?, ?, ?, ?, ?)')
+    insert.run(user.id, id, pdf.id, '合成账号-微博整理-第001卷-1条-(2025-01-01~2025-01-01).pdf', pdfPath)
+    const config = { ...job.config, configList: [{ uid: user.id }], exportHtml: false, exportPdf: true }
+    db.prepare(`INSERT INTO backup_job (id, status, phase, config, account_uid, created_at, updated_at)
+      VALUES (?, 'complete', 'html', ?, ?, 1, 1)`).run(filesId, JSON.stringify(config), user.id)
+    db.prepare(`INSERT INTO backup_target (job_id, account_uid, sequence, stage) VALUES (?, ?, 0, 'complete')`).run(filesId, user.id)
+    for (const file of [markdown, pdf]) insert.run(user.id, filesId, file.id, file.filename, join(filesFolder, file.filename))
   } finally { db.close() }
   const legacyPreference = join(dataDir, 'pageviews.txt')
   await writeFile(legacyPreference, 'disabled')
@@ -219,20 +248,27 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   const headers = { 'x-stablog-session': restarted.hash.slice(1) }
   const all = new URL(`/api/artifacts/${id}/all`, restarted)
   assert.equal((await fetch(all)).status, 403)
-  const bundle = await fetch(all, { headers })
+  assert.equal((await fetch(new URL(bookPath, restarted), { headers })).status, 409)
+  const mixed = await fetch(all, { headers })
+  assert.equal(mixed.status, 409)
+  assert.equal(mixed.headers.get('content-disposition'), null)
+  assert.match((await mixed.json()).error, /HTML.*目录/)
+  assert.ok(!(await readdir(folder)).some(name => name.endsWith('.zip')))
+  const filesUrl = new URL(`/api/artifacts/${filesId}/all`, restarted)
+  assert.equal((await fetch(filesUrl)).status, 403)
+  const bundle = await fetch(filesUrl, { headers })
   assert.equal(bundle.status, 200)
   assert.equal(bundle.headers.get('content-type'), 'application/zip')
   assert.match(bundle.headers.get('content-disposition'), /attachment; .*\.zip$/)
   const bytes = Buffer.from(await bundle.arrayBuffer())
   assert.equal(bytes.readUInt32LE(0), 0x04034b50)
   assert.equal(bytes.readUInt32LE(bytes.length - 22), 0x06054b50)
-  assert.equal(bytes.readUInt16LE(bytes.length - 12), 3)
-  assert.ok(bytes.includes(Buffer.from(`${user.id}/${artifact.filename}`)))
+  assert.equal(bytes.readUInt16LE(bytes.length - 12), 2)
   assert.ok(bytes.includes(Buffer.from(`${user.id}/${markdown.filename}`)))
   assert.ok(bytes.includes(Buffer.from(`${user.id}/${pdf.filename}`)))
-  assert.ok(bytes.includes(content))
   assert.ok(bytes.includes(Buffer.from(contentMd)))
   assert.ok(bytes.includes(Buffer.from(contentPdf)))
+  assert.equal((await fetch(new URL(`/api/jobs/${filesId}/delete`, restarted), { ...post, headers })).status, 200)
   const remove = new URL(`/api/jobs/${id}/delete`, restarted)
   assert.equal((await fetch(remove, post)).status, 403)
   assert.deepEqual(await (await fetch(remove, { ...post, headers })).json(), { deleted: true })
@@ -241,8 +277,10 @@ test('Node 26 starts the bundled workbench, writes SQLite and serves HTML and Ma
   assert.equal((await fetch(all, { headers })).status, 404)
   const archive = await fetch(new URL(`/api/archives/${user.id}`, restarted), { headers })
   assert.equal((await archive.json()).total, 1)
-  const zip = await fetch(new URL(`/api/artifacts/${id}/${artifact.id}`, restarted), { headers })
-  assert.deepEqual(Buffer.from(await zip.arrayBuffer()), content)
+  assert.equal(await readFile(join(book, 'index.html'), 'utf8'), catalog)
+  assert.equal(await readFile(join(book, 'html', '2025-01-01.html'), 'utf8'), page)
+  assert.equal(await readFile(join(folder, markdown.filename), 'utf8'), contentMd)
+  assert.equal(await readFile(pdfPath, 'utf8'), contentPdf)
   assert.equal(await (await fetch(new URL(mdPath, restarted), { headers })).text(), contentMd)
   assert.equal(await (await fetch(pdfUrl, { headers })).text(), contentPdf)
 })

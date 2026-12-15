@@ -1,38 +1,27 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join, posix, resolve } from 'node:path'
+import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { inflateRawSync } from 'node:zlib'
 import test from 'node:test'
 import { renderHtml } from '../../dist/workbench/html.js'
 import { hasPdfBrowser, launchPdfBrowser } from '../../dist/workbench/system-browser.js'
 
 const require = createRequire(import.meta.url)
 
-function readZipEntries(zip) {
-  const end = zip.length - 22
-  assert.equal(zip.readUInt32LE(end), 0x06054b50)
-  const count = zip.readUInt16LE(end + 10)
-  let entry = zip.readUInt32LE(end + 16)
+async function readBook({ archivePath, filename }) {
+  assert.ok(isAbsolute(archivePath))
+  assert.equal(basename(archivePath), filename)
+  assert.ok(!filename.endsWith('.zip'))
   const files = new Map()
-  for (let index = 0; index < count; index++) {
-    assert.equal(zip.readUInt32LE(entry), 0x02014b50)
-    const method = zip.readUInt16LE(entry + 10)
-    const compressedSize = zip.readUInt32LE(entry + 20)
-    const nameLength = zip.readUInt16LE(entry + 28)
-    const extraLength = zip.readUInt16LE(entry + 30)
-    const commentLength = zip.readUInt16LE(entry + 32)
-    const header = zip.readUInt32LE(entry + 42)
-    const name = zip.toString('utf8', entry + 46, entry + 46 + nameLength)
-    assert.equal(zip.readUInt32LE(header), 0x04034b50)
-    const start = header + 30 + zip.readUInt16LE(header + 26) + zip.readUInt16LE(header + 28)
-    const data = zip.subarray(start, start + compressedSize)
-    assert.ok(method === 0 || method === 8)
-    files.set(name, method === 8 ? inflateRawSync(data) : data)
-    entry += 46 + nameLength + extraLength + commentLength
+  for (const entry of await readdir(archivePath, { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory()) continue
+    assert.ok(entry.isFile())
+    const path = join(entry.parentPath, entry.name)
+    files.set(relative(archivePath, path).split(sep).join('/'), await readFile(path))
   }
+  assert.ok(files.get('index.html')?.length)
   return files
 }
 
@@ -40,7 +29,7 @@ function attribute(tag, name) {
   return new RegExp(`\\s${name}=["']([^"']*)["']`).exec(tag)?.[1]
 }
 
-test('the workbench ZIP bundles images and an avatar fallback for offline viewing', async t => {
+test('离线 HTML 阅读目录包含图片和默认头像', async t => {
   const temp = resolve('tmp')
   await mkdir(temp, { recursive: true })
   const dataDir = await mkdtemp(join(temp, 'stablog-archive-images-'))
@@ -131,7 +120,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     completedVolumes: 1, volumes: 1, reusedVolumes: 0,
   })
   assert.equal(artifacts.length, 1)
-  const files = readZipEntries(await readFile(artifacts[0].archivePath))
+  const files = await readBook(artifacts[0])
   const pages = [...files.keys()].filter(name => /^html\/\d{4}-\d{2}-\d{2}\.html$/.test(name))
   assert.equal(pages.length, 1)
   const [page] = pages
@@ -146,7 +135,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   assert.equal(files.get(resolveAsset(converted)).readUInt16BE(), 0xffd8)
   for (const source of localSources) {
     assert.match(source ?? '', /^\.\.\/image\//)
-    assert.ok(files.has(resolveAsset(source)), `ZIP entry is missing for ${source}`)
+    assert.ok(files.has(resolveAsset(source)), `阅读目录缺少图片 ${source}`)
   }
 
   const emoji = imgTags.find(tag => attribute(tag, 'class') === 'fixture-emoji')
@@ -205,7 +194,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   const stylesheets = stylesheetTags.map(tag => resolveAsset(attribute(tag, 'href')))
   assert.deepEqual(stylesheets.toSorted(), ['css/archive-preview.css', 'css/customer.css', 'css/image-viewer.css', 'css/markdown.css', 'css/normalize.css'])
   for (const name of [...stylesheets, 'index.html', 'css/catalog.css']) {
-    assert.ok(files.has(name), `ZIP entry is missing for ${name}`)
+    assert.ok(files.has(name), `阅读目录缺少文件 ${name}`)
   }
   assert.equal(files.has('html/index.html'), false)
   const catalog = files.get('index.html').toString('utf8')
@@ -217,18 +206,16 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
   assert.ok(html.includes(`href="../index.html#day-${day}"`))
   assert.ok(html.includes('name="viewport"'))
 
-  await t.test('解压后离线看图，遮罩覆盖整个窗口，方向键切换图片，Esc 关闭', async t => {
+  await t.test('从导出目录打开 HTML 离线看图，遮罩覆盖整个窗口，方向键切换图片，Esc 关闭', async t => {
     if (!await hasPdfBrowser()) return t.skip('未安装受支持的系统浏览器')
-    const root = join(dataDir, 'reader')
-    for (const folder of ['css', 'image', 'html']) await mkdir(join(root, folder), { recursive: true })
-    for (const [name, data] of files) {
-      if (/^(?:css|image|html)\/[\w.-]+$/.test(name)) await writeFile(join(root, name), data)
-    }
+    const root = artifacts[0].archivePath
     const browser = await launchPdfBrowser()
     t.after(() => browser.close())
     const reader = await browser.newPage({ offline: true, viewport: { width: 1440, height: 600 } })
     reader.setDefaultTimeout(5000)
-    await reader.goto(pathToFileURL(join(root, page)).href)
+    await reader.goto(pathToFileURL(join(root, 'index.html')).href)
+    await reader.locator(`#day-${day}`).click()
+    await reader.waitForURL(pathToFileURL(join(root, page)).href)
     const nav = reader.locator('nav.footer-container')
     const bar = await nav.boundingBox()
     const readerWidth = await reader.evaluate(() => {
@@ -272,9 +259,9 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     }
   })
 
-  await t.test('resuming skips completed ZIPs and a new export reuses cached images', async () => {
+  await t.test('恢复任务复用已生成的 HTML 目录，新任务复用图片缓存', async () => {
     const requestCount = requests.length
-    await renderHtml(options)
+    assert.deepEqual(await renderHtml(options), artifacts)
     assert.equal(progress.at(-1).reusedVolumes, 1)
     assert.equal(progress.at(-1).total, 0)
     assert.equal(requests.length, requestCount)
@@ -431,8 +418,8 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
       completedVolumes: 2, volumes: 2, reusedVolumes: 0,
     })
     assert.ok(progress.filter(item => item.stage === 'images').every(item => item.total === 7))
-    assert.equal(archive.filename, '合成账号(42)-微博整理-HTML-第001卷(共001卷)-5条-(2024-12-31~2025-01-01).zip')
-    const days = readZipEntries(await readFile(archive.archivePath))
+    assert.equal(archive.filename, '合成账号(42)-微博整理-HTML-第001卷(共001卷)-5条-(2024-12-31~2025-01-01)')
+    const days = await readBook(archive)
     const before = days.get('html/2024-12-31.html').toString('utf8')
     const after = days.get('html/2025-01-01.html').toString('utf8')
     assert.ok(before.includes('href="./2025-01-01.html">下一页'))
@@ -446,14 +433,14 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.equal(after.includes('跨年前一秒'), false)
     const volumes = await renderHtml({ jobId: 'midnight-by-year', config: { ...config, volumeSplitBy: 'year' } })
     assert.deepEqual(volumes.map(item => item.filename), [
-      '合成账号(42)-微博整理-HTML-第001卷(共002卷)-1条-(2024-12-31~2024-12-31).zip',
-      '合成账号(42)-微博整理-HTML-第002卷(共002卷)-4条-(2025-01-01~2025-01-01).zip',
+      '合成账号(42)-微博整理-HTML-第001卷(共002卷)-1条-(2024-12-31~2024-12-31)',
+      '合成账号(42)-微博整理-HTML-第002卷(共002卷)-4条-(2025-01-01~2025-01-01)',
     ])
     const descending = { ...config, postAtOrderBy: 'desc', exportMarkdown: true }
     const mixed = await renderHtml({ jobId: 'midnight-desc', config: descending })
-    const html = mixed.find(item => item.filename.endsWith('.zip'))
+    const html = mixed.find(item => item.id === '42-1')
     assert.equal(html.filename, archive.filename)
-    const reversed = readZipEntries(await readFile(html.archivePath))
+    const reversed = await readBook(html)
     assert.match(reversed.get('index.html').toString(), /2024-12-31 至 2025-01-01[\s\S]*#year-2025[\s\S]*#year-2024/)
     assert.ok(reversed.get('html/2025-01-01.html').includes('href="./2024-12-31.html">下一页'))
     assert.ok(reversed.get('html/2024-12-31.html').includes('href="./2025-01-01.html">上一页'))
@@ -479,12 +466,12 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     }
     const parts = await renderHtml({ jobId: 'split-day', config })
     assert.deepEqual(parts.map(item => item.filename), [
-      '合成账号(42)-微博整理-HTML-第001卷(共002卷)-3条-(2025-01-01~2025-01-01).zip',
-      '合成账号(42)-微博整理-HTML-第002卷(共002卷)-1条-(2025-01-01~2025-01-01).zip',
+      '合成账号(42)-微博整理-HTML-第001卷(共002卷)-3条-(2025-01-01~2025-01-01)',
+      '合成账号(42)-微博整理-HTML-第002卷(共002卷)-1条-(2025-01-01~2025-01-01)',
     ])
     const ids = []
     for (const [index, part] of parts.entries()) {
-      const files = readZipEntries(await readFile(part.archivePath))
+      const files = await readBook(part)
       const catalog = files.get('index.html').toString('utf8')
       const page = files.get('html/2025-01-01.html').toString('utf8')
       assert.ok(catalog.includes(`<h1>合成账号 · 微博整理 · 第00${index + 1}卷</h1>`))
@@ -510,12 +497,12 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     const parts = await renderHtml({ jobId: 'large-html-volume', config })
     assert.equal(parts.length, 1)
     assert.match(parts[0].filename, /-5001条-/)
-    const page = readZipEntries(await readFile(parts[0].archivePath)).get('html/2025-01-01.html').toString()
+    const page = await readFile(join(parts[0].archivePath, 'html', '2025-01-01.html'), 'utf8')
     const ids = new Set([...page.matchAll(/data-post-id="(\d+)"/g)].map(match => match[1]))
     assert.deepEqual(ids, new Set(rows.map(row => row.id)))
   })
 
-  await t.test('整组 PDF 指纹包含本账号各卷，后一卷变化不会影响前一卷 ZIP 的复用', async () => {
+  await t.test('整组 PDF 指纹包含本账号各卷，后一卷变化不会影响前一卷 HTML 的复用', async () => {
     const { GenerateCustomer } = require('../../dist/command/generate/customer.js')
     const author = { id: '85', screen_name: '山/海' }
     await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
@@ -579,13 +566,13 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     assert.deepEqual(started.sort(), [author.avatar_hd, url(1), url(2), url(3)].sort())
     assert.equal(volumes.length, 3)
     for (const [index, part] of volumes.entries()) {
-      const files = readZipEntries(await readFile(part.archivePath))
+      const files = await readBook(part)
       const images = [...files.keys()].filter(name => /^image\/.*\.png$/.test(name))
       assert.deepEqual(images.sort(), [author.avatar_hd, url(index + 1)].map(src => 'image/' + createHash('md5').update(src).digest('hex') + '.png').sort())
     }
   })
 
-  await t.test('打包出错会取消仍在进行的后续卷图片请求', async t => {
+  await t.test('生成 HTML 出错会取消仍在进行的后续卷图片请求', async t => {
     const { default: Generator } = require('../../dist/command/generate/base.js')
     const generator = new Generator()
     const queues = [new Map(), new Map()]
@@ -599,8 +586,8 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     await assert.rejects(generator.withImageDownloads(queues, async waitFor => {
       await waitFor(0)
       await started.promise
-      throw new Error('打包中断')
-    }), /打包中断/)
+      throw new Error('生成中断')
+    }), /生成中断/)
     await aborted.promise
   })
 
@@ -619,7 +606,7 @@ test('the workbench ZIP bundles images and an avatar fallback for offline viewin
     const config = { ...options.config, configList: [{ uid: account.id }] }
     async function exportedPage(jobId) {
       const [volume] = await renderHtml({ config, jobId })
-      return readZipEntries(await readFile(volume.archivePath)).get('html/2025-01-01.html').toString('utf8')
+      return readFile(join(volume.archivePath, 'html', '2025-01-01.html'), 'utf8')
     }
     const first = await exportedPage('before-insert')
     assert.match(first, /首条微博/)

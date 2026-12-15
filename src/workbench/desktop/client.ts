@@ -329,7 +329,7 @@ type Loader = {
                 if (json) transfers.set(requestId, { source, controller: transfer })
                 let result
                 try {
-                  const picker = event.isTrusted && (json || (request.id === 'all' || format === 'pdf') && context.fileActions.canSaveAs)
+                  const picker = event.isTrusted && (json || context.fileActions.canSaveAs)
                   const total = Number.isSafeInteger(request.total) && request.total >= 0 ? request.total : undefined
                   const { status } = await saveExport(context.fileActions, download, filename, picker, transfer, signal, json ? { progress, total } : undefined)
                   result = { status: signal.aborted ? 'cancelled' : status }

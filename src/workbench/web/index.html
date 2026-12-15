@@ -421,24 +421,31 @@
   </dialog>
   <dialog id="cache-dialog" aria-labelledby="cache-title" aria-describedby="cache-description">
     <div class="panel-heading">
-      <h2 id="cache-title">缓存与日志</h2>
+      <h2 id="cache-title">缓存、日志与电子书</h2>
       <button type="button" id="close-cache" class="text-action" autofocus>关闭</button>
     </div>
     <dl class="cache-sizes">
       <div><dt>缓存文件</dt><dd id="cache-files-size">—</dd></div>
       <div><dt>运行日志与诊断文件</dt><dd id="cache-logs-size">—</dd></div>
+      <div class="cache-books"><dt>电子书<span id="cache-book-count"></span></dt><dd id="cache-output-size">—</dd></div>
     </dl>
     <div class="cache-location">
       <div><label for="cache-path">缓存目录</label><button type="button" class="text-action" id="copy-cache-path" disabled>复制路径</button></div>
       <textarea id="cache-path" rows="2" readonly spellcheck="false" placeholder="正在读取缓存目录…"></textarea>
+      <p id="cache-path-hint" class="date-hint">打开上一级目录，可查看「缓存文件」和「稳部落输出的电子书」。</p>
     </div>
-    <p id="cache-description">清空会删除所有账号的图片缓存、临时文件和日志。已备份的微博、任务记录和导出文件都会保留。</p>
+    <p id="cache-description">清空缓存会删除所有账号的图片缓存、临时文件和日志，保留本地档案、任务记录和登录信息。电子书默认保留。</p>
     <p class="date-hint" id="cache-policy">任务启动时自动清理 7 天前的日志。日志超过 10 GB 时，只保留最近 24 小时的日志。</p>
     <p id="cache-busy" class="date-hint" hidden>有任务正在排队或运行，请在任务结束后清空。</p>
+    <label class="check" id="cache-books-option" hidden>
+      <input type="checkbox" id="cache-include-books" aria-describedby="cache-books-warning">
+      同时删除生成的电子书
+    </label>
+    <p id="cache-books-warning" class="job-error" role="alert" hidden>将清空「稳部落输出的电子书」，包括 HTML 阅读目录。原任务将无法再打开或保存这些文件。另存到其他位置的副本会保留。</p>
     <p id="cache-warning" class="job-error" hidden>清空后无法撤销。图片需要重新下载，已失效的图片可能无法找回。</p>
     <p id="cache-message" role="status" hidden></p>
     <div class="dialog-actions" id="cache-actions">
-      <button type="button" id="open-cache" class="secondary">打开缓存所在文件夹</button>
+      <button type="button" id="open-cache" class="secondary" aria-describedby="cache-path-hint">打开缓存所在文件夹</button>
       <button type="button" id="clear-cache" class="secondary">清空缓存</button>
     </div>
     <div class="dialog-actions" id="cache-confirmation" hidden>

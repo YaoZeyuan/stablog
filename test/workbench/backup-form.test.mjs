@@ -576,7 +576,7 @@ test('默认在所选日期内自动续抓，只有清空重抓锁定全部日�
   assert.deepEqual(browser.taskConfig(), standard)
 })
 
-test('查看缓存展示缓存与日志的合计和明细，打开文件夹不清理，确认后才清空', async () => {
+test('查看缓存单列电子书占用，打开上一级目录不清理，每次确认都要主动勾选才会删除电子书', async () => {
   const { browser, field } = await loadForm()
   const calls = []
   const dialog = field('cache-dialog')
@@ -584,16 +584,18 @@ test('查看缓存展示缓存与日志的合计和明细，打开文件夹不�
   field('cancel-cache').focus = field('clear-cache').focus = field('open-cache').focus = () => {}
   browser.resetLog = () => calls.push('reset')
   browser.post = async (url, data) => {
-    calls.push([url, data?.confirmed])
-    return Response.json({ cacheBytes: 0, logBytes: 0 })
+    calls.push([url, structuredClone(data)])
+    return Response.json({ cacheBytes: 0, logBytes: 0, bookCount: data?.includeBooks ? 0 : 5, outputBytes: data?.includeBooks ? 0 : 2 * 1024 ** 3 })
   }
   const path = 'C:\\Test User\\stablog\\缓存文件'
   browser.displayCache({ cacheBytes: null, cachePath: path })
   assert.match(field('cache-usage').textContent, /正在统计/)
-  browser.displayCache({ cacheBytes: 1.25 * 1024 ** 3, logBytes: 0.25 * 1024 ** 3 })
+  browser.displayCache({ cacheBytes: 1.25 * 1024 ** 3, logBytes: 0.25 * 1024 ** 3, outputBytes: 2 * 1024 ** 3, bookCount: 5 })
   assert.equal(field('cache-usage').textContent, '（当前占用 1.25 GB）')
   assert.equal(field('cache-files-size').textContent, '1.00 GB')
   assert.equal(field('cache-logs-size').textContent, '0.25 GB')
+  assert.equal(field('cache-output-size').textContent, '2.00 GB')
+  assert.equal(field('cache-book-count').textContent, '（5 本）')
   field('view-cache').click()
   assert.equal(dialog.open, true)
   const directory = field('cache-path')
@@ -612,19 +614,41 @@ test('查看缓存展示缓存与日志的合计和明细，打开文件夹不�
   assert.equal(directory.selected, true)
   assert.match(field('cache-message').textContent, /手动复制/)
   assert.equal(field('cache-confirmation').hidden, true)
+  assert.equal(field('cache-books-option').hidden, true)
   await field('open-cache').click()
+  assert.match(field('cache-message').textContent, /数据目录.*缓存和电子书/)
   field('clear-cache').click()
+  const books = field('cache-include-books')
   assert.equal(field('cache-confirmation').hidden, false)
+  assert.equal(field('cache-books-option').hidden, false)
+  assert.equal(books.checked, false)
+  books.checked = true
+  books.change()
+  assert.equal(field('cache-books-warning').hidden, false)
+  assert.match(field('confirm-cache').textContent, /缓存、日志和电子书/)
   field('cancel-cache').click()
   await field('confirm-cache').click()
   assert.deepEqual(calls, [['/api/cache/open', undefined]])
   field('clear-cache').click()
+  assert.equal(books.checked, false)
+  assert.equal(field('cache-books-warning').hidden, true)
+  assert.equal(field('confirm-cache').textContent, '确认清空缓存和日志')
   await field('confirm-cache').click()
-  assert.deepEqual(calls.slice(1), [['/api/cache/clear', true], 'reset'])
+  assert.deepEqual(calls.slice(1), [['/api/cache/clear', { confirmed: true }], 'reset'])
   assert.equal(field('cache-usage').textContent, '（当前占用 0 GB）')
+  assert.equal(field('cache-book-count').textContent, '（5 本）')
   assert.equal(directory.value, path)
-  assert.match(field('cache-message').textContent, /已清空/)
+  assert.match(field('cache-message').textContent, /已清空.*电子书已保留/)
   field('clear-cache').click()
+  books.checked = true
+  books.change()
+  await field('confirm-cache').click()
+  assert.deepEqual(calls.slice(3), [['/api/cache/clear', { confirmed: true, includeBooks: true }], 'reset'])
+  assert.equal(field('cache-book-count').textContent, '（0 本）')
+  assert.equal(field('cache-output-size').textContent, '0 GB')
+  assert.match(field('cache-message').textContent, /已清空缓存、日志和电子书/)
+  field('clear-cache').click()
+  assert.equal(books.checked, false)
   browser.post = async () => { throw new Error('缓存正在使用中') }
   await field('confirm-cache').click()
   assert.match(field('cache-message').textContent, /缓存正在使用中/)
@@ -836,7 +860,7 @@ test('任务卡和日志选择器分别显示抓取、导出和各自排队的�
   browser.displayJobs()
   assert.equal(summary.hidden, false)
   assert.equal(summary.textContent, '抓取中 1 项 · 等待抓取 1 项 · 导出中 2 项 · 等待导出 1 项')
-  const labels = ['正在抓取', '等待抓取', '正在打包 HTML', '正在生成 PDF', '等待导出', '已暂停']
+  const labels = ['正在抓取', '等待抓取', '正在生成 HTML', '正在生成 PDF', '等待导出', '已暂停']
   assert.deepEqual(list.children.map(card => card.children[0].children.at(-1).textContent), labels)
   assert.equal(list.children[4].children.some(node => node.className === 'export-progress'), false)
   browser.updateLogJobs(jobs)
@@ -1598,7 +1622,93 @@ function enableMarkup(browser) {
   browser.document.createDocumentFragment = element
 }
 
-test('备份配置和任务中心可以提前保存最新 PDF，剩余文件可展开，不重复展示当前卷', async () => {
+function fileButtons(container, kind) {
+  return container.children.filter(row => row.className === 'download')
+    .flatMap(row => row.children[1].children)
+    .filter(button => !kind || button.className.includes('download-' + kind))
+}
+
+test('HTML 目录单卷只打开，含 HTML 的多卷任务可打开任务文件夹，无需重新打包', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  const html = { id: '42-1', filename: '电子书-HTML-第001卷' }
+  const pdf = { id: '42-1-pdf', filename: '电子书.pdf' }
+  const md = { id: '42-1-md', filename: '电子书.md' }
+  const card = artifacts => browser.jobItem({
+    id: 'mixed', phase: 'html', status: 'complete', targets: [{ uid: '42' }], config: { isSkipFetch: true }, artifacts,
+  })
+  const folder = item => item.children.find(button => button.textContent === '打开任务文件夹')
+  const calls = []
+  browser.fetch = async (path, options) => {
+    calls.push([path, options.method, options.body, options.headers.has('x-stablog-session')])
+    return Response.json({ opened: true })
+  }
+  const single = card([html])
+  assert.equal(folder(single), undefined)
+  assert.deepEqual(fileButtons(single).map(button => button.textContent), ['打开'])
+  fileButtons(single)[0].click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(field('notice').textContent, /index\.html/)
+  const mixed = card([html, md, pdf])
+  assert.deepEqual(fileButtons(mixed).map(button => button.textContent), ['打开', '保存纯文本', '打开', '保存 PDF', '打开'])
+  assert.equal(mixed.children.some(button => button.textContent === '保存全部'), false)
+  folder(mixed).click()
+  assert.deepEqual(calls, [
+    ['/api/artifacts/mixed/42-1/open', 'POST', undefined, true],
+    ['/api/artifacts/mixed/all/folder', 'POST', undefined, true],
+  ])
+  assert.ok(folder(card([{ ...html, filename: '旧版.zip' }, pdf])))
+  assert.ok(card([pdf, md]).children.some(button => button.textContent === '保存全部'))
+})
+
+test('单卷打开只提交任务和文件 ID，轮询保留焦点和忙碌状态，文件移走后仍可重试', async () => {
+  const { browser, field } = await loadForm()
+  enableMarkup(browser)
+  new Script("view = 'jobs'").runInContext(browser)
+  const list = field('job-list')
+  list.replaceChildren = field('log-jobs').replaceChildren = function (...items) { this.children = items }
+  list.querySelectorAll = () => fileButtons(list.children[0])
+  const artifacts = [
+    { id: '42-1', filename: '电子书.zip' },
+    { id: '42-1-md', filename: '纯文本.md' },
+    { id: '42-1-pdf', filename: '电子书.pdf' },
+  ]
+  const job = { id: 'export', phase: 'html', status: 'complete', targets: [{ uid: '42' }], config: { isSkipFetch: true }, artifacts }
+  const calls = []
+  const pending = Promise.withResolvers()
+  browser.fetch = async (path, options) => {
+    calls.push([path, options.method, options.body, options.headers.has('x-stablog-session')])
+    if (calls.length === 1) return pending.promise
+    return Response.json({ opened: true })
+  }
+  browser.updateJobs([job])
+  const controls = () => fileButtons(list.children[0], 'open')
+  assert.deepEqual(fileButtons(list.children[0]).map(button => button.textContent),
+    ['保存 HTML', '打开', '保存纯文本', '打开', '保存 PDF', '打开'])
+  assert.deepEqual(controls().map(button => button['aria-label']), artifacts.map(file => '打开 ' + file.filename))
+  assert.ok(controls().every(button => button.type === 'button' && button.textContent === '打开'))
+  controls()[1].focus()
+  browser.updateJobs([{ ...job, status: 'needs_rescan' }])
+  assert.equal(browser.document.activeElement, controls()[1])
+  controls()[0].click()
+  browser.updateJobs([job])
+  assert.equal(controls()[0].disabled, true)
+  assert.ok(!fileButtons(list.children[0], 'save')[0].disabled)
+  controls()[0].click()
+  assert.equal(calls.length, 1)
+  pending.resolve(Response.json({ error: '导出文件已移走' }, { status: 404 }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(controls()[0].disabled, false)
+  assert.match(field('notice').textContent, /导出文件已移走/)
+  for (const button of controls()) button.click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [artifacts[0], ...artifacts].map(file => [
+    '/api/artifacts/export/' + file.id + '/open', 'POST', undefined, true,
+  ]))
+  assert.equal(field('notice').dataset.error, 'false')
+})
+
+test('备份配置和任务中心可以提前打开或保存最新 PDF，剩余文件可展开，不重复展示当前卷', async () => {
   const { browser, field } = await loadForm()
   enableMarkup(browser)
   const running = field('running-list')
@@ -1615,7 +1725,8 @@ test('备份配置和任务中心可以提前保存最新 PDF，剩余文件可�
   browser.saveArchive = async request => saved.push(request.id)
   browser.updateJobs([job])
   const card = running.children[0]
-  const direct = card.children.filter(button => button['aria-label']?.startsWith('保存'))
+  const direct = fileButtons(card, 'save')
+  assert.deepEqual(fileButtons(card, 'open').map(button => button['aria-label']), ['打开 已生成第4卷.pdf'])
   assert.deepEqual(direct.map(button => button['aria-label']), ['保存 已生成第4卷.pdf'])
   direct[0].click()
   assert.deepEqual(saved, ['42-4-pdf'])
@@ -1623,15 +1734,15 @@ test('备份配置和任务中心可以提前保存最新 PDF，剩余文件可�
   assert.equal(list.children[0].textContent, '其他已生成文件（4 个）')
   list.open = true
   list.toggle()
-  assert.deepEqual(list.children.slice(1).map(btn => btn.dataset.filename), ['纯文本.md', '已生成第1卷.pdf', '已生成第2卷.pdf', '已生成第3卷.pdf'])
+  assert.deepEqual(fileButtons(list, 'save').map(btn => btn.dataset.filename), ['纯文本.md', '已生成第1卷.pdf', '已生成第2卷.pdf', '已生成第3卷.pdf'])
   new Script("view = 'jobs'").runInContext(browser)
-  assert.ok(browser.jobItem(job).children.some(button => button['aria-label'] === '保存 已生成第4卷.pdf'))
+  assert.ok(fileButtons(browser.jobItem(job), 'save').some(button => button['aria-label'] === '保存 已生成第4卷.pdf'))
 })
 
 test('导出结束后可一次保存全部，多卷列表按卷号排序并记住展开状态', async () => {
   const { browser } = await loadForm()
   enableMarkup(browser)
-  const artifacts = [12, 1, 5, 2, 10].map(n => ({ id: '42-' + n, filename: `第${n}卷-50条-2026-01-03.zip` }))
+  const artifacts = [12, 1, 5, 2, 10].map(n => ({ id: '42-' + n + '-pdf', filename: `第${n}卷-50条-2026-01-03.pdf` }))
   const job = {
     id: 'export', phase: 'html', status: 'complete', createdAt: Date.parse('2026-12-12T09:07:00+08:00'),
     targets: [{ uid: '42', screenName: '测试/账号', stage: 'complete' }], config: { isSkipFetch: true }, artifacts,
@@ -1657,9 +1768,10 @@ test('导出结束后可一次保存全部，多卷列表按卷号排序并记�
   const refreshed = list()
   assert.equal(refreshed.open, true)
   assert.deepEqual(refreshed.children.slice(1).map(button => button.children[0].textContent),
-    [1, 2, 5, 10, 12].map(n => `第${n}卷-50条-2026-01-03.zip`))
-  refreshed.children[2].click()
-  assert.equal(calls.at(-1).id, '42-2')
+    [1, 2, 5, 10, 12].map(n => `第${n}卷-50条-2026-01-03.pdf`))
+  assert.equal(fileButtons(refreshed, 'open').length, 5)
+  fileButtons(refreshed, 'save')[1].click()
+  assert.equal(calls.at(-1).id, '42-2-pdf')
   refreshed.open = false
   refreshed.toggle()
   assert.equal(list().open, false)
@@ -1670,11 +1782,11 @@ test('保存期间更新卷名时保持按钮禁用，下一次保存采用含 U
   enableMarkup(browser)
   const first = 'petriv(1401902522)-微博整理-第001卷-908条-(2019-05-28~2022-09-08)_推荐使用多看阅读打开.pdf'
   const final = 'petriv(1401902522)-微博整理-第001卷(共003卷)-908条-(2019-05-28~2022-09-08)_推荐使用多看阅读打开.pdf'
-  const render = (status, filename) => browser.jobItem({
+  const render = (status, filename) => fileButtons(browser.jobItem({
     id: 'export', phase: 'html', status, targets: [{ uid: '1401902522', screenName: 'petriv' }],
     config: { isSkipFetch: true, exportPdf: true, exportHtml: false },
     artifacts: [{ id: '1401902522-1-pdf', filename }],
-  }).children.find(child => child['aria-label']?.startsWith('保存 '))
+  }), 'save')[0]
   const pending = Promise.withResolvers()
   const saved = []
   browser.saveArchive = async request => { saved.push(request.filename); await pending.promise }
@@ -1682,7 +1794,7 @@ test('保存期间更新卷名时保持按钮禁用，下一次保存采用含 U
   running.click()
   const completed = render('complete', final)
   assert.equal(completed.disabled, true)
-  assert.equal(completed.children[0].textContent, final)
+  assert.equal(completed.dataset.filename, final)
   assert.equal(completed['aria-label'], '保存 ' + final)
   completed.click()
   assert.deepEqual(saved, [first])
@@ -1800,7 +1912,7 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
       text: section ? texts(section).join(' ') : '',
       bar: section?.children.find(child => child.tag === 'progress'),
       card: texts(card).join(' '),
-      downloads: card.children.filter(child => child['aria-label']?.startsWith('保存 ')),
+      downloads: fileButtons(card, 'save'),
     }
   }
   const preparing = render({})
@@ -1821,7 +1933,7 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
     if (status !== 'running') assert.doesNotMatch(result.card, /正在/)
   }
   const packing = render({ ...images, stage: 'packing', downloaded: 86, completedVolumes: 2 })
-  assert.equal(packing.bar['aria-label'], '打包 HTML')
+  assert.equal(packing.bar['aria-label'], '生成 HTML')
   assert.equal(packing.bar.value, 2)
   assert.equal(packing.bar.max, 3)
   assert.match(packing.text, /已完成 2 \/ 3 卷.*图片已处理 100 \/ 100 张/)
@@ -1834,13 +1946,13 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   assert.equal(noImages.bar.max, 3)
   assert.doesNotMatch(noImages.text, /图片|下载|NaN|Infinity/)
 
-  const finished = { status: 'complete', artifacts: [1, 2, 3].map(n => ({ filename: '微博-HTML-' + n + '.zip', id: '42-' + n })) }
+  const finished = { status: 'complete', artifacts: [1, 2, 3].map(n => ({ filename: '微博-HTML-' + n, id: '42-' + n })) }
   const completed = { ...images, stage: 'complete', downloaded: 86, completedVolumes: 3 }
   const summary = render(completed, finished)
   assert.equal(summary.bar, undefined)
   assert.match(summary.text, /HTML 共 3 卷（复用 1 卷）.*图片 100 张.*新下载 86 张.*使用缓存 12 张.*失败 2 张/)
-  assert.match(summary.card, /从本地数据导出 HTML.*微博-HTML-1\.zip 保存 HTML/)
-  assert.doesNotMatch(summary.card, /PDF/)
+  assert.match(summary.card, /从本地数据导出 HTML.*打开任务文件夹.*微博-HTML-1 打开/)
+  assert.doesNotMatch(summary.card, /PDF|保存全部|保存 HTML/)
   const reused = render({ stage: 'complete', total: 0, completedVolumes: 3, reusedVolumes: 3 }, finished)
   assert.equal(reused.text, 'HTML 共 3 卷（复用 3 卷）')
   const empty = render({ stage: 'complete', total: 0, volumes: 0, completedVolumes: 0, reusedVolumes: 0 }, { status: 'complete' })
@@ -1869,12 +1981,12 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
   })
   assert.match(downloads.text, /PDF 共 1 卷（复用 1 卷）.*HTML 共 1 卷（复用 1 卷）/)
   assert.match(downloads.card, /从本地数据导出 PDF 和 HTML/)
-  assert.match(downloads.card, /微博\.zip 保存 HTML.*微博\.pdf 保存 PDF/)
+  assert.match(downloads.card, /微博\.zip 保存 HTML 打开.*微博\.pdf 保存 PDF 打开/)
   const historical = render({ ...pdf, stage: 'complete', reusedVolumes: 0, reusedPdfs: 0 }, {
     status: 'complete', config: { isSkipFetch: true, exportPdf: true },
     artifacts: [finished.artifacts[0], ...[1, 2, 3, 4].map(n => ({ id: '42-' + n + '-pdf', filename: n + '.pdf' }))],
   })
-  assert.match(historical.card, /从本地数据导出 PDF 和 HTML.*PDF 共 4 卷 HTML 共 1 卷.*保存全部.*分别保存/)
+  assert.match(historical.card, /从本地数据导出 PDF 和 HTML.*PDF 共 4 卷 HTML 共 1 卷.*打开任务文件夹.*分卷列表/)
   assert.doesNotMatch(historical.card, /打包为|ZIP/)
   const saved = []
   browser.saveArchive = async request => saved.push([request.type, request.jobId, request.id, request.filename])
@@ -1895,7 +2007,7 @@ test('HTML 和 PDF 分阶段展示进度，暂停、失败和完成时保留真�
     ...pdfOnly, status: 'complete', artifacts: [{ filename: '微博.pdf', id: '42-1-pdf' }],
   })
   assert.match(printed.text, /PDF 共 1 卷（复用 1 卷）/)
-  assert.match(printed.card, /微博\.pdf 保存 PDF/)
+  assert.match(printed.card, /微博\.pdf 保存 PDF 打开/)
   assert.doesNotMatch(printed.card, /HTML|ZIP|未生成文件/)
 })
 

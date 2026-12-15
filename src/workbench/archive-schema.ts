@@ -98,6 +98,9 @@ export async function prepareArchiveSchema(knex: Knex, schemaSql: string, dataDi
     if (!await db.schema.hasColumn('backup_job', 'export_progress')) {
       await db.schema.alterTable('backup_job', table => table.text('export_progress'))
     }
+    if (!await db.schema.hasColumn('backup_job', 'output_folder')) {
+      await db.schema.alterTable('backup_job', table => table.text('output_folder'))
+    }
     if (!await db.schema.hasColumn('backup_range', 'initial_expected')) {
       await db.schema.alterTable('backup_range', table => table.integer('initial_expected'))
     }

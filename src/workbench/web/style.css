@@ -341,16 +341,18 @@ progress::-moz-progress-bar { background: var(--status); border-radius: 8px }
 .job-menu .delete-job:hover { background: var(--error-bg) }
 .job[data-group="issue"] .inspect-job { color: var(--error); font-weight: 600 }
 .job .download {
-  justify-content: space-between; gap: 12px; width: 100%; min-width: 0; padding: 10px 12px;
-  border-color: transparent; text-align: left; background: var(--surface); color: var(--text);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+  padding: 6px 8px 6px 12px; border-radius: 8px; background: var(--surface); font-size: 13px;
 }
 .download span {
-  min-width: 0; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+  flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; text-wrap: balance;
   font-weight: 400; font-variant-numeric: tabular-nums; line-height: 1.5;
 }
-.download strong { flex: none; color: var(--accent); font-weight: 600 }
-.download strong::before { content: "↓"; margin-right: 4px }
-.job .download-all { justify-content: center; background: var(--soft); color: var(--accent) }
+.download-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; justify-content: flex-end }
+.download-actions button { min-height: 32px; padding: 5px 10px; color: var(--accent) }
+.download-actions .download-save { min-width: 8em }
+.download-save::before, .download-all::before { content: "↓" }
+.job .download-all, .job .download-folder { padding: 10px 12px; border-color: transparent; background: var(--soft); color: var(--accent) }
 .download-list summary { width: fit-content; font-size: 13px; color: var(--muted); padding-block: 4px }
 .download-list summary:hover { color: var(--accent) }
 .download-list .download { margin-top: 8px }
@@ -554,11 +556,15 @@ dialog::backdrop { background: #0e231d66; backdrop-filter: blur(3px) }
 .cache-sizes div { display: flex; justify-content: space-between; gap: 8px }
 .cache-sizes div + div { margin-top: 6px }
 .cache-sizes dd { margin: 0; color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums }
+.cache-books { border-top: 1px solid var(--line); padding-top: 6px }
+#cache-book-count { color: var(--muted); font-variant-numeric: tabular-nums }
 .cache-location { margin: 0 0 14px }
 .cache-location > div { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px }
 #cache-path { display: block; width: 100%; min-height: 0; padding: 8px 10px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; field-sizing: content }
+#cache-path-hint { margin: 6px 0 0 }
 #cache-dialog p + p { margin-top: 9px }
 #cache-dialog .dialog-actions { justify-content: space-between }
+#cache-books-option { margin: 14px 0 9px; font-size: 14px; font-weight: 600 }
 #clear-cache, #cache-message[data-error="true"] { color: var(--error) }
 #cache-message { color: var(--accent) }
 #delete-job-summary { color: var(--muted) }
