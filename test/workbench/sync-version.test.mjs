@@ -55,7 +55,7 @@ test('清单按北京时间记录发布日期，跨年时也只输出 YYYY-MM-DD
   assert.equal(versionManifest(data, change).publishedAt, '2027-01-01')
 })
 
-test('同一版本保留三个桌面下载链接，更新版本时清空过期链接', async t => {
+test('同版同步保留桌面链接，连续发布插件时保留最近一版桌面安装包', async t => {
   const file = tempFile(t)
   const downloads = {
     'win-x64': 'https://example.com/windows.exe',
@@ -67,10 +67,15 @@ test('同一版本保留三个桌面下载链接，更新版本时清空过期�
   assert.equal(await syncPublishedVersion(oneVersion, options), true)
   assert.deepEqual(JSON.parse(readFileSync(file)), { ...versionManifest(oneVersion, change), downloads })
   assert.equal(await syncPublishedVersion(oneVersion, options), false)
-  const newer = { versions: { '4.0.1': {} }, time: { '4.0.1': stamp } }
-  options.text = '# 4.0.1\n- 新版本'
-  assert.equal(await syncPublishedVersion(newer, options), true)
-  assert.deepEqual(JSON.parse(readFileSync(file)), versionManifest(newer, options.text))
+  for (const version of ['4.0.1', '4.0.2']) {
+    const newer = { versions: { [version]: {} }, time: { [version]: stamp } }
+    options.text = '# ' + version + '\n- 新版本'
+    assert.equal(await syncPublishedVersion(newer, options), true)
+    assert.deepEqual(JSON.parse(readFileSync(file)), {
+      ...versionManifest(newer, options.text), previousDesktop: { version: '4.0.0', downloads },
+    })
+    assert.equal(await syncPublishedVersion(newer, options), false)
+  }
 })
 
 test('从 npm 同步版本信息后无需再访问 GitHub 查询插件包', async t => {

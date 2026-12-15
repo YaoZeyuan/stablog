@@ -50,6 +50,7 @@ function closeMore() {
       </button>
       <slot />
     </div>
+    <div v-if="release?.desktopVersion" class="download-hint">桌面版 v{{ release.desktopVersion }} · DSH 插件 v{{ release.version }}</div>
     <div v-if="options.hint" class="download-hint">{{ options.hint }}</div>
     <div v-show="expanded" :id="listId" class="download-list">
       <div v-if="!promptFirst" class="download-row">

@@ -71,6 +71,23 @@ test('按短哈希预览和完整哈希同步使用同一提交的源码，丢�
   assert.ok(siteRelease(file).downloads['mac-x64'].includes(String(index.timestamp)))
 })
 
+test('按提交同步完整桌面构建后移除官网回退信息，预览保留原文件', async t => {
+  const { file, cwd, commit, index } = fixture(t)
+  const downloads = { 'win-x64': null, 'mac-arm64': null, 'mac-x64': null }
+  const previousDesktop = { version: '4.2.2', downloads: { ...downloads, 'win-x64': 'https://example.org/old.exe' } }
+  const before = JSON.stringify({ ...JSON.parse(original), downloads, previousDesktop })
+  writeFileSync(file, before)
+  t.mock.method(globalThis, 'fetch', async (_, options) => options.method === 'GET' ? Response.json(index) : installer())
+  const preview = await syncDesktopVersion(commit, { file, cwd, dryRun: true })
+  assert.equal(readFileSync(file, 'utf8'), before)
+  assert.equal(Object.hasOwn(preview.manifest, 'previousDesktop'), false)
+  await syncDesktopVersion(commit, { file, cwd })
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), preview.manifest)
+  const site = siteRelease(file)
+  assert.equal(Object.hasOwn(site, 'desktopVersion'), false)
+  for (const id of Object.keys(downloads)) assert.ok(site.downloads[id].includes('stablog-' + version + '-' + id))
+})
+
 test('版本变化时清除旧插件链接，避免把新版用户引到旧包', async t => {
   const { file, cwd, commit, index } = fixture(t)
   writeFileSync(file, original.replace(version, '4.2.1'))

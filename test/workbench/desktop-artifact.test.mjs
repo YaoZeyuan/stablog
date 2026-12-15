@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { desktopTarget, installerName, targets } from '../../packages/electron/platform.cjs'
+import { desktopRelease, desktopTarget, installerName, targets } from '../../packages/electron/platform.cjs'
 import { siteRelease } from '../../script/electron-feed.mjs'
 import { prepareArtifact } from '../../script/desktop-artifact.mjs'
 
@@ -50,6 +50,30 @@ test('首页和下载页共用三份桌面地址，忽略旧清单中的插件�
   }
   downloads['mac-x64'] = downloads['mac-arm64']
   await assert.rejects(readSite(), /mac-x64/)
+})
+
+test('官网可下载上版安装包，客户端不提示升级，官网校验上版文件名且不混用两版', async t => {
+  const file = join(await directory(t), 'version.json')
+  const desktopVersion = '4.2.2'
+  const downloads = Object.fromEntries(targets.map(({ id }) => [id, null]))
+  const previousDesktop = {
+    version: desktopVersion,
+    downloads: Object.fromEntries(targets.map(target =>
+      [target.id, 'https://example.org/' + installerName(target, desktopVersion)])),
+  }
+  const data = { schemaVersion: 1, ...common, downloads, previousDesktop }
+  await writeFile(file, JSON.stringify(data))
+  assert.deepEqual(siteRelease(file), { ...common, desktopVersion, downloads: previousDesktop.downloads })
+  for (const target of targets) assert.equal(desktopRelease(data, target), null)
+
+  downloads['win-x64'] = 'https://example.org/stablog-4.3.0-win-x64.exe'
+  await writeFile(file, JSON.stringify(data))
+  assert.deepEqual(siteRelease(file), { ...common, downloads })
+
+  downloads['win-x64'] = null
+  previousDesktop.downloads['mac-x64'] = 'https://example.org/stablog-4.2.1-mac-x64.dmg'
+  await writeFile(file, JSON.stringify(data))
+  assert.throws(() => siteRelease(file), /mac-x64/)
 })
 
 test('架构、根版本标签不符或安装包为空时，不能提交给 Actions 上传', async t => {

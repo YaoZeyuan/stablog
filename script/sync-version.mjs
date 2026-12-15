@@ -83,16 +83,34 @@ function existing(file) {
   return existsSync(file) ? readFileSync(file, 'utf8').replaceAll('\r\n', '\n') : ''
 }
 
+// 只复制桌面安装包，忽略旧清单中的 DSH 插件链接。
+function desktopLinks(source) {
+  const downloads = {}
+  for (const { id } of targets) {
+    const url = source?.downloads?.[id]
+    downloads[id] = typeof url === 'string' && url.trim() ? url : null
+  }
+  return downloads
+}
+
 export function syncVersion(manifest, file = siteFile) {
   const before = existing(file)
   const previous = before.trim() ? JSON.parse(before) : {}
-  // DSH 直接从 npm 安装。只保留同版本已验收的桌面地址，忽略旧清单中的插件链接。
-  const downloads = {}
-  for (const { id } of targets) {
-    const url = previous.version === manifest.version && previous.downloads?.[id]
-    downloads[id] = typeof url === 'string' && url.trim() ? url : manifest.downloads?.[id] ?? null
+  const downloads = desktopLinks(manifest)
+  const saved = desktopLinks(previous)
+  if (previous.version === manifest.version) {
+    for (const { id } of targets) downloads[id] = saved[id] ?? downloads[id]
   }
-  const next = JSON.stringify({ ...manifest, downloads }, null, 2) + '\n'
+  // 桌面客户端按顶层版本检查更新。官网在新安装包就绪前单独保留上一版。
+  const release = { ...manifest, downloads }
+  if (!Object.values(downloads).some(Boolean)) {
+    const source = Object.values(saved).some(Boolean) ? previous : previous.previousDesktop
+    if (semver.valid(source?.version) && semver.lt(source.version, manifest.version)) {
+      const links = desktopLinks(source)
+      if (Object.values(links).some(Boolean)) release.previousDesktop = { version: source.version, downloads: links }
+    }
+  }
+  const next = JSON.stringify(release, null, 2) + '\n'
   if (before === next) return false
   writeFileSync(file, next)
   return true

@@ -15,5 +15,13 @@
     "win-x64": null,
     "mac-arm64": null,
     "mac-x64": null
+  },
+  "previousDesktop": {
+    "version": "4.2.2",
+    "downloads": {
+      "win-x64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-win-x64.exe",
+      "mac-arm64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-mac-arm64.dmg",
+      "mac-x64": "https://cdn-stablog.bookflaneur.cn/4.2.2-1797294880593/stablog-4.2.2-mac-x64.dmg"
+    }
   }
 }
