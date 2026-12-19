@@ -159,7 +159,8 @@ export async function renderHtml({
           let account = pdfAccounts.get(volume.authorUid)
           if (!account) {
             const { PdfVolumes, pdfPolicy } = await import('./pdf-volumes.js')
-            account = new PdfVolumes(jobDirectory, stagingRoot, volume, pdfPolicy(config), async (file, reused, oversized) => {
+            printer ??= new (await import('./pdf.js')).PdfExporter(signal)
+            account = new PdfVolumes(jobDirectory, stagingRoot, volume, pdfPolicy(config), printer.printCover, async (file, reused, oversized) => {
               await publish(file)
               progress.pdfVolumes++
               if (reused) progress.reusedPdfs++
@@ -207,7 +208,6 @@ export async function renderHtml({
         if (print) {
           signal?.throwIfAborted()
           update({ stage: 'pdf', pdfPart: account.currentPart })
-          printer ??= new (await import('./pdf.js')).PdfExporter(signal)
           for await (const batch of printer.batches(printDirectory, volume, skipped, config.postAtOrderBy)) {
             progress.pdfProcessed += batch.posts.length
             await account.append(batch, generator.imageCacheFiles)

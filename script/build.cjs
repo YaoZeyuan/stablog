@@ -51,3 +51,20 @@ for (const [file, contents] of Object.entries(buildUi())) {
   writeFileSync(join(target, 'workbench/web', file), contents)
 }
 writeFileSync(join(publicDir, 'offline-viewer.js'), buildUi.buildOfflineViewer())
+
+// 复用官网素材。Chromium 会把 WebP 解码后写进每卷 PDF，预先转成 JPEG 可直接嵌入压缩数据。
+async function buildPdfCover() {
+  const sharp = require('sharp')
+  const assets = join(root, 'website/public')
+  const image = await sharp(join(assets, 'archive-cover.webp')).resize(1152).jpeg({ quality: 88 }).toBuffer()
+  const icon = readFileSync(join(assets, 'favicon.svg'), 'base64')
+  const template = readFileSync(join(source, 'public/pdf-cover.html'), 'utf8')
+  writeFileSync(join(publicDir, 'pdf-cover.html'), template
+    .replace('../../website/public/archive-cover.webp', 'data:image/jpeg;base64,' + image.toString('base64'))
+    .replace('../../website/public/favicon.svg', 'data:image/svg+xml;base64,' + icon))
+}
+
+buildPdfCover().catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})

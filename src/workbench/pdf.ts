@@ -7,6 +7,7 @@ import type { HtmlVolume } from '../command/generate/customer.js'
 import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import { imageElements } from '../library/archive-image-markup.js'
 import { sanitizePreviewBody } from './archive-preview.js'
+import { createCoverPrinter, type PrintCover } from './pdf-cover.js'
 import { folioMarker } from './pdf-document.js'
 import { batchImageFiles, imageMarker, type BatchImageFiles } from './pdf-image-index.js'
 import { launchPdfBrowser } from './system-browser.js'
@@ -281,6 +282,7 @@ async function* printBatch(page: Page, title: string, cards: PrintCard[], signal
 export class PdfExporter {
   private browser?: Browser
   private css?: string
+  private coverPrinter?: PrintCover
   private readonly signal?: AbortSignal
 
   constructor(signal?: AbortSignal) {
@@ -293,7 +295,29 @@ export class PdfExporter {
     this.signal?.removeEventListener('abort', this.abort)
     const browser = this.browser
     this.browser = undefined
+    this.coverPrinter = undefined
     await browser?.close().catch(() => {})
+  }
+
+  private async getBrowser() {
+    if (!this.browser) {
+      this.browser = await launchPdfBrowser()
+      if (this.signal?.aborted) await this.close()
+      this.signal?.throwIfAborted()
+      this.signal?.addEventListener('abort', this.abort, { once: true })
+    }
+    return this.browser
+  }
+
+  readonly printCover: PrintCover = async details => {
+    this.signal?.throwIfAborted()
+    try {
+      this.coverPrinter ??= await createCoverPrinter(await this.getBrowser())
+      return await this.coverPrinter(details)
+    } catch (error) {
+      this.signal?.throwIfAborted()
+      throw error
+    }
   }
 
   async *batches(directory: string, volume: HtmlVolume, skip = 0, order: BackupTaskConfig['postAtOrderBy'] = 'asc'): AsyncGenerator<PrintedBatch> {
@@ -301,13 +325,8 @@ export class PdfExporter {
     if (!Number.isSafeInteger(skip) || skip < 0 || skip > volume.postCount) throw new RangeError('PDF 续跑位置无效')
     const remaining = volume.postCount - skip
     if (skip > 0 && !remaining) return
-    if (!this.browser) {
-      this.browser = await launchPdfBrowser()
-      if (this.signal?.aborted) await this.close()
-      this.signal?.throwIfAborted()
-      this.signal?.addEventListener('abort', this.abort, { once: true })
-    }
-    const context = await this.browser.newContext({
+    const browser = await this.getBrowser()
+    const context = await browser.newContext({
       viewport: { width: pageWidth, height: 1100 }, locale: 'zh-CN',
       serviceWorkers: 'block', offline: true, javaScriptEnabled: false,
     })

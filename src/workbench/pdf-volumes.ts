@@ -8,6 +8,7 @@ import type { BackupTaskConfig } from '../type/namespace/task_config.js'
 import type { HtmlArtifact } from './html.js'
 import type { PrintedBatch } from './pdf.js'
 import { bookDirectory, entry, isBookName } from './book-path.js'
+import { prependCover, type PrintCover } from './pdf-cover.js'
 import { addDateBookmarks, copyBatchPages, finishPages, VolumeWriter } from './pdf-document.js'
 import { VolumeImages, type BatchImageFiles } from './pdf-image-index.js'
 import { pdfSizeMb } from './pdf-limits.js'
@@ -39,7 +40,7 @@ export function pdfPolicy(config: BackupTaskConfig) {
 }
 
 // 同一打印批次内的图片与字体有共享引用。按来源一次性复制所选物理页，避免逐页复制放大体积。
-async function assemble(posts: PendingPost[], title: string, signal?: AbortSignal) {
+async function assemble(posts: PendingPost[], title: string, cover: PDFDocument, signal?: AbortSignal) {
   const pdf = await PDFDocument.create()
   pdf.setTitle(title)
   const images = new VolumeImages()
@@ -59,6 +60,7 @@ async function assemble(posts: PendingPost[], title: string, signal?: AbortSigna
   }
   addDateBookmarks(pdf, dates)
   await finishPages(pdf, posts)
+  await prependCover(pdf, cover)
   signal?.throwIfAborted()
   return { writer: await VolumeWriter.prepare(pdf), images: images.records }
 }
@@ -76,12 +78,13 @@ export class PdfVolumes {
     private readonly output: string, private readonly staging: string,
     private readonly account: Pick<HtmlVolume, 'authorName' | 'authorUid' | 'groupFingerprint'>,
     private readonly policy: ReturnType<typeof pdfPolicy>,
+    private readonly printCover: PrintCover,
     private readonly publish: Publish, private readonly signal?: AbortSignal,
     private readonly onWriting?: (part: PdfPartProgress) => void,
   ) {
     if (!/^\d{1,25}$/.test(account.authorUid)) throw new Error('无效的微博账号')
     const key = createHash('sha256').update(JSON.stringify([account.groupFingerprint, policy])).digest('hex')
-    this.prefix = join(output, account.authorUid + '-pdf-v8-' + key)
+    this.prefix = join(output, account.authorUid + '-pdf-v9-' + key)
     this.manifest = this.prefix + '.jsonl'
   }
 
@@ -257,7 +260,9 @@ export class PdfVolumes {
       // 阅读器推荐语和重名序号只出现在文件名中，保留原来的 PDF 文档标题。
       const file = this.artifact(part, number, { copy: 1 })
       const title = file.filename.slice(0, -(StringUtil.pdfReadingHint + '.pdf').length)
-      const { writer, images } = await assemble(posts, title, this.signal)
+      // 按实际切分后的起止日期排封面，连同封面一起核算成品体积。
+      const cover = await this.printCover({ authorName: this.account.authorName, first, last })
+      const { writer, images } = await assemble(posts, title, cover, this.signal)
       part.bytes = writer.size
       if (part.bytes > this.policy.maxBytes && count > 1) {
         // 优先在相邻两天之间切卷。若单日就超限，可以在该日两条微博之间断开。

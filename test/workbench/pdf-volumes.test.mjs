@@ -11,9 +11,16 @@ async function setup(t, options = {}) {
   const dir = await realpath(await mkdtemp(join(process.cwd(), 'pdf-volumes-')))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const published = []
+  const covers = []
+  async function printCover(details) {
+    covers.push(details)
+    const pdf = await PDFDocument.create()
+    pdf.addPage([500, 700])
+    return pdf
+  }
   const make = (policy = options, source = account) => new PdfVolumes(dir, dir, source, { ...pdfPolicy({}), ...policy },
-    async (artifact, reused, oversized) => published.push({ ...artifact, reused, oversized }))
-  return { make, published, dir }
+    printCover, async (artifact, reused, oversized) => published.push({ ...artifact, reused, oversized }))
+  return { make, published, covers, dir }
 }
 
 const indexPath = file => join(dirname(file.archivePath), 'pdf-images', basename(file.archivePath, '.pdf') + '.json')
@@ -59,7 +66,7 @@ test('PDF 允许 100 至 5000 MB，按年默认 5000 MB，普通默认 250 MB，
 })
 
 test('PDF 书签按年、月、日跳到本卷当日首条，跨批次同日不重复，续页计入偏移', async t => {
-  const { make, published } = await setup(t)
+  const { make, published, covers } = await setup(t)
   const volumes = make()
   await volumes.append(await batch([['2024-02-29', 3], ['2024-03-01']]))
   await volumes.append(await batch([['2024-03-01'], ['2025-01-03']]))
@@ -74,9 +81,10 @@ test('PDF 书签按年、月、日跳到本卷当日首条，跨批次同日不�
   await assert.rejects(stat(published[0].archivePath), { code: 'ENOENT' })
   await assert.rejects(stat(indexPath(published[0])), { code: 'ENOENT' })
   assert.equal(JSON.parse(await readFile(indexPath(files[0]), 'utf8')).pdf, files[0].filename)
-  assert.deepEqual(await bookmarks(files[0]), { count: 6, output: {
-    '2024年': 0, '2024年02月': 0, '2024年02月29日': 0, '2024年03月': 3, '2024年03月01日': 3,
-    '2025年': 5, '2025年01月': 5, '2025年01月03日': 5,
+  assert.deepEqual(covers, [{ authorName: '山水手记', first: '2024-02-29', last: '2025-01-03' }])
+  assert.deepEqual(await bookmarks(files[0]), { count: 7, output: {
+    '2024年': 1, '2024年02月': 1, '2024年02月29日': 1, '2024年03月': 4, '2024年03月01日': 4,
+    '2025年': 6, '2025年01月': 6, '2025年01月03日': 6,
   } })
 })
 
@@ -93,7 +101,7 @@ test('合卷从对应的临时批次读回二进制流，跨写入缓冲区时�
   }
   const [file] = await volumes.flush()
   const pdf = await PDFDocument.load(await readFile(file.archivePath))
-  const streams = pdf.getPages().map(page => page.node.lookup(payload))
+  const streams = pdf.getPages().slice(1).map(page => page.node.lookup(payload))
   assert.equal(streams.length, 4)
   for (const [index, value] of [[0, 13], [2, 41]]) {
     assert.equal(streams[index], streams[index + 1])
@@ -134,7 +142,7 @@ test('同卷跨批次复用相同头像，保留不同色彩配置、蒙版和�
   const [first, next] = await volumes.flush()
   const read = async file => PDFDocument.load(await readFile(file.archivePath))
   const document = await read(first)
-  const avatars = document.getPages().map(page => {
+  const avatars = document.getPages().slice(1).map(page => {
     const resources = page.node.Resources().lookup(PDFName.of('XObject'))
     const ref = resources.get(resources.keys()[0])
     assert.equal(ref, page.node.lookup(PDFName.of('Related')).get(0))
@@ -156,7 +164,7 @@ test('同卷跨批次复用相同头像，保留不同色彩配置、蒙版和�
 })
 
 test('年界、条数、按文件长度恢复都以微博为单位，损坏的后续分卷不会跳过', async t => {
-  const { make, published } = await setup(t, { byYear: true, maxPosts: 2 })
+  const { make, published, covers } = await setup(t, { byYear: true, maxPosts: 2 })
   const volumes = make()
   await volumes.append(await batch([['2024-12-31', 2], ['2025-01-01'], ['2025-01-01'], ['2025-01-01']]))
   assert.equal(published.length, 2, '跨年和达到条数上限的分卷须在整本书完成前发布')
@@ -164,7 +172,10 @@ test('年界、条数、按文件长度恢复都以微博为单位，损坏的�
   const files = await volumes.flush()
   assert.equal(published.length, 3)
   assert.ok(files.every((file, index) => file.filename.includes(`山水手记(123)-微博整理-第00${index + 1}卷(共003卷)`)))
-  assert.deepEqual((await Promise.all(files.map(bookmarks))).map(item => item.count), [2, 2, 1])
+  assert.deepEqual((await Promise.all(files.map(bookmarks))).map(item => item.count), [3, 3, 2])
+  assert.deepEqual(covers.map(({ first, last }) => [first, last]), [
+    ['2024-12-31', '2024-12-31'], ['2025-01-01', '2025-01-01'], ['2025-01-01', '2025-01-01'],
+  ])
   await truncate(files[1].archivePath, 10)
   published.length = 0
   const resumed = make()
@@ -222,7 +233,7 @@ test('兼容旧版哈希文件，恢复后 PDF 和图片索引一起使用可读
   const [file] = await resumed.flush()
   assert.match(file.filename, /第001卷\(共001卷\)/)
   assert.equal(JSON.parse(await readFile(indexPath(file), 'utf8')).pdf, file.filename)
-  assert.equal((await bookmarks(file)).count, 1)
+  assert.equal((await bookmarks(file)).count, 2)
 })
 
 test('同名卷保留原文件，按快照分别恢复，超长昵称也给索引和重名序号留足空间', async t => {
@@ -253,7 +264,7 @@ test('同名卷保留原文件，按快照分别恢复，超长昵称也给索�
   }
 })
 
-test('成品计入书签、页码和结构开销，单日过大允许拆分，单条超限保留完整内容并提示', async t => {
+test('成品计入封面、书签和页码，单日过大允许拆分，单条超限保留完整内容并提示', async t => {
   const { make, published } = await setup(t, { maxBytes: 26000 })
   const volumes = make()
   await volumes.append(await batch(Array.from({ length: 5 }, () => ['2025-10-01', 1, 10000])))
@@ -263,7 +274,7 @@ test('成品计入书签、页码和结构开销，单日过大允许拆分，�
   const files = await volumes.flush()
   let count = 0
   for (const [i, file] of files.entries()) {
-    const pages = (await bookmarks(file)).count
+    const pages = (await bookmarks(file)).count - 1
     count += pages
     const size = (await stat(file.archivePath)).size
     assert.equal(published[i].oversized, size > 26000)

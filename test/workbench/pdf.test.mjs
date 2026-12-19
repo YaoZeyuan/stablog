@@ -70,6 +70,21 @@ function hasTextLayer(page) {
   return fonts?.keys().some(key => fonts.lookup(key, PDFDict).has(PDFName.of('ToUnicode')))
 }
 
+function bodyPagesAfterCover(pdf) {
+  const [cover, ...pages] = pdf.getPages()
+  assert.ok(Math.abs(cover.getWidth() - 642 * 72 / 96) < 1)
+  assert.ok(Math.abs(cover.getHeight() - 908 * 72 / 96) < 1)
+  assert.ok(hasTextLayer(cover), '封面保留可检索的文字')
+  const links = cover.node.Annots()
+  assert.equal(links?.size(), 1)
+  const action = links.lookup(0, PDFDict).lookup(PDFName.of('A'))
+  assert.equal(action.get(PDFName.of('S')), PDFName.of('URI'))
+  assert.equal(new URL(action.lookup(PDFName.of('URI')).decodeText()).href, 'https://stablog.yaozeyuan.online/')
+  const year = pdf.catalog.lookup(PDFName.of('Outlines')).lookup(PDFName.of('First'))
+  assert.equal(year.lookup(PDFName.of('Dest')).get(0), pages[0].ref, '首个年份书签跳过封面，指向第二页的微博')
+  return pages
+}
+
 function pageCommands(page) {
   const streams = page.node.Contents()
   return Array.from({ length: streams.size() }, (_, index) =>
@@ -175,7 +190,8 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
 
   const skip = await hasPdfBrowser() ? false : '未安装受支持的系统浏览器，跳过真实打印'
   await t.test('按年导出时，首年排版期间继续下载次年图片，次年排版之前首卷即可保存', { skip, timeout: 60000 }, async t => {
-    const author = { ...user, id: '81' }
+    // 默认字号需要换行的昵称也应只生成一页封面。
+    const author = { ...user, id: '81', screen_name: '山茶小屋的四季日记' }
     const url = 'https://wx1.sinaimg.cn/large/later-year.png'
     await knex('total_user').insert({ account_uid: author.id, raw_json: JSON.stringify(author) })
     await knex('total_mblog').insert([start - 1, start].map((timestamp, i) => ({
@@ -196,7 +212,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
       async onVolumePublished(file) {
         assert.equal(basename(file.archivePath), file.filename)
         const pdf = await PDFDocument.load(await readFile(file.archivePath))
-        saved.push([file.id, pdf.getPageCount(), progress.at(-1).pdfProcessed])
+        saved.push([file.id, bodyPagesAfterCover(pdf).length, progress.at(-1).pdfProcessed])
       },
       onProgress(event) {
         progress.push(event)
@@ -214,7 +230,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.deepEqual(files.map(item => item.id), ['81-1-pdf', '81-2-pdf'])
   })
 
-  await t.test('跨天和跨批次合并仍然一条一页，重复导出复用独立的 HTML 目录和 PDF', { skip }, async () => {
+  await t.test('跨天和跨批次合并只加一页封面，正文一条一页，重复导出复用独立的 HTML 目录和 PDF', { skip }, async () => {
     const progress = []
     const published = []
     const options = {
@@ -243,7 +259,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     assert.ok(!bytes.includes(Buffer.from('https://archive.invalid/folio')), '成品不保留排版用的占位链接')
     assert.ok(bytes.includes(Buffer.from('https://weibo.com/42/abc')), '保留原文链接')
     const document = await PDFDocument.load(bytes)
-    const pages = document.getPages()
+    const pages = bodyPagesAfterCover(document)
     assert.equal(pages.length, 81)
     const [short, markdown, quoted] = pages
     // 在最终 PDF 里核对字号，防止打印样式重新被网页模板的固定小字号覆盖。
@@ -318,11 +334,11 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
       '合成账号(42)-微博整理-第002卷(共002卷)-1条-(2025-01-02~2025-01-02)_推荐使用多看阅读打开.pdf',
     ])
     const pdf = await PDFDocument.load(await readFile(files[0].archivePath))
-    const [latest, previous] = pdf.getPages()
+    const [latest, previous] = bodyPagesAfterCover(pdf)
     assertFolio(latest, 1, 2)
     assertFolio(previous, 2, 2)
     const next = await PDFDocument.load(await readFile(files[1].archivePath))
-    assertFolio(next.getPage(0), 1, 1)
+    assertFolio(bodyPagesAfterCover(next)[0], 1, 1)
     assert.ok(latest.getHeight() > previous.getHeight(), '第三天的多行正文应排在第二天的短微博之前')
     const month = pdf.catalog.lookup(PDFName.of('Outlines')).lookup(PDFName.of('First')).lookup(PDFName.of('First'))
     const first = month.lookup(PDFName.of('First'))
@@ -417,7 +433,7 @@ test('工作台从本机档案按卷导出 HTML 和可检索的 PDF', async t =>
     })
     const pdf = files.find(item => item.id === '42-1-pdf')
     const document = await PDFDocument.load(await readFile(pdf.archivePath))
-    const pages = document.getPages()
+    const pages = bodyPagesAfterCover(document)
     assert.ok(pages.length > 1)
     const positions = pages.map((page, index) => assertFolio(page, index + 1, pages.length))
     assert.equal(cornerCount(pages[0]), 2, '长微博首页只有上方圆角')

@@ -5,6 +5,7 @@ import { copyFile, mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PDFDocument } from 'pdf-lib'
+import { createCoverPrinter, prependCover } from '../dist/workbench/pdf-cover.js'
 import { addDateBookmarks } from '../dist/workbench/pdf-document.js'
 import { launchPdfBrowser } from '../dist/workbench/system-browser.js'
 
@@ -46,12 +47,15 @@ try {
   assert.ok(dates.length > 0 && dates.every(day => /^\d{4}-\d\d-\d\d$/.test(day)))
   assert.equal(doc.getPageCount(), dates.length, '请检查跨页或空白页')
   addDateBookmarks(doc, dates)
+  const printCover = await createCoverPrinter(browser)
+  const sorted = dates.toSorted()
+  await prependCover(doc, await printCover({ authorName: '排版样张', first: sorted[0], last: sorted.at(-1) }))
   await mkdir(output, { recursive: true })
   const sample = join(output, 'stablog-preview.pdf')
   await writeFile(sample, await doc.save())
   await copyFile(sample, join(website, 'public/preview/sample.pdf'))
   await copyFile(sample, join(site, 'preview/sample.pdf'))
-  console.log(sample, dates.length, '页')
+  console.log(sample, doc.getPageCount(), '页')
 } finally {
   await browser.close()
 }
